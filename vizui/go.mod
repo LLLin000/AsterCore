@@ -2,8 +2,10 @@ module github.com/LLLin000/AsterCore/vizui
 
 go 1.27.3
 
+replace github.com/LLLin000/AsterCore => ..
+
 require (
-	github.com/LLLin000/AsterCore v0.0.0-20261213101503-4f1fcdf1dcff
+	github.com/LLLin000/AsterCore v0.0.0-20261213102948-a0791771bbd9
 	github.com/LLLin000/AsterUI v0.0.0-20261213101500-1876b44685bb
 	github.com/egoist/mygo v1.0.0-beta.4
 )

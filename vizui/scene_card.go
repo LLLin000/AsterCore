@@ -27,6 +27,9 @@ type SceneCardState struct {
 	// OnPatch persists/broadcasts a local input edit and returns the updated
 	// authoritative SnapshotJSON (or an error to surface & roll back).
 	OnPatch func(sceneID, inputID string, value float64) (string, error)
+	// OnPatchState persists/broadcasts a typed-state edit (number/enum/bool/
+	// selection) and returns the updated authoritative SnapshotJSON.
+	OnPatchState func(sceneID, stateID string, value any) (string, error)
 }
 
 // NewSceneCardState wraps an evaluated AsterCore/asterviz.InteractiveScene.
@@ -85,31 +88,68 @@ func (st *SceneCardState) SetSize(sz asterviz.WidgetSize) {
 }
 
 func (st *SceneCardState) applyStepperDelta(inputID string, next float64) {
+	st.applyStatePatch(inputID, next)
+}
+
+// applyStatePatch routes a typed-state (or numeric input) edit:
+// OnPatchState first; else numeric values fall back to OnPatch; else
+// Scene.PatchState locally. On error LastError is set and prior valid
+// state is preserved (host callbacks never mutate; PatchState is atomic).
+func (st *SceneCardState) applyStatePatch(stateID string, value any) {
 	if st == nil || st.Scene == nil {
 		return
 	}
-	if st.OnPatch != nil {
-		snap, err := st.OnPatch(st.Scene.SceneID, inputID, next)
+	fail := func(err error) {
+		st.LastError.Set(err.Error())
+		st.Rev.Set(st.Rev.Peek() + 1)
+	}
+	if st.OnPatchState != nil {
+		snap, err := st.OnPatchState(st.Scene.SceneID, stateID, value)
 		if err != nil {
-			st.LastError.Set(err.Error())
-			st.Rev.Set(st.Rev.Peek() + 1)
+			fail(err)
 			return
 		}
 		if strings.TrimSpace(snap) != "" {
 			if err := st.ApplyAuthoritativeSnapshot(snap); err != nil {
-				st.LastError.Set(err.Error())
-				st.Rev.Set(st.Rev.Peek() + 1)
+				fail(err)
 			}
 			return
 		}
 	}
-	if err := st.Scene.PatchInput(inputID, next); err != nil {
-		st.LastError.Set(err.Error())
-		st.Rev.Set(st.Rev.Peek() + 1)
+	if st.OnPatch != nil && isNumericPatch(st.Scene, stateID, value) {
+		f, _ := toFloatLocal(value)
+		snap, err := st.OnPatch(st.Scene.SceneID, stateID, f)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if strings.TrimSpace(snap) != "" {
+			if err := st.ApplyAuthoritativeSnapshot(snap); err != nil {
+				fail(err)
+			}
+			return
+		}
+	}
+	if err := st.Scene.PatchState(stateID, value); err != nil {
+		fail(err)
 		return
 	}
 	st.LastError.Set("")
 	st.Rev.Set(st.Rev.Peek() + 1)
+}
+
+// isNumericPatch: numeric-typed value bound to a number/quantity state,
+// or to no declared state at all (legacy numeric input).
+func isNumericPatch(sc *asterviz.InteractiveScene, stateID string, value any) bool {
+	switch value.(type) {
+	case float64, float32, int, int64:
+	default:
+		return false
+	}
+	if decl, ok := sc.State[stateID]; ok {
+		return decl.Type == asterviz.StateNumber || decl.Type == asterviz.StateQuantity || decl.Type == ""
+	}
+	return true
 }
 
 // RenderInteractiveSceneCard renders an AsterViz InteractiveScene using the
@@ -145,40 +185,45 @@ func RenderInteractiveSceneCard(tok tokens.Tokens, st *SceneCardState, onInsert 
 				renderErrorBanner(tok, errMsg)
 			}
 
-			// Steppers: small shows max 1 primary input; medium/large show all.
-			if len(sc.Spec.Inputs) > 0 {
-				inputsToShow := sc.Spec.Inputs
-				if sz == asterviz.SizeSmall && len(inputsToShow) > 1 {
-					inputsToShow = inputsToShow[:1]
+			// Component tree (Compose/React) takes over the body when declared.
+			if sc.Spec.Root != "" && len(sc.Spec.Components) > 0 {
+				renderComponentTree(tok, st, sc, sz)
+			} else {
+				// Steppers: small shows max 1 primary input; medium/large show all.
+				if len(sc.Spec.Inputs) > 0 {
+					inputsToShow := sc.Spec.Inputs
+					if sz == asterviz.SizeSmall && len(inputsToShow) > 1 {
+						inputsToShow = inputsToShow[:1]
+					}
+					renderInputSteppers(tok, st, sc, inputsToShow, sz == asterviz.SizeSmall)
 				}
-				renderInputSteppers(tok, st, sc, inputsToShow, sz == asterviz.SizeSmall)
-			}
 
-			// Derived KPIs: small shows max 2; medium/large show all.
-			if len(sc.Derived) > 0 {
-				derivedToShow := sc.Derived
-				if sz == asterviz.SizeSmall && len(derivedToShow) > 2 {
-					derivedToShow = derivedToShow[:2]
+				// Derived KPIs: small shows max 2; medium/large show all.
+				if len(sc.Derived) > 0 {
+					derivedToShow := sc.Derived
+					if sz == asterviz.SizeSmall && len(derivedToShow) > 2 {
+						derivedToShow = derivedToShow[:2]
+					}
+					renderDerivedKPIs(tok, derivedToShow, sz == asterviz.SizeSmall)
 				}
-				renderDerivedKPIs(tok, derivedToShow, sz == asterviz.SizeSmall)
-			}
 
-			// Nodes (SVG Vessels / Pipettes / Readouts) filtered by WidgetSize.
-			nodes := asterviz.ProjectNodesForSize(sc.Nodes, sz)
-			if len(nodes) > 0 {
-				renderVisualNodes(tok, nodes, sz)
-			}
-
-			// Large workbench extras: Transfers & Annotations.
-			if sz == asterviz.SizeLarge {
-				if len(sc.Spec.Transfers) > 0 {
-					renderTransfersStrip(tok, sc.Spec.Transfers)
+				// Nodes (SVG Vessels / Pipettes / Readouts) filtered by WidgetSize.
+				nodes := asterviz.ProjectNodesForSize(sc.Nodes, sz)
+				if len(nodes) > 0 {
+					renderVisualNodes(tok, nodes, sz)
 				}
-				if len(sc.Spec.Annotations) > 0 {
-					renderAnnotationsList(tok, sc.Spec.Annotations)
-				}
-			}
 
+				// Large workbench extras: Transfers & Annotations.
+				if sz == asterviz.SizeLarge {
+					if len(sc.Spec.Transfers) > 0 {
+						renderTransfersStrip(tok, sc.Spec.Transfers)
+					}
+					if len(sc.Spec.Annotations) > 0 {
+						renderAnnotationsList(tok, sc.Spec.Annotations)
+					}
+				}
+
+			}
 			// Constraints (hidden in small unless failed).
 			if len(sc.Constraints) > 0 {
 				renderConstraints(tok, sc.Constraints, sz == asterviz.SizeSmall)
@@ -285,7 +330,7 @@ func renderCardHeader(tok tokens.Tokens, st *SceneCardState, sc *asterviz.Intera
 					fg = tok.Surface
 					border = tok.Text
 				}
-				btn := ui.ButtonBase().Label("Size " + item.lbl).Style(
+				btn := ui.ButtonBase().Label("Size "+item.lbl).Style(
 					s.Width(24),
 					s.Height(24),
 					s.Radius(float32(tok.ControlRadius)),
