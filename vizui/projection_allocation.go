@@ -286,7 +286,11 @@ func renderAllocationMatrixCore(
 			})
 			for _, m := range data.Markers {
 				mk := m
-				ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center)).Children(func() {
+				colStyle := []s.Attr{s.Grow(1), s.MinWidth(0), s.Align(s.Center)}
+				if !mobile {
+					colStyle = append(colStyle, s.MaxWidth(168))
+				}
+				ui.Box().Style(colStyle...).Children(func() {
 					ui.Text(mk.Label).Style(
 						s.FontSize(float32(tok.TextBody)),
 						s.FontWeight(s.Semibold),
@@ -321,17 +325,25 @@ func renderAllocationMatrixCore(
 					})
 					for _, m := range data.Markers {
 						pal := resolveMarkerPalette(tok, m.ToneIndex)
-						ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Height(24)).Draw(func(p *ui.Painter, r ui.Rect) {
+						slideStyle := []s.Attr{s.Grow(1), s.MinWidth(0), s.Height(24)}
+						if !mobile {
+							slideStyle = append(slideStyle, s.MaxWidth(168))
+						}
+						ui.Box().Style(slideStyle...).Draw(func(p *ui.Painter, r ui.Rect) {
 							drawAssaySlidePill(p, r, pal, isSel, tok)
 						})
 					}
 				})
 			}
 			if interactive && st != nil {
+				selState := data.SelectionStateID
+				if selState == "" {
+					selState = "selected_sample"
+				}
 				btn := ui.ButtonBase().Style(s.Width(s.Fill))
 				btn.Label("Select " + sid)
 				btn.OnClick(func() {
-					st.applyStatePatch("selected_sample", sid)
+					st.applyStatePatch(selState, sid)
 				})
 				btn.Children(rowContent)
 			} else {
@@ -353,7 +365,11 @@ func renderAllocationMatrixCore(
 				for i, ctrlLbl := range data.ControlLabels {
 					lbl := ctrlLbl
 					_ = i
-					ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Height(24)).Draw(func(p *ui.Painter, r ui.Rect) {
+					ctrlStyle := []s.Attr{s.Grow(1), s.MinWidth(0), s.Height(24)}
+					if !mobile {
+						ctrlStyle = append(ctrlStyle, s.MaxWidth(168))
+					}
+					ui.Box().Style(ctrlStyle...).Draw(func(p *ui.Painter, r ui.Rect) {
 						p.Fill(r, tok.Surface, 4)
 						drawDashedRect(p, r, tok.BorderStrong, 1.1)
 						ts := p.ShapeText(lbl, s.FontSize(float32(tok.TextMeta)), 0)

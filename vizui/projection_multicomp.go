@@ -233,6 +233,10 @@ func renderMultiBody(tok tokens.Tokens, data asterviz.MultiComponentProjectionDa
 }
 
 func renderMultiOperate(tok tokens.Tokens, st *SceneCardState, data asterviz.MultiComponentProjectionData, mobile bool) {
+	totalState := data.TotalStateID
+	if totalState == "" {
+		totalState = "multi_total_vol"
+	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing12))).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(mobile), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			ui.Text(data.Title).Style(
@@ -248,7 +252,7 @@ func renderMultiOperate(tok tokens.Tokens, st *SceneCardState, data asterviz.Mul
 						return
 					}
 					next := math.Max(data.MinVolML, data.TotalVolML-data.StepVolML)
-					st.applyStatePatch("multi_total_vol", next)
+					st.applyStatePatch(totalState, next)
 				})
 				ui.Text(data.TotalVolText).Style(
 					s.FontSize(float32(tok.TextData)),
@@ -261,7 +265,7 @@ func renderMultiOperate(tok tokens.Tokens, st *SceneCardState, data asterviz.Mul
 						return
 					}
 					next := math.Min(data.MaxVolML, data.TotalVolML+data.StepVolML)
-					st.applyStatePatch("multi_total_vol", next)
+					st.applyStatePatch(totalState, next)
 				})
 			})
 		})

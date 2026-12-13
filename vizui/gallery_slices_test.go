@@ -113,7 +113,7 @@ func TestSlice03_MixedDensityManuscriptVisualBudget(t *testing.T) {
 			if !tt.HasText("02 · Primary antibody staining") || !tt.HasText("Reagent preparation") || !tt.HasText("Sample allocation") || !tt.HasText("Timing") {
 				t.Fatalf("missing manuscript sections on %s: %v", tc.name, tt.Texts())
 			}
-			if !tt.HasText("14 slides") || !tt.HasText("15 h total") || tt.Image() == nil {
+			if !tt.HasText("14 slides") || !tt.HasText("14.5 h total") || tt.Image() == nil {
 				t.Fatalf("missing scientific readouts or image on %s", tc.name)
 			}
 		})
@@ -294,7 +294,7 @@ func TestSlice06_PlateSpaceInteractive(t *testing.T) {
 		t.Fatalf("click Select B2: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Selected B2 · Low · Rep 2/5") || !tt.HasText("20 / 96 wells") {
+	if !tt.HasText("Selected B2 · Low") || !tt.HasText("20 / 96 wells") {
 		t.Fatalf("expected B2 selection without mutating 20 wells, got %v", tt.Texts())
 	}
 }

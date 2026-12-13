@@ -195,6 +195,14 @@ func renderLadderStepsGrid(tok tokens.Tokens, data asterviz.DilutionLadderProjec
 
 func renderLadderOperate(tok tokens.Tokens, st *SceneCardState, data asterviz.DilutionLadderProjectionData, mobile bool) {
 	mid, deep, _ := editorialSteelColors(tok)
+	foldState := data.FoldStateID
+	if foldState == "" {
+		foldState = "fold_factor"
+	}
+	stepsState := data.StepsStateID
+	if stepsState == "" {
+		stepsState = "ladder_steps"
+	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing12))).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
@@ -228,7 +236,7 @@ func renderLadderOperate(tok tokens.Tokens, st *SceneCardState, data asterviz.Di
 					btn.Label(disp)
 					if st != nil {
 						btn.OnClick(func() {
-							st.applyStatePatch("fold_factor", raw)
+							st.applyStatePatch(foldState, raw)
 						})
 					}
 					btn.Children(func() {
@@ -252,7 +260,7 @@ func renderLadderOperate(tok tokens.Tokens, st *SceneCardState, data asterviz.Di
 					if next < data.MinSteps {
 						next = data.MinSteps
 					}
-					st.applyStatePatch("ladder_steps", next)
+					st.applyStatePatch(stepsState, next)
 				})
 				ui.Text(fmt.Sprintf("%d", data.StepCount)).Style(
 					s.FontSize(float32(tok.TextData)),
@@ -268,7 +276,7 @@ func renderLadderOperate(tok tokens.Tokens, st *SceneCardState, data asterviz.Di
 					if next > data.MaxSteps {
 						next = data.MaxSteps
 					}
-					st.applyStatePatch("ladder_steps", next)
+					st.applyStatePatch(stepsState, next)
 				})
 			})
 		})

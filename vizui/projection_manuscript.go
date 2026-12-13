@@ -60,16 +60,25 @@ func RenderTimelineStrip(
 
 			p.StrokePath((&ui.Path{}).MoveTo(xStart, yLine).LineTo(xEnd, yLine), 1.5, tok.BorderSubtle)
 
+			lastDurRight := r.X - 10
+			lastLblRight := r.X - 10
 			for i, m := range milestones {
 				t := float32(0)
 				if n > 1 {
-					t = float32(i) / float32(n-1)
+					if data.ScaleMode == "proportional" {
+						t = float32(m.CumulativeFrac)
+					} else {
+						t = float32(i) / float32(n-1)
+					}
 				}
 				cx := xStart + t*(xEnd-xStart)
 
 				// Active segment up to current milestone
 				if i > 0 && m.Active {
 					prevT := float32(i-1) / float32(n-1)
+					if data.ScaleMode == "proportional" {
+						prevT = float32(milestones[i-1].CumulativeFrac)
+					}
 					px := xStart + prevT*(xEnd-xStart)
 					p.StrokePath((&ui.Path{}).MoveTo(px, yLine).LineTo(cx, yLine), 2.0, mid.Alpha(0.75))
 				}
@@ -82,11 +91,11 @@ func RenderTimelineStrip(
 				p.Fill(ui.Rect{X: cx - dotR, Y: yLine - dotR, W: dotR * 2, H: dotR * 2}, dotCol, dotR)
 				p.Border(ui.Rect{X: cx - dotR, Y: yLine - dotR, W: dotR * 2, H: dotR * 2}, tok.Surface, 1.5, dotR)
 
-				// Duration above dot
+				// Duration above dot (collision-free)
 				durShape := p.ShapeText(m.DurationText, s.FontSize(float32(tok.TextMeta)), 0)
 				dx := cx - float32(durShape.Width)*0.5
-				if dx < r.X {
-					dx = r.X
+				if dx < lastDurRight+6 {
+					dx = lastDurRight + 6
 				}
 				if dx+float32(durShape.Width) > r.X+r.W {
 					dx = r.X + r.W - float32(durShape.Width)
@@ -96,28 +105,29 @@ func RenderTimelineStrip(
 					durCol = tok.TextMuted
 				}
 				p.Text(durShape, dx, r.Y+4, durCol)
+				lastDurRight = dx + float32(durShape.Width)
 
-				// Milestone label below dot
+				// Milestone label below dot (collision-free)
 				lblShape := p.ShapeText(m.Label, s.FontSize(float32(tok.TextMeta)), 0)
 				lx := cx - float32(lblShape.Width)*0.5
-				if lx < r.X {
-					lx = r.X
+				if lx < lastLblRight+6 {
+					lx = lastLblRight + 6
 				}
 				if lx+float32(lblShape.Width) > r.X+r.W {
 					lx = r.X + r.W - float32(lblShape.Width)
 				}
 				p.Text(lblShape, lx, yLine+11, tok.TextMuted)
+				lastLblRight = lx + float32(lblShape.Width)
 			}
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(mobile), s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
-			note := "Blocking 60 min · Primary Ab 12 h (4 °C) · Wash + 2° Ab 90 min"
-			if mobile {
-				note = "4 °C humidified · protect from light"
+			scaleLbl := "Step order"
+			if data.ScaleMode == "proportional" {
+				scaleLbl = "Time scale · proportional"
 			}
-			ui.Text(note).Style(
+			ui.Text(scaleLbl).Style(
 				s.FontSize(float32(tok.TextMeta)),
-				s.FontFeatures("tnum"),
 				s.TextColor(tok.TextMuted),
 			)
 			ui.Spacer()
@@ -128,6 +138,31 @@ func RenderTimelineStrip(
 				s.TextColor(tok.Text),
 			)
 		})
+	})
+}
+
+// RenderEditorialTree renders ANY declarative Composition Tree scene on a calm
+// Layer 4 Scientific Editorial paper sheet (zero hardcoded experiment content).
+func RenderEditorialTree(tok tokens.Tokens, st *SceneCardState, mobile bool, viewportW float32) ui.Element {
+	if st == nil || st.Scene == nil {
+		return ui.Box()
+	}
+	pad := float32(tok.Spacing24)
+	gap := float32(tok.Spacing16)
+	if mobile {
+		pad = float32(tok.Spacing16)
+		gap = float32(tok.Spacing12)
+	}
+	renderSheet := func() {
+		renderComponentTreeWithCtx(tok, st, st.Scene, asterviz.SizeMedium, mobile, viewportW)
+	}
+	return ui.Column().Style(
+		s.Width(s.Fill),
+		s.Padding(pad),
+		s.Background(tok.Surface),
+		s.Gap(gap),
+	).Children(func() {
+		ui.Show(func() bool { return st.Rev.Get()%2 == 0 }, renderSheet, renderSheet)
 	})
 }
 

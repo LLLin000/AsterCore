@@ -233,10 +233,93 @@ func renderRatioBarWithIntegratedLeader(tok tokens.Tokens, data asterviz.RatioPr
 	})
 }
 
-// Body · Medium (140–200 pt): Manuscript primary figure, paired KPIs + integrated L-leader bar + formula
+// Body · Medium (140–200 pt): Manuscript primary figure, paired KPIs or fused equation + integrated L-leader bar
 func renderRatioBody(tok tokens.Tokens, data asterviz.RatioProjectionData, mobile bool) {
 	_, deep, _ := editorialSteelColors(tok)
 	passCol := editorialPassColor(tok)
+
+	if data.LayoutStyle == "fused" {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing12))).Children(func() {
+			if data.Kicker != "" {
+				ui.Text(data.Kicker).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.FontWeight(s.Semibold),
+					s.TextColor(tok.TextMuted),
+				)
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+				ui.Text(data.Title).Style(
+					s.FontSize(float32(tok.TextSection)),
+					s.FontWeight(s.Bold),
+					s.TextColor(tok.Text),
+				)
+				ui.Spacer()
+				ui.Text(data.RatioLabel).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.FontFeatures("tnum"),
+					s.TextColor(tok.TextMuted),
+				)
+			})
+
+			renderRatioBarWithIntegratedLeader(tok, data, 18, "")
+
+			// Single-source fused equation row: Stock + Diluent = Working solution
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(mobile), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
+				ui.Column().Style(s.Gap(2)).Children(func() {
+					ui.Text(data.StockVolText).Style(
+						s.FontSize(float32(tok.TextPage)),
+						s.FontWeight(s.Bold),
+						s.FontFeatures("tnum"),
+						s.TextColor(deep),
+					)
+					ui.Text(data.StockLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				})
+				ui.Text("+").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
+				ui.Column().Style(s.Gap(2)).Children(func() {
+					ui.Text(data.DiluentVolText).Style(
+						s.FontSize(float32(tok.TextPage)),
+						s.FontWeight(s.Bold),
+						s.FontFeatures("tnum"),
+						s.TextColor(tok.Text),
+					)
+					ui.Text(data.DiluentLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				})
+				ui.Text("=").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
+				ui.Column().Style(s.Gap(2)).Children(func() {
+					ui.Text(data.TargetVolText).Style(
+						s.FontSize(float32(tok.TextPage)),
+						s.FontWeight(s.Bold),
+						s.FontFeatures("tnum"),
+						s.TextColor(tok.Text),
+					)
+					ui.Text(data.TotalLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				})
+			})
+
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
+
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+				ui.Text(data.FormulaShort).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.FontFeatures("tnum"),
+					s.TextColor(tok.TextMuted),
+				)
+				ui.Spacer()
+				rightMeta := "Volumetric composition"
+				rightCol := tok.TextMuted
+				if data.HasConstraint {
+					rightMeta = "✓ " + data.ConstraintText
+					rightCol = passCol
+					if !data.ConstraintOK {
+						rightMeta = "! " + data.ConstraintText
+						rightCol = tok.Danger
+					}
+				}
+				ui.Text(rightMeta).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(rightCol))
+			})
+		})
+		return
+	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing12))).Children(func() {
 		ui.Text(fmt.Sprintf("%s · %s", data.Title, data.RatioLabel)).Style(
@@ -315,6 +398,14 @@ func renderRatioBody(tok tokens.Tokens, data asterviz.RatioProjectionData, mobil
 func renderRatioOperate(tok tokens.Tokens, st *SceneCardState, data asterviz.RatioProjectionData, mobile bool) {
 	mid, deep, _ := editorialSteelColors(tok)
 	passCol := editorialPassColor(tok)
+	ratioState := data.RatioStateID
+	if ratioState == "" {
+		ratioState = "ratio_denom"
+	}
+	volState := data.TargetVolState
+	if volState == "" {
+		volState = "target_vol"
+	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing12))).Children(func() {
 		// Header: Title + clickable ratio pills
@@ -354,7 +445,7 @@ func renderRatioOperate(tok tokens.Tokens, st *SceneCardState, data asterviz.Rat
 					btn.Label(disp)
 					if st != nil {
 						btn.OnClick(func() {
-							st.applyStatePatch("ratio_denom", denom)
+							st.applyStatePatch(ratioState, denom)
 						})
 					}
 					btn.Children(func() {
@@ -382,7 +473,7 @@ func renderRatioOperate(tok tokens.Tokens, st *SceneCardState, data asterviz.Rat
 						return
 					}
 					next := math.Max(data.MinVolML, math.Round((data.TargetVolML-data.StepVolML)*100)/100)
-					st.applyStatePatch("target_vol", next)
+					st.applyStatePatch(volState, next)
 				})
 				ui.Text(data.TargetVolText).Style(
 					s.FontSize(float32(tok.TextData)),
@@ -395,7 +486,7 @@ func renderRatioOperate(tok tokens.Tokens, st *SceneCardState, data asterviz.Rat
 						return
 					}
 					next := math.Min(data.MaxVolML, math.Round((data.TargetVolML+data.StepVolML)*100)/100)
-					st.applyStatePatch("target_vol", next)
+					st.applyStatePatch(volState, next)
 				})
 			})
 
@@ -432,7 +523,7 @@ func renderRatioOperate(tok tokens.Tokens, st *SceneCardState, data asterviz.Rat
 							f = 1
 						}
 						val := math.Round((data.MinVolML+f*span)*100) / 100
-						st.applyStatePatch("target_vol", val)
+						st.applyStatePatch(volState, val)
 					}
 				})
 			}

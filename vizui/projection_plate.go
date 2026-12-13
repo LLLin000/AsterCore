@@ -140,23 +140,27 @@ func renderPlateGridCore(
 	mobile bool,
 	interactive bool,
 ) {
-	gridH := float32(184)
+	gridH := float32(220)
 	if mobile {
-		gridH = 152
+		gridH = 180
 	}
 	wells := data.Wells
 	selWell := data.SelectedWell
 	var gridRect ui.Rect
 	const padL, padT, padR, padB float32 = 22, 18, 6, 6
 
-	canvas := ui.Box().Style(
+	boxStyle := []s.Attr{
 		s.Width(s.Fill),
 		s.Height(gridH),
 		s.Radius(float32(tok.ControlRadius)),
 		s.Background(tok.Elevated),
 		s.BorderWidth(1),
 		s.BorderColor(tok.BorderSubtle),
-	).Draw(func(p *ui.Painter, r ui.Rect) {
+	}
+	if !mobile {
+		boxStyle = append(boxStyle, s.MaxWidth(420))
+	}
+	canvas := ui.Box().Style(boxStyle...).Draw(func(p *ui.Painter, r ui.Rect) {
 		gridRect = r
 		innerW := r.W - padL - padR
 		innerH := r.H - padT - padB
@@ -196,8 +200,12 @@ func renderPlateGridCore(
 			if w.Occupied {
 				p.Fill(wr, plateGroupColor(tok, w.ToneIndex), wellR)
 			} else {
+				emptyRing := tok.BorderSubtle
+				if tok.Dark {
+					emptyRing = s.Hex("#475569")
+				}
 				p.Fill(wr, tok.Surface, wellR)
-				p.Border(wr, tok.BorderSubtle, 1, wellR)
+				p.Border(wr, emptyRing, 1, wellR)
 			}
 			if interactive && w.Label == selWell {
 				halo := ui.Rect{X: wr.X - 2.5, Y: wr.Y - 2.5, W: wr.W + 5, H: wr.H + 5}
@@ -207,6 +215,10 @@ func renderPlateGridCore(
 	})
 
 	if interactive && st != nil {
+		selState := data.SelectionStateID
+		if selState == "" {
+			selState = "selected_well"
+		}
 		canvas.OnPointer(func(ev ui.PointerEvent) {
 			if ev.Kind != ui.PointerPress || ev.Button != 0 || gridRect.W <= 0 {
 				return
@@ -217,7 +229,7 @@ func renderPlateGridCore(
 			row := int((ev.Y - (gridRect.Y + padT)) / (innerH / 8))
 			if row >= 0 && row < 8 && col >= 0 && col < 12 {
 				lbl := fmt.Sprintf("%c%d", "ABCDEFGH"[row], col+1)
-				st.applyStatePatch("selected_well", lbl)
+				st.applyStatePatch(selState, lbl)
 			}
 		})
 	}
@@ -246,6 +258,14 @@ func renderPlateGridCore(
 }
 
 func renderPlateOperate(tok tokens.Tokens, st *SceneCardState, data asterviz.PlateProjectionData, mobile bool) {
+	repState := data.RepsStateID
+	if repState == "" {
+		repState = "plate_replicates"
+	}
+	selState := data.SelectionStateID
+	if selState == "" {
+		selState = "selected_well"
+	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing12))).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			ui.Text(data.Title).Style(
@@ -254,63 +274,67 @@ func renderPlateOperate(tok tokens.Tokens, st *SceneCardState, data asterviz.Pla
 				s.TextColor(tok.Text),
 			)
 			ui.Spacer()
-			ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				ui.Text("Replicates").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-				renderStepperChip(tok, "Decrease Plate Reps", "-", func() {
-					if st == nil {
-						return
-					}
-					next := data.Replicates - 1
-					if next < data.MinReps {
-						next = data.MinReps
-					}
-					st.applyStatePatch("plate_replicates", next)
+			if data.HasReplicates {
+				ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+					ui.Text("Replicates").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+					renderStepperChip(tok, "Decrease Plate Reps", "-", func() {
+						if st == nil {
+							return
+						}
+						next := data.Replicates - 1
+						if next < data.MinReps {
+							next = data.MinReps
+						}
+						st.applyStatePatch(repState, next)
+					})
+					ui.Text(fmt.Sprintf("%d", data.Replicates)).Style(
+						s.FontSize(float32(tok.TextData)),
+						s.FontWeight(s.Bold),
+						s.FontFeatures("tnum"),
+						s.TextColor(tok.Text),
+					)
+					renderStepperChip(tok, "Increase Plate Reps", "+", func() {
+						if st == nil {
+							return
+						}
+						next := data.Replicates + 1
+						if next > data.MaxReps {
+							next = data.MaxReps
+						}
+						st.applyStatePatch(repState, next)
+					})
 				})
-				ui.Text(fmt.Sprintf("%d", data.Replicates)).Style(
-					s.FontSize(float32(tok.TextData)),
-					s.FontWeight(s.Bold),
-					s.FontFeatures("tnum"),
-					s.TextColor(tok.Text),
-				)
-				renderStepperChip(tok, "Increase Plate Reps", "+", func() {
-					if st == nil {
-						return
-					}
-					next := data.Replicates + 1
-					if next > data.MaxReps {
-						next = data.MaxReps
-					}
-					st.applyStatePatch("plate_replicates", next)
-				})
-			})
+			}
 		})
 
 		renderPlateGridCore(tok, st, data, mobile, true)
 
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-			ui.Text(data.SelectedSummary).Style(
-				s.FontSize(float32(tok.TextMeta)),
-				s.FontFeatures("tnum"),
-				s.TextColor(tok.TextMuted),
-			)
-			ui.Spacer()
-			b2Btn := ui.ButtonBase().Style(
-				s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
-				s.Radius(float32(tok.ControlRadius)),
-				s.Background(tok.Elevated),
-				s.BorderWidth(1),
-				s.BorderColor(tok.BorderSubtle),
-			)
-			b2Btn.Label("Select B2")
-			if st != nil {
-				b2Btn.OnClick(func() {
-					st.applyStatePatch("selected_well", "B2")
+		if data.SelectedSummary != "" || st != nil {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				ui.Text(data.SelectedSummary).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.FontFeatures("tnum"),
+					s.TextColor(tok.TextMuted),
+				)
+				ui.Spacer()
+				b2Btn := ui.ButtonBase().Style(
+					s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
+					s.Radius(float32(tok.ControlRadius)),
+					s.Background(tok.Elevated),
+					s.BorderWidth(1),
+					s.BorderColor(tok.BorderSubtle),
+				)
+				b2Btn.Label("Select B2")
+				if st != nil {
+					b2Btn.OnClick(func() {
+						st.applyStatePatch(selState, "B2")
+					})
+				}
+				b2Btn.Children(func() {
+					ui.Text("Inspect B2").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.Text))
 				})
-			}
-			b2Btn.Children(func() {
-				ui.Text("Inspect B2").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.Text))
 			})
-		})
+		}
 	})
 }
 

@@ -6,7 +6,7 @@ import (
 )
 
 // RenderEditorialProjection routes an InteractiveScene through asterviz.ResolveSceneProjection
-// to the corresponding semantic visual family (A–G) at the requested DensityLevel.
+// to the corresponding semantic visual family (A–G) using strictly explicit scene data.
 // Returns true if a semantic Editorial projection rendered the scene.
 func RenderEditorialProjection(
 	tok tokens.Tokens,
@@ -31,31 +31,56 @@ func RenderEditorialProjection(
 	switch dec.Family {
 	case asterviz.VisualRatioBar:
 		data := asterviz.BuildRatioProjection(st.Scene)
+		if len(data.Segments) == 0 {
+			return false
+		}
 		RenderRatioProjection(tok, st, data, effDensity, mobile, opts)
 		return true
 	case asterviz.VisualMultiComponent:
 		data := asterviz.BuildMultiComponentProjection(st.Scene)
+		if len(data.Items) == 0 {
+			return false
+		}
 		RenderMultiComponentProjection(tok, st, data, effDensity, mobile, opts)
 		return true
 	case asterviz.VisualDilutionLadder:
 		data := asterviz.BuildDilutionLadderProjection(st.Scene)
+		if len(data.Steps) == 0 {
+			return false
+		}
 		RenderDilutionLadderProjection(tok, st, data, effDensity, mobile, opts)
 		return true
 	case asterviz.VisualAlignedMatrix:
 		data := asterviz.BuildAllocationProjection(st.Scene)
+		if len(data.Samples) == 0 {
+			return false
+		}
 		RenderAllocationProjection(tok, st, data, effDensity, mobile, opts)
 		return true
 	case asterviz.VisualPlateSpace:
 		data := asterviz.BuildPlateProjection(st.Scene)
+		if len(data.Groups) == 0 {
+			return false
+		}
 		RenderPlateProjection(tok, st, data, effDensity, mobile, opts)
 		return true
 	case asterviz.VisualStandardCurve:
 		data := asterviz.BuildStandardCurveProjection(st.Scene)
+		if len(data.Points) < 2 {
+			return false
+		}
 		RenderStandardCurveProjection(tok, st, data, effDensity, mobile, opts)
 		return true
 	case asterviz.VisualTimeline:
-		RenderTimelineStrip(tok, asterviz.DefaultStainingTimeline(), effDensity, mobile)
-		return true
+		for _, c := range st.Scene.Spec.Components {
+			if c.Type == "timeline" {
+				if data, err := asterviz.ResolveTimelineProjection(st.Scene, c); err == nil {
+					RenderTimelineStrip(tok, data, effDensity, mobile)
+					return true
+				}
+			}
+		}
+		return false
 	default:
 		return false
 	}
