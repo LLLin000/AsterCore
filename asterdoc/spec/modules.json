@@ -1,0 +1,866 @@
+{
+  "schemaVersion": 1,
+  "foundationVersion": 1,
+  "sdkVersion": "2.0.0",
+  "modules": [
+    {
+      "kind": "plate",
+      "schema": 1,
+      "title": "标准容器 / 孔板",
+      "description": "通用实验容器几何与组别/样本/孔位角色映射（6/12/24/48/96/384孔板、1D管架/泳道、培养皿、笼位）；不含任何实验专用配液公式。",
+      "sdk": "2.0.0",
+      "category": "labware",
+      "capabilities": [
+        "well-plate",
+        "well-assignment",
+        "plate-geometry"
+      ],
+      "permissions": [
+        "document.edit"
+      ],
+      "renderers": {
+        "design": "plate.editor",
+        "document": "plate.viewer",
+        "run": "plate.run"
+      },
+      "lifecycle": {
+        "states": [
+          "draft",
+          "validated",
+          "frozen"
+        ],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {
+        "origin": "planned",
+        "record_boundary": "run"
+      },
+      "modes": [
+        "design",
+        "protocol",
+        "run",
+        "notebook",
+        "review"
+      ],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true, "description": "固定为 plate"},
+        {"name": "id", "type": "string", "required": true, "description": "文档内稳定 ID"},
+        {"name": "schema", "type": "int", "required": true, "description": "模块版本，当前为 1"},
+        {"name": "title", "type": "string", "description": "容器标题"},
+        {"name": "format", "type": "int", "required": true, "description": "标准孔板孔数 4/6/12/24/48/96/384，或自定义槽位数"},
+        {
+          "name": "topology",
+          "type": "enum",
+          "values": ["plate", "rack_1d", "dish", "cohort"],
+          "description": "容器拓扑类型，默认 plate：plate/dish/cohort 使用行列坐标（如 dish format:4 为 A1..B2，cohort format:24 为 A1..D6）；rack_1d 默认 1 行使用 \"1\"..\"N\" 泳道/槽位号"
+        },
+        {"name": "rows", "type": "int", "description": "自定义行数"},
+        {"name": "columns", "type": "int", "description": "自定义列数"},
+        {"name": "assay", "type": "reference", "target": "assay", "description": "关联检测 ID"},
+        {"name": "timepoint", "type": "timepoint", "description": "所属时间点"},
+        {"name": "groups", "type": "well-map", "required": true, "description": "组别 ID 到孔位/槽位列表（rack_1d 的 Marker 等对照泳道若未归组则只放 roles 不放 samples）"},
+        {"name": "samples", "type": "object", "description": "孔位到显式 sample ID（例如 {\"B2\": \"smp-ctrl-1\"}；建议与 replicates 成对填写以通过完整度检查）"},
+        {"name": "replicates", "type": "object", "description": "孔位到正整数技术重复编号（1, 2, ...）；只要填写了 replicates，对应孔位必须在 samples 中声明 sample_id"},
+        {"name": "roles", "type": "object", "description": "孔位到角色（sample/blank/vehicle/positive_control/negative_control/standard/ntc）"},
+        {"name": "factors", "type": "object", "description": "正交实验因子标注映射（因子维度名 -> 孔位 -> 因子水平，如 靶点基因、加药浓度）"},
+        {"name": "layers", "type": "object", "description": "统一多维属性图层映射（图层名 -> 孔位 -> 标注值），与 groups/factors 兼容共生"},
+        {"name": "excluded_wells", "type": "string[]", "description": "可选异常或排空孔位坐标列表"},
+        {"name": "exclude_reasons", "type": "object", "description": "可选异常孔位排除原因映射（孔位 -> 原因）"}
+      ],
+      "outputs": [
+        {"name": "rows", "type": "int", "origin": "view"},
+        {"name": "columns", "type": "int", "origin": "view"},
+        {"name": "wells", "type": "well-map", "origin": "view"},
+        {"name": "samples", "type": "object", "origin": "view"},
+        {"name": "replicates", "type": "object", "origin": "view"},
+        {"name": "factors", "type": "object", "origin": "view"}
+      ],
+      "actions": [
+        {"id": "assign_wells", "title": "将选中孔位归入组别", "permission": "document.edit", "writes": ["groups"]},
+        {"id": "clear_wells", "title": "清除所选孔位", "permission": "document.edit", "writes": ["groups", "samples", "replicates", "roles", "factors"]}
+      ],
+      "rules": ["plate-geometry-wells"]
+    },
+    {
+      "kind": "prose",
+      "schema": 1,
+      "title": "富文本 / 注意事项",
+      "description": "通用说明段落、操作提示、安全或关键质控注意卡片。",
+      "sdk": "2.0.0",
+      "category": "document",
+      "capabilities": ["rich-text", "callout"],
+      "permissions": ["document.edit"],
+      "renderers": {
+        "design": "prose.editor",
+        "document": "prose.viewer",
+        "run": "prose.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "title", "type": "string"},
+        {"name": "tone", "type": "enum", "values": ["plain", "note", "warning", "tip"]},
+        {"name": "body", "type": "string", "required": true}
+      ],
+      "outputs": [],
+      "actions": [],
+      "rules": ["prose-fields"]
+    },
+    {
+      "kind": "group_table",
+      "schema": 1,
+      "title": "分组表",
+      "description": "以紧凑结构化表格集中定义实验分组、角色、处理条件、独立样本数与技术重复。",
+      "sdk": "2.0.0",
+      "category": "workflow",
+      "capabilities": ["group-definition"],
+      "permissions": ["document.edit"],
+      "renderers": {
+        "design": "group_table.editor",
+        "document": "group_table.viewer",
+        "run": "group_table.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "title", "type": "string"},
+        {"name": "factors", "type": "string[]", "description": "可选实验因素列顺序（如 [HAMA, Van, Lys]）；与 rows[].factors 配合按因子矩阵呈现"},
+        {"name": "rows", "type": "object-list", "required": true, "description": "分组行对象数组：{id, name, role?(control|treatment|comparator|reference|blank|vehicle|positive_control|negative_control|standard|ntc|other), condition?, factors?(map[string]any), independent_n?(int), technical_repeats?(int)}"}
+      ],
+      "outputs": [
+        {"name": "group_specs", "type": "object", "origin": "view"}
+      ],
+      "actions": [],
+      "rules": ["group_table-fields"]
+    },
+    {
+      "kind": "param_table",
+      "schema": 1,
+      "title": "参数表",
+      "description": "通用步骤参数表：Design 记录计划值与单位，Run 可按需补记实测值与偏差。",
+      "sdk": "2.0.0",
+      "category": "measurement",
+      "capabilities": ["parameter-table", "quantity"],
+      "permissions": ["document.edit"],
+      "renderers": {
+        "design": "param_table.editor",
+        "document": "param_table.viewer",
+        "run": "param_table.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "title", "type": "string"},
+        {"name": "rows", "type": "object-list", "required": true, "description": "参数行对象数组：{key, label, value, unit?(UCUM单位), actual?(实测偏离值), record_actual?(bool), note?}"}
+      ],
+      "outputs": [
+        {"name": "parameters", "type": "object", "origin": "view"}
+      ],
+      "actions": [],
+      "rules": ["param_table-fields"]
+    },
+    {
+      "kind": "figure",
+      "schema": 1,
+      "title": "图片 / SVG 示意图",
+      "description": "只承担视觉补充表达（手绘图、Agent 生成 SVG、本地图片引用），不承担结构化科学数据职责。",
+      "sdk": "2.0.0",
+      "category": "document",
+      "capabilities": ["figure", "svg-illustration"],
+      "permissions": ["document.edit"],
+      "renderers": {
+        "design": "figure.editor",
+        "document": "figure.viewer",
+        "run": "figure.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "title", "type": "string"},
+        {"name": "src", "type": "string", "description": "本地相对路径或外部文件引用"},
+        {"name": "svg", "type": "string", "description": "内联 SVG 矢量源码"},
+        {"name": "caption", "type": "string"},
+        {"name": "annotations", "type": "object-list", "description": "可选叠加标签 {x, y, label}"},
+        {"name": "max_height", "type": "int"}
+      ],
+      "outputs": [],
+      "actions": [],
+      "rules": ["figure-fields"]
+    },
+    {
+      "kind": "data_table",
+      "schema": 1,
+      "title": "通用数据表",
+      "description": "自定义列结构（文本/数值+单位/分类/公式列/有效区间校验），Design 定义表头与预填行，Run 支持 CSV 粘贴、缺失限定词与实测写入。",
+      "sdk": "2.0.0",
+      "category": "measurement",
+      "capabilities": ["data-table", "readout-schema"],
+      "permissions": ["document.edit", "run.readout"],
+      "renderers": {
+        "design": "data_table.editor",
+        "document": "data_table.viewer",
+        "run": "data_table.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "title", "type": "string"},
+        {"name": "schema_id", "type": "string"},
+        {"name": "endpoint", "type": "string"},
+        {"name": "bind_groups", "type": "bool"},
+        {"name": "source_ref", "type": "string", "description": "可选关联文档内数据源模块 ID（如 group_table 或 plate）"},
+        {"name": "container_ref", "type": "reference", "target": "plate"},
+        {"name": "layout", "type": "enum", "values": ["rows", "matrix"], "description": "表格呈现布局：按行列表 rows 或二维孔板矩阵 matrix"},
+        {"name": "columns", "type": "object-list", "required": true, "description": "列定义对象数组：{key, label, value_kind(text|number|categorical|formula), unit?(UCUM单位), options?(categorical枚举选项数组), formula?(仅formula必填), min?(number), max?(number)}"},
+        {"name": "rows", "type": "object-list", "description": "数据行对象数组（设计预填或运行实测直接原地写入）"},
+        {"name": "source_asset", "type": "string", "description": "归档至 Vault assets/ 的原始仪器文件相对路径"},
+        {"name": "source_name", "type": "string", "description": "原始仪器文件名"},
+        {"name": "source_sha256", "type": "string", "description": "原始仪器文件 SHA-256 校验摘要"},
+        {"name": "imported_at", "type": "string", "description": "导入归档时间戳 (RFC3339)"},
+        {"name": "instrument", "type": "string", "description": "可选仪器型号或读数来源标识"},
+        {"name": "import_batches", "type": "object-list", "description": "导入批次溯源数组：{batch_id, source_asset, source_name, source_sha256, imported_at, instrument?, row_count}"},
+        {"name": "overwrite_history", "type": "object-list", "description": "显式确认覆盖已有非空读数的审计历史数组：{identity, plate_id?, well, sample_id?, timepoint?, replicate?, metric, old_value, new_value, batch_id, recorded_at}"}
+      ],
+      "outputs": [
+        {"name": "table_view", "type": "object", "origin": "view"}
+      ],
+      "actions": [],
+      "rules": ["data_table-fields"]
+    },
+    {
+      "kind": "checklist",
+      "schema": 1,
+      "title": "检查清单",
+      "description": "步骤内可自由穿插的核对清单与条件豁免规则（支持必检项与按规则跳过）。",
+      "sdk": "2.0.0",
+      "category": "workflow",
+      "capabilities": ["checklist", "rule-skip"],
+      "permissions": ["document.edit"],
+      "renderers": {
+        "design": "checklist.editor",
+        "document": "checklist.viewer",
+        "run": "checklist.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "title", "type": "string"},
+        {"name": "items", "type": "object-list", "required": true, "description": "检查项对象数组：{id, label, done?(bool), blocking?(bool, 必检项请设为true), allow_rule_skip?(bool), skip_rule?(string), note?(string)}"}
+      ],
+      "outputs": [],
+      "actions": [],
+      "rules": ["checklist-fields"]
+    },
+    {
+      "kind": "calculator",
+      "schema": 1,
+      "title": "通用计算器",
+      "description": "能力级通用配方与算量模块：支持溶液稀释、分组配平母液、梯度稀释、逐样本配平与自定义算术公式；派生值只读，不写 Run 事实。",
+      "sdk": "2.0.0",
+      "category": "measurement",
+      "capabilities": ["quantity", "deterministic-calculation", "derived-output"],
+      "permissions": ["document.edit"],
+      "renderers": {
+        "design": "calculator.editor",
+        "document": "calculator.viewer",
+        "run": "calculator.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "title", "type": "string"},
+        {
+          "name": "mode",
+          "type": "enum",
+          "values": ["dilution", "group_mastermix", "serial_dilution", "sample_normalize", "formula"],
+          "required": true
+        },
+        {"name": "stock", "type": "quantity", "description": "母液浓度或用量对象：{value: 数值, unit: UCUM单位}"},
+        {"name": "target", "type": "quantity", "description": "目标浓度或用量对象：{value: 数值, unit: UCUM单位}（维度需与 stock 一致）"},
+        {"name": "final_volume", "type": "quantity", "dimension": "volume", "description": "终体积对象：{value: 10, unit: \"mL\"}"},
+        {"name": "sample_count", "type": "int", "description": "样本/孔数；若同时填写 plate_ref 则建议与孔板已分配孔数保持一致"},
+        {"name": "volume_per_unit", "type": "quantity", "dimension": "volume", "description": "单份/单孔体积对象：{value: 100, unit: \"uL\"}"},
+        {"name": "excess_ratio", "type": "decimal", "description": "余量比例（如 0.15 表示多配 15%）"},
+        {"name": "plate_ref", "type": "reference", "target": "plate", "description": "关联孔板模块 ID，自动按组汇总孔数"},
+        {"name": "container_ref", "type": "reference", "target": "plate", "description": "关联容器模块 ID（同 plate_ref）"},
+        {"name": "components", "type": "object-list", "description": "配液组分对象数组：{name, volume_per_unit?, volume?, stock?, target?, unit?, role?, note?}"},
+        {"name": "dilution_factor", "type": "decimal"},
+        {"name": "steps_count", "type": "int"},
+        {"name": "target_mass", "type": "quantity"},
+        {"name": "samples", "type": "object-list", "description": "逐样本配平输入对象数组：{sample_id, stock_concentration?, target_concentration?, volume?}"},
+        {"name": "stock_ref", "type": "string"},
+        {"name": "formula", "type": "string"},
+        {"name": "unit", "type": "string"},
+        {"name": "result_unit", "type": "string", "description": "可选计算结果目标单位"},
+        {"name": "upstream_endpoint", "type": "string", "description": "可选上游读数指标键（跨步计算器引用）"},
+        {"name": "inputs", "type": "object"},
+        {"name": "rows", "type": "object-list", "description": "通用参数公式表行数组：{key, label, kind(input|formula), value?, unit?, formula?}"}
+      ],
+      "outputs": [
+        {"name": "derived_table", "type": "object", "origin": "derived", "calculator": "calculator.v2"}
+      ],
+      "actions": [],
+      "rules": ["calculator-fields"]
+    },
+    {
+      "kind": "timer",
+      "schema": 1,
+      "title": "计时器",
+      "description": "可自由嵌入步骤的倒计时、正计时秒表、多阶段循环计时与时间锚点窗口，由 Core 持久化状态机执行。",
+      "sdk": "2.0.0",
+      "category": "workflow",
+      "capabilities": ["timer", "time-schedule"],
+      "permissions": ["document.edit"],
+      "renderers": {
+        "design": "timer.editor",
+        "document": "timer.viewer",
+        "run": "timer.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "title", "type": "string"},
+        {"name": "mode", "type": "enum", "values": ["countdown", "stopwatch", "cycle", "window"], "required": true},
+        {"name": "duration", "type": "quantity", "dimension": "time"},
+        {"name": "rounds", "type": "int"},
+        {"name": "phases", "type": "object-list", "description": "cycle 模式阶段对象数组：{name, mode?(fixed|open), duration?(非 open 必填 time 量)}"},
+        {"name": "anchor", "type": "string"},
+        {"name": "offset", "type": "quantity", "dimension": "time"},
+        {"name": "schedule_window", "type": "string"},
+        {"name": "status", "type": "enum", "values": ["idle", "running", "paused", "completed"], "description": "计时状态"},
+        {"name": "started_at", "type": "string", "description": "最近一次启动时间 RFC3339"},
+        {"name": "completed_at", "type": "string", "description": "完成时间 RFC3339"},
+        {"name": "elapsed_sec", "type": "int", "description": "已累计秒数"},
+        {"name": "phase_index", "type": "int", "description": "循环计时当前阶段索引"},
+        {"name": "round_index", "type": "int", "description": "循环计时当前轮次索引"}
+      ],
+      "outputs": [],
+      "actions": [],
+      "rules": ["timer-fields"]
+    },
+    {
+      "kind": "attachment",
+      "schema": 1,
+      "title": "文件附件与采图槽",
+      "description": "通用文件与照片挂载模块：Design 挂载参考资料/SOP，Run 支持步骤现场随手拍或按容器坐标多槽位采图。",
+      "sdk": "2.0.0",
+      "category": "document",
+      "capabilities": ["attachment", "asset-link"],
+      "permissions": ["document.edit"],
+      "renderers": {
+        "design": "attachment.editor",
+        "document": "attachment.viewer",
+        "run": "attachment.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "title", "type": "string"},
+        {"name": "scope", "type": "enum", "values": ["design_ref", "step_evidence", "container_grid"], "required": true},
+        {"name": "container_ref", "type": "reference", "target": "plate"},
+        {"name": "slots_per_cell", "type": "int"},
+        {"name": "media_hint", "type": "string"},
+        {"name": "note", "type": "string", "description": "可选附件说明备注"},
+        {"name": "files", "type": "object-list", "description": "附件文件对象数组：{name?, path?, kind?}"}
+      ],
+      "outputs": [],
+      "actions": [],
+      "rules": ["attachment-fields"]
+    },
+    {
+      "kind": "subflow",
+      "schema": 1,
+      "title": "子流程",
+      "description": "步骤内可折叠的细分子操作列表，用于收拢多步细节而不撑爆主流程导航。",
+      "sdk": "2.0.0",
+      "category": "workflow",
+      "capabilities": ["subflow", "step-definition"],
+      "permissions": ["document.edit"],
+      "renderers": {
+        "design": "subflow.editor",
+        "document": "subflow.viewer",
+        "run": "subflow.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "title", "type": "string", "required": true},
+        {"name": "collapsed", "type": "bool"},
+        {"name": "items", "type": "object-list", "required": true, "description": "{id, title, note, duration, check}"}
+      ],
+      "outputs": [],
+      "actions": [],
+      "rules": ["subflow-fields"]
+    },
+    {
+      "kind": "reference",
+      "schema": 1,
+      "title": "引用",
+      "description": "引用已有对象（孔板、读数批次或事件），不复制其数据。",
+      "sdk": "2.0.0",
+      "category": "document",
+      "capabilities": ["typed-reference"],
+      "permissions": [],
+      "renderers": {
+        "design": "generic.editor",
+        "document": "reference.viewer",
+        "run": "generic.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "ref", "type": "string", "required": true},
+        {"name": "view", "type": "string"}
+      ],
+      "outputs": [
+        {"name": "target", "type": "string", "origin": "view"}
+      ],
+      "actions": [],
+      "rules": ["reference-ref"]
+    },
+    {
+      "kind": "experiment",
+      "schema": 1,
+      "title": "实验",
+      "description": "实验级科研语义与计划字段；只保存计划，实际执行由 Run 记录。",
+      "sdk": "2.0.0",
+      "category": "workflow",
+      "capabilities": ["experiment-plan"],
+      "permissions": [],
+      "renderers": {
+        "design": "generic.editor",
+        "document": "experiment.viewer",
+        "run": "generic.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "title", "type": "string", "required": true},
+        {"name": "objective", "type": "string"},
+        {"name": "research_question", "type": "string"},
+        {"name": "hypothesis", "type": "string"},
+        {"name": "experimental_unit", "type": "string"},
+        {"name": "factors", "type": "object-list", "description": "实验因子对象数组：{name, dimension?, levels: [...]}"},
+        {"name": "timepoints", "type": "string[]"},
+        {"name": "primary_endpoint", "type": "string"},
+        {"name": "endpoint_method", "type": "string"},
+        {"name": "endpoint_unit", "type": "string"},
+        {"name": "controls", "type": "string"},
+        {"name": "analysis_plan", "type": "string"},
+        {"name": "sample_size_rationale", "type": "string"},
+        {"name": "randomization", "type": "string"},
+        {"name": "blinding", "type": "string"},
+        {"name": "inclusion_criteria", "type": "string"},
+        {"name": "exclusion_criteria", "type": "string"},
+        {"name": "planned_run_count", "type": "int"},
+        {"name": "planned_run_relationship", "type": "string"},
+        {"name": "scheduled_date", "type": "string", "description": "计划执行日期（YYYY-MM-DD），存储于 .asterml 供实验日程排程与展示"},
+        {"name": "status", "type": "enum", "values": ["planned", "in_progress", "completed"], "description": "实验状态"},
+        {"name": "conclusion", "type": "string", "description": "实验结果与结论摘要"},
+        {"name": "outcome", "type": "string", "description": "实验结论判定（符合预期/需重做/作废）"}
+      ],
+      "outputs": [
+        {"name": "design_fields", "type": "object", "origin": "view"}
+      ],
+      "actions": [],
+      "rules": []
+    },
+    {
+      "kind": "group",
+      "schema": 1,
+      "title": "分组",
+      "description": "稳定分组身份与科学属性；颜色等显示配置不属于身份。",
+      "sdk": "2.0.0",
+      "category": "workflow",
+      "capabilities": ["group-definition"],
+      "permissions": [],
+      "renderers": {
+        "design": "generic.editor",
+        "document": "group.viewer",
+        "run": "generic.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "name", "type": "string", "required": true},
+        {"name": "role", "type": "string"},
+        {"name": "condition", "type": "string"},
+        {"name": "independent_n", "type": "int"},
+        {"name": "technical_repeats", "type": "int"}
+      ],
+      "outputs": [
+        {"name": "group_spec", "type": "object", "origin": "view"}
+      ],
+      "actions": [],
+      "rules": ["group-fields"]
+    },
+    {
+      "kind": "assay",
+      "schema": 1,
+      "title": "检测",
+      "description": "通用检测定义与测量端点；移除具体实验专用字段。",
+      "sdk": "2.0.0",
+      "category": "measurement",
+      "capabilities": ["assay-plan", "measurement-endpoint"],
+      "permissions": [],
+      "renderers": {
+        "design": "generic.editor",
+        "document": "assay.viewer",
+        "run": "generic.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "title", "type": "string", "required": true},
+        {"name": "endpoint", "type": "string"},
+        {"name": "method", "type": "string"},
+        {"name": "unit", "type": "string"},
+        {"name": "group_refs", "type": "list", "item_type": "reference", "target": "group"},
+        {"name": "timepoints", "type": "string[]"},
+        {"name": "protocol_version_id", "type": "string"},
+        {"name": "controls", "type": "string[]"},
+        {"name": "timepoint_relation", "type": "string"},
+        {"name": "technical_replicates", "type": "int"},
+        {"name": "control_group_ref", "type": "reference", "target": "group"}
+      ],
+      "outputs": [
+        {"name": "assay_plan", "type": "object", "origin": "view"}
+      ],
+      "actions": [],
+      "rules": ["assay-fields"]
+    },
+    {
+      "kind": "step",
+      "schema": 1,
+      "title": "步骤",
+      "description": "AsterML v2 自包含可自由组合步骤：通过 blocks[] 按任意顺序嵌入通用内容模块，并可选引用共享模块 ID。",
+      "sdk": "2.0.0",
+      "category": "workflow",
+      "capabilities": ["step-definition", "workflow-edge"],
+      "permissions": ["document.edit"],
+      "renderers": {
+        "design": "generic.editor",
+        "document": "step.viewer",
+        "run": "generic.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "title", "type": "string", "required": true},
+        {"name": "execution", "type": "enum", "values": ["executable", "organizational"]},
+        {"name": "assay", "type": "reference", "target": "assay"},
+        {"name": "timepoints", "type": "string[]"},
+        {"name": "path", "type": "string"},
+        {"name": "order", "type": "int"},
+        {"name": "block_refs", "type": "string[]", "description": "引用的顶层共享模块 ID 列表"},
+        {"name": "blocks", "type": "object-list", "description": "步骤内有序排列的通用内容模块数组（每项需含 kind/id/schema，如 prose/group_table/param_table/figure/data_table/checklist/calculator/timer/attachment/subflow/plate）"},
+        {"name": "checks", "type": "object-list"},
+        {"name": "tasks", "type": "object-list"},
+        {"name": "uses", "type": "list", "item_type": "object"}
+      ],
+      "outputs": [
+        {"name": "step_task", "type": "object", "origin": "view"}
+      ],
+      "actions": [],
+      "rules": ["step-execution", "step-blocks"]
+    },
+    {
+      "kind": "workflow",
+      "schema": 1,
+      "title": "流程",
+      "description": "步骤依赖与业务顺序；可选块，省略时按步骤声明顺序投影。",
+      "sdk": "2.0.0",
+      "category": "workflow",
+      "capabilities": ["workflow-graph"],
+      "permissions": [],
+      "renderers": {
+        "document": "workflow.viewer",
+        "run": "generic.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "steps", "type": "list", "item_type": "reference", "target": "step", "required": true},
+        {"name": "edges", "type": "object-list"},
+        {"name": "business_order", "type": "string[]"}
+      ],
+      "outputs": [
+        {"name": "workflow_graph", "type": "object", "origin": "view"}
+      ],
+      "actions": [],
+      "rules": ["workflow-fields"]
+    },
+    {
+      "kind": "instrument_profile",
+      "schema": 1,
+      "title": "仪器能力档案",
+      "description": "仪器/型号的能力与限制声明，不连接硬件。",
+      "sdk": "2.0.0",
+      "category": "resource",
+      "capabilities": ["instrument-profile", "capability-declaration"],
+      "permissions": [],
+      "renderers": {
+        "design": "generic.editor",
+        "document": "instrument-profile.viewer",
+        "run": "generic.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "class", "type": "string", "required": true},
+        {"name": "model", "type": "string"},
+        {"name": "capabilities", "type": "list", "item_type": "object", "required": true},
+        {"name": "constraints", "type": "list", "item_type": "object"},
+        {"name": "source", "type": "enum", "values": ["built_in", "lab_imported", "unknown"], "required": true},
+        {"name": "evidence", "type": "list", "item_type": "artifact"}
+      ],
+      "outputs": [
+        {"name": "profile_view", "type": "object", "origin": "view"}
+      ],
+      "actions": [],
+      "rules": ["instrument-profile-fields"]
+    },
+    {
+      "kind": "material",
+      "schema": 1,
+      "title": "材料 / 试剂",
+      "description": "材料、试剂、基质或缓冲液声明，可选关联储藏室短码。",
+      "sdk": "2.0.0",
+      "category": "resource",
+      "capabilities": ["material", "role-declaration"],
+      "permissions": [],
+      "renderers": {
+        "design": "generic.editor",
+        "document": "material.viewer",
+        "run": "generic.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "name", "type": "string", "required": true},
+        {"name": "role", "type": "enum", "values": ["control", "treatment", "reagent", "buffer", "matrix"], "required": true},
+        {"name": "condition", "type": "string"},
+        {"name": "concentration", "type": "quantity", "dimension": "mass_concentration"},
+        {"name": "source", "type": "enum", "values": ["built_in", "lab_imported", "unknown"], "required": true},
+        {"name": "pantry_code", "type": "string", "description": "可选储藏室标签短码 PN-*"}
+      ],
+      "outputs": [
+        {"name": "material_view", "type": "object", "origin": "view"}
+      ],
+      "actions": [],
+      "rules": ["material-fields"]
+    },
+    {
+      "kind": "sample",
+      "schema": 1,
+      "title": "样本",
+      "description": "显式样本声明。",
+      "sdk": "2.0.0",
+      "category": "resource",
+      "capabilities": ["sample", "sample-tracking"],
+      "permissions": [],
+      "renderers": {
+        "design": "generic.editor",
+        "document": "sample.viewer",
+        "run": "generic.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "sample_id", "type": "string", "required": true},
+        {"name": "group_ref", "type": "reference", "target": "group", "required": true},
+        {"name": "material_refs", "type": "list", "item_type": "reference", "target": "material"},
+        {"name": "amount", "type": "quantity", "dimension": "volume", "required": true}
+      ],
+      "outputs": [
+        {"name": "sample_view", "type": "object", "origin": "view"}
+      ],
+      "actions": [],
+      "rules": ["sample-fields"]
+    },
+    {
+      "kind": "readout",
+      "schema": 1,
+      "title": "读数结构",
+      "description": "一次 Run 读数的形状声明（numeric/table/plate/categorical/file），不保存记录值。",
+      "sdk": "2.0.0",
+      "category": "measurement",
+      "capabilities": ["readout-schema", "value-kind", "run-record"],
+      "permissions": ["run.readout"],
+      "renderers": {
+        "design": "generic.editor",
+        "document": "readout.viewer",
+        "run": "generic.run"
+      },
+      "lifecycle": {
+        "states": ["draft", "validated", "frozen"],
+        "freeze": "immutable-revision"
+      },
+      "provenance": {"origin": "planned", "record_boundary": "run"},
+      "modes": ["design", "protocol", "run", "notebook", "review"],
+      "inputs": [
+        {"name": "kind", "type": "string", "required": true},
+        {"name": "id", "type": "string", "required": true},
+        {"name": "schema", "type": "int", "required": true},
+        {"name": "schema_id", "type": "string", "required": true},
+        {"name": "endpoint", "type": "string", "required": true},
+        {"name": "value_kind", "type": "enum", "values": ["numeric", "table", "plate", "categorical", "file"], "required": true},
+        {"name": "unit", "type": "string"},
+        {"name": "missing_reasons", "type": "list", "item_type": "string"},
+        {"name": "null_allowed", "type": "bool"},
+        {"name": "source_kinds", "type": "list", "item_type": "string"},
+        {"name": "table_columns", "type": "object-list"},
+        {"name": "plate_format", "type": "enum", "values": ["6", "12", "24", "48", "96", "384", "custom"]}
+      ],
+      "outputs": [
+        {"name": "readout_shape", "type": "object", "origin": "view"},
+        {"name": "record_form", "type": "enum", "values": ["plate", "single", "table", "categorical", "file"], "origin": "view"}
+      ],
+      "actions": [],
+      "rules": []
+    }
+  ],
+  "foundationVersion": 1,
+  "sdkVersion": "2.0.0",
+  "roleCapabilities": {
+    "instrument": ["instrument-profile"],
+    "calculator": ["deterministic-calculation"],
+    "labware": ["well-plate"],
+    "material": ["material"],
+    "sample": ["sample"],
+    "other": []
+  }
+}

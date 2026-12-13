@@ -1,0 +1,23 @@
+[
+  {"name":"valid-experiment","valid":true,"source":"```asterlab\nkind: experiment\nid: exp-1\nschema: 1\ntitle: Demo\n```\n"},
+  {"name":"valid-group","valid":true,"source":"```asterlab\nkind: group\nid: g-1\nschema: 1\nname: Control\n```\n"},
+  {"name":"valid-group-table-with-plate","valid":true,"source":"```asterlab\nkind: group_table\nid: gt-1\nschema: 1\nrows:\n  - {id: g-blank, name: Blank, role: control}\n  - {id: g-hama, name: HAMA, role: treatment}\n```\n```asterlab\nkind: plate\nid: p-dish\nschema: 1\ntopology: dish\nformat: 6\ngroups:\n  g-blank: [A1]\n  g-hama: [A2]\n```\n"},
+  {"name":"valid-param-table-unicode-units","valid":true,"source":"```asterlab\nkind: param_table\nid: pt-1\nschema: 1\nrows:\n  - {key: vol, label: Volume, value: 100, unit: µL}\n  - {key: temp, label: Temp, value: 37, unit: °C}\n```\n"},
+  {"name":"valid-prose","valid":true,"source":"```asterlab\nkind: prose\nid: pr-1\nschema: 1\ntone: tip\nbody: Keep sterile.\n```\n"},
+  {"name":"valid-figure-svg","valid":true,"source":"```asterlab\nkind: figure\nid: fig-1\nschema: 1\nsvg: \"<svg viewBox='0 0 100 100'><circle cx='50' cy='50' r='40'/></svg>\"\n```\n"},
+  {"name":"valid-data-table-formula","valid":true,"source":"```asterlab\nkind: data_table\nid: dt-1\nschema: 1\ncolumns:\n  - {key: d1, label: D1, value_kind: number, unit: mm}\n  - {key: d2, label: D2, value_kind: number, unit: mm}\n  - {key: mean, label: Mean, value_kind: formula, formula: '(d1 + d2) / 2', unit: mm}\n```\n"},
+  {"name":"valid-checklist-subflow","valid":true,"source":"```asterlab\nkind: checklist\nid: chk-1\nschema: 1\nitems:\n  - {id: c1, label: Check sterile, required: true}\n```\n```asterlab\nkind: subflow\nid: sf-1\nschema: 1\ntitle: Serial Dilution\nitems:\n  - {id: s1, title: Tube 1}\n```\n"},
+  {"name":"valid-calculator-dilution-and-formula","valid":true,"source":"```asterlab\nkind: calculator\nid: calc-dil\nschema: 1\nmode: dilution\nstock: {value: 10, unit: mg/mL}\ntarget: {value: 2, unit: mg/mL}\nfinal_volume: {value: 1, unit: mL}\n```\n```asterlab\nkind: calculator\nid: calc-f\nschema: 1\nmode: formula\nformula: '(a + b) * 0.5'\n```\n"},
+  {"name":"valid-timer-countdown-and-cycle","valid":true,"source":"```asterlab\nkind: timer\nid: t-1\nschema: 1\nmode: countdown\nduration: {value: 18, unit: h}\n```\n```asterlab\nkind: timer\nid: t-2\nschema: 1\nmode: cycle\nrounds: 3\nphases:\n  - {name: Heat, duration: {value: 5, unit: min}}\n  - {name: Ice, duration: {value: 10, unit: min}}\n```\n"},
+  {"name":"valid-step-with-inline-blocks","valid":true,"source":"```asterlab\nkind: step\nid: step-1\nschema: 1\ntitle: Step 01\nblocks:\n  - {kind: prose, id: b-p, schema: 1, tone: note, body: Note}\n  - {kind: param_table, id: b-pt, schema: 1, rows: [{key: od, label: OD, value: 0.5, unit: AU}]}\n```\n"},
+  {"name":"valid-reference","valid":true,"source":"```asterlab\nkind: reference\nid: r-1\nschema: 1\nref: doi:10.1/x\n```\n"},
+  {"name":"invalid-unclosed-fence","valid":false,"source":"```asterlab\nkind: experiment\nid: e\nschema: 1\n"},
+  {"name":"invalid-plate-duplicate-well","valid":false,"source":"```asterlab\nkind: plate\nid: p-1\nschema: 1\nformat: 96\nassay: a-1\ngroups:\n  g: [A1, A1]\n```\n"},
+  {"name":"invalid-calculator-target-exceeds-stock","valid":false,"source":"```asterlab\nkind: calculator\nid: d-2\nschema: 1\nmode: dilution\nstock: {value: 2, unit: mg/mL}\ntarget: {value: 10, unit: mg/mL}\nfinal_volume: {value: 1, unit: mL}\n```\n"},
+  {"name":"invalid-data-table-bad-formula","valid":false,"source":"```asterlab\nkind: data_table\nid: dt-bad\nschema: 1\ncolumns:\n  - {key: bad, label: Bad, value_kind: formula, formula: '(d1 + d2'}\n```\n"},
+  {"name":"invalid-figure-empty","valid":false,"source":"```asterlab\nkind: figure\nid: fig-bad\nschema: 1\n```\n"},
+  {"name":"invalid-duplicate-nested-id","valid":false,"source":"```asterlab\nkind: prose\nid: dup-1\nschema: 1\nbody: top\n```\n```asterlab\nkind: step\nid: step-dup\nschema: 1\ntitle: Step\nblocks:\n  - {kind: prose, id: dup-1, schema: 1, body: nested}\n```\n"},
+  {"name":"invalid-organizational-with-blocks","valid":false,"source":"```asterlab\nkind: step\nid: step-org\nschema: 1\ntitle: Incubate\nexecution: organizational\nblocks:\n  - {kind: prose, id: p-org, schema: 1, body: hi}\n```\n"},
+  {"name":"invalid-unknown-module-kind","valid":false,"source":"```asterlab\nkind: rna_reagent_usage\nid: x\nschema: 1\n```\n"},
+  {"name":"invalid-missing-required-field","valid":false,"source":"```asterlab\nkind: group\nid: g-2\nschema: 1\n```\n"}
+]
