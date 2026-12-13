@@ -153,6 +153,24 @@ func renderCurveCompact(tok tokens.Tokens, data asterviz.StandardCurveProjection
 	})
 }
 
+func formatAxisTick(v float64) string {
+	av := math.Abs(v)
+	switch {
+	case av >= 1000:
+		k := v / 1000.0
+		if math.Abs(k-math.Round(k)) < 0.05 {
+			return fmt.Sprintf("%.0fk", math.Round(k))
+		}
+		return fmt.Sprintf("%.1fk", k)
+	case av >= 10:
+		return fmt.Sprintf("%.0f", v)
+	case av == 0:
+		return "0"
+	default:
+		return fmt.Sprintf("%.2g", v)
+	}
+}
+
 func renderCurvePlotCanvas(tok tokens.Tokens, data asterviz.StandardCurveProjectionData, plotH float32) {
 	mid, deep, _ := editorialSteelColors(tok)
 	amber := toStyleColor(asterviz.EditorialWarmAmber)
@@ -176,19 +194,19 @@ func renderCurvePlotCanvas(tok tokens.Tokens, data asterviz.StandardCurveProject
 		toX := func(x float64) float32 { return r.X + padL + float32((x-minX)/(maxX-minX))*pw }
 		toY := func(y float64) float32 { return r.Y + padT + ph - float32((y-minY)/(maxY-minY))*ph }
 
-		// Dynamic Gridlines + Y ticks (4 steps)
+		// Dynamic Gridlines + Y ticks (4 steps, human-readable)
 		for k := 1; k <= 4; k++ {
 			yTick := minY + (maxY-minY)*float64(k)/4.5
 			yy := toY(yTick)
 			p.StrokePath((&ui.Path{}).MoveTo(r.X+padL, yy).LineTo(r.X+padL+pw, yy), 1, tok.BorderSubtle.Alpha(0.6))
-			ts := p.ShapeText(fmt.Sprintf("%.3g", yTick), s.FontSize(float32(tok.TextMeta)), 0)
+			ts := p.ShapeText(formatAxisTick(yTick), s.FontSize(float32(tok.TextMeta)), 0)
 			p.Text(ts, r.X+padL-float32(ts.Width)-6, yy-float32(ts.Height)*0.5, tok.TextMuted)
 		}
 		// Dynamic X ticks (5 ticks)
 		for k := 0; k <= 4; k++ {
 			xTick := minX + (maxX/1.06-minX)*float64(k)/4.0
 			xx := toX(xTick)
-			ts := p.ShapeText(fmt.Sprintf("%.3g", xTick), s.FontSize(float32(tok.TextMeta)), 0)
+			ts := p.ShapeText(formatAxisTick(xTick), s.FontSize(float32(tok.TextMeta)), 0)
 			p.Text(ts, xx-float32(ts.Width)*0.5, r.Y+padT+ph+5, tok.TextMuted)
 		}
 
@@ -256,18 +274,26 @@ func renderCurveBody(tok tokens.Tokens, data asterviz.StandardCurveProjectionDat
 			)
 		})
 		renderCurvePlotCanvas(tok, data, 152)
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(mobile), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			ui.Text(fmt.Sprintf("%s vs %s", data.YLabel, data.XLabel)).Style(
 				s.FontSize(float32(tok.TextMeta)),
 				s.TextColor(tok.TextMuted),
 			)
 			ui.Spacer()
-			ui.Text(fmt.Sprintf("%s %g → %s", data.YLabel, data.UnknownSignal, data.UnknownText)).Style(
-				s.FontSize(float32(tok.TextData)),
-				s.FontWeight(s.Bold),
-				s.FontFeatures("tnum"),
-				s.TextColor(tok.Text),
-			)
+			if data.HasUnknown {
+				col := tok.Text
+				txt := fmt.Sprintf("%s %g → %s", data.YLabel, data.UnknownSignal, data.UnknownText)
+				if data.OutOfRange {
+					col = toStyleColor(asterviz.EditorialWarmAmber)
+					txt = fmt.Sprintf("%s (%s)", txt, data.RangeWarning)
+				}
+				ui.Text(txt).Style(
+					s.FontSize(float32(tok.TextData)),
+					s.FontWeight(s.Bold),
+					s.FontFeatures("tnum"),
+					s.TextColor(col),
+				)
+			}
 		})
 	})
 }

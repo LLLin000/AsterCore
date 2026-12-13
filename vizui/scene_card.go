@@ -19,11 +19,12 @@ import (
 // SceneCardState holds reactive signals for a single authoritative AsterViz
 // InteractiveScene across all 4 WidgetSize classes (inline/small/medium/large).
 type SceneCardState struct {
-	Scene     *asterviz.InteractiveScene
-	Rev       *ui.Signal[uint64]
-	Size      *ui.Signal[asterviz.WidgetSize]
-	Inserted  *ui.Signal[bool]
-	LastError *ui.Signal[string]
+	Scene          *asterviz.InteractiveScene
+	Rev            *ui.Signal[uint64]
+	Size           *ui.Signal[asterviz.WidgetSize]
+	Inserted       *ui.Signal[bool]
+	LastError      *ui.Signal[string]
+	SelectedCompID *ui.Signal[string]
 	// OnPatch persists/broadcasts a local input edit and returns the updated
 	// authoritative SnapshotJSON (or an error to surface & roll back).
 	OnPatch func(sceneID, inputID string, value float64) (string, error)
@@ -43,11 +44,12 @@ func NewSceneCardState(sc *asterviz.InteractiveScene) *SceneCardState {
 		sz = asterviz.NormalizeWidgetSize(sc.Spec.WidgetSize)
 	}
 	return &SceneCardState{
-		Scene:     sc,
-		Rev:       ui.NewSignal(rev),
-		Size:      ui.NewSignal(sz),
-		Inserted:  ui.NewSignal(false),
-		LastError: ui.NewSignal(""),
+		Scene:          sc,
+		Rev:            ui.NewSignal(rev),
+		Size:           ui.NewSignal(sz),
+		Inserted:       ui.NewSignal(false),
+		LastError:      ui.NewSignal(""),
+		SelectedCompID: ui.NewSignal(""),
 	}
 }
 

@@ -3,7 +3,7 @@ module github.com/LLLin000/AsterCore/vizui
 go 1.27.3
 
 require (
-	github.com/LLLin000/AsterCore v0.0.0-20261213124645-2368dde59a1c
+	github.com/LLLin000/AsterCore v0.0.0-20261213132415-ef510afdbb94
 	github.com/LLLin000/AsterUI v0.0.0-20261213101500-1876b44685bb
 	github.com/egoist/mygo v1.0.0-beta.4
 )

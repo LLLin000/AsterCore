@@ -264,37 +264,84 @@ func renderRatioBody(tok tokens.Tokens, data asterviz.RatioProjectionData, mobil
 			renderRatioBarWithIntegratedLeader(tok, data, 18, "")
 
 			// Single-source fused equation row: Stock + Diluent = Working solution
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(mobile), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
-				ui.Column().Style(s.Gap(2)).Children(func() {
-					ui.Text(data.StockVolText).Style(
-						s.FontSize(float32(tok.TextPage)),
-						s.FontWeight(s.Bold),
-						s.FontFeatures("tnum"),
-						s.TextColor(deep),
-					)
-					ui.Text(data.StockLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+			if mobile {
+				midCol, _, _ := editorialSteelColors(tok)
+				ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+						ui.Column().Style(s.Gap(2)).Children(func() {
+							ui.Text(data.StockVolText).Style(
+								s.FontSize(float32(tok.TextSection)),
+								s.FontWeight(s.Bold),
+								s.FontFeatures("tnum"),
+								s.TextColor(deep),
+							)
+							ui.Text(data.StockLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+						})
+						ui.Spacer()
+						ui.Text("+").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
+						ui.Spacer()
+						ui.Column().Style(s.Align(s.End), s.Gap(2)).Children(func() {
+							ui.Text(data.DiluentVolText).Style(
+								s.FontSize(float32(tok.TextSection)),
+								s.FontWeight(s.Bold),
+								s.FontFeatures("tnum"),
+								s.TextColor(tok.Text),
+							)
+							ui.Text(data.DiluentLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+						})
+					})
+					// Converging bracket arrow: Stock + Diluent -> Working solution
+					ui.Box().Style(s.Width(s.Fill), s.Height(18)).Draw(func(p *ui.Painter, r ui.Rect) {
+						xL := r.X + 24
+						xR := r.X + r.W - 24
+						cx := r.X + r.W*0.5
+						p.StrokePath((&ui.Path{}).MoveTo(xL, r.Y+2).LineTo(xL, r.Y+8).LineTo(xR, r.Y+8).LineTo(xR, r.Y+2), 1.1, tok.BorderStrong)
+						p.StrokePath((&ui.Path{}).MoveTo(cx, r.Y+8).LineTo(cx, r.Y+16), 1.2, midCol)
+						p.StrokePath((&ui.Path{}).MoveTo(cx-4, r.Y+12).LineTo(cx, r.Y+16).LineTo(cx+4, r.Y+12), 1.2, midCol)
+					})
+					ui.Column().Style(s.Gap(2)).Children(func() {
+						ui.Text(data.TotalLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+						ui.Text(data.TargetVolText).Style(
+							s.FontSize(float32(tok.TextPage)),
+							s.FontWeight(s.Bold),
+							s.FontFeatures("tnum"),
+							s.TextColor(tok.Text),
+						)
+					})
 				})
-				ui.Text("+").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
-				ui.Column().Style(s.Gap(2)).Children(func() {
-					ui.Text(data.DiluentVolText).Style(
-						s.FontSize(float32(tok.TextPage)),
-						s.FontWeight(s.Bold),
-						s.FontFeatures("tnum"),
-						s.TextColor(tok.Text),
-					)
-					ui.Text(data.DiluentLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+			} else {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
+					ui.Column().Style(s.Gap(2)).Children(func() {
+						ui.Text(data.StockVolText).Style(
+							s.FontSize(float32(tok.TextPage)),
+							s.FontWeight(s.Bold),
+							s.FontFeatures("tnum"),
+							s.TextColor(deep),
+						)
+						ui.Text(data.StockLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+					})
+					ui.Text("+").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
+					ui.Column().Style(s.Gap(2)).Children(func() {
+						ui.Text(data.DiluentVolText).Style(
+							s.FontSize(float32(tok.TextPage)),
+							s.FontWeight(s.Bold),
+							s.FontFeatures("tnum"),
+							s.TextColor(tok.Text),
+						)
+						ui.Text(data.DiluentLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+					})
+					ui.Text("=").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
+					ui.Column().Style(s.Gap(2)).Children(func() {
+						ui.Text(data.TargetVolText).Style(
+							s.FontSize(float32(tok.TextPage)),
+							s.FontWeight(s.Bold),
+							s.FontFeatures("tnum"),
+							s.TextColor(tok.Text),
+						)
+						ui.Text(data.TotalLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+					})
 				})
-				ui.Text("=").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
-				ui.Column().Style(s.Gap(2)).Children(func() {
-					ui.Text(data.TargetVolText).Style(
-						s.FontSize(float32(tok.TextPage)),
-						s.FontWeight(s.Bold),
-						s.FontFeatures("tnum"),
-						s.TextColor(tok.Text),
-					)
-					ui.Text(data.TotalLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-				})
-			})
+			}
 
 			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
 
@@ -310,7 +357,7 @@ func renderRatioBody(tok tokens.Tokens, data asterviz.RatioProjectionData, mobil
 				if data.HasConstraint {
 					rightMeta = "✓ " + data.ConstraintText
 					rightCol = passCol
-					if !data.ConstraintOK {
+					if !data.AllConstraintsOK {
 						rightMeta = "! " + data.ConstraintText
 						rightCol = tok.Danger
 					}

@@ -39,10 +39,10 @@ func resolveNodeDensity(comp asterviz.ComponentDecl, sz asterviz.WidgetSize, vie
 	if comp.Composition == asterviz.CompInline {
 		return asterviz.DensityMicro
 	}
-	if viewportW > 0 {
+	if viewportW > 0 && viewportW < 960 {
 		dec := asterviz.ResolveComponentProjection(comp, viewportW, asterviz.UserProjectionPrefs{}, 1, 0)
-		if asterviz.IsValidDensity(dec.Density) && comp.Density == "" && sz == asterviz.SizeMedium {
-			// Respect WidgetSize when explicit size switcher is used unless node specifies density.
+		if asterviz.IsValidDensity(dec.Density) {
+			return dec.Density
 		}
 	}
 	return sz.ToDensity()
@@ -218,7 +218,7 @@ func renderComponent(tok tokens.Tokens, st *SceneCardState, sc *asterviz.Interac
 			}
 		}
 		renderPlateGrid(tok, comp, sc)
-	case "manuscript", "column", "sequence", "alignment", "facet", "overlay":
+	case "manuscript", "column":
 		gap := float32(tok.Spacing12)
 		if comp.Type == "manuscript" {
 			gap = float32(tok.Spacing16)
@@ -226,6 +226,14 @@ func renderComponent(tok tokens.Tokens, st *SceneCardState, sc *asterviz.Interac
 		ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
 			renderComponentChildren(tok, st, sc, byID, comp, sz, mobile, viewportW, depth)
 		})
+	case "sequence":
+		renderSequenceComp(tok, st, sc, byID, comp, sz, mobile, viewportW, depth)
+	case "alignment":
+		renderAlignmentComp(tok, st, sc, byID, comp, sz, mobile, viewportW, depth)
+	case "facet":
+		renderFacetComp(tok, st, sc, byID, comp, sz, mobile, viewportW, depth)
+	case "overlay", "canvas":
+		renderOverlayOrCanvasComp(tok, st, sc, byID, comp, sz, mobile, viewportW, depth)
 	case "row", "flow_inline":
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(mobile), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			renderComponentChildren(tok, st, sc, byID, comp, sz, mobile, viewportW, depth)
@@ -253,6 +261,32 @@ func renderComponent(tok tokens.Tokens, st *SceneCardState, sc *asterviz.Interac
 	case "group_strip":
 		renderGroupStripComp(tok, comp, sc)
 	case "grid":
+		cols := comp.Columns
+		if cols > 0 && !mobile {
+			childW := (viewportW - float32(cols-1)*float32(tok.Spacing12)) / float32(cols)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing16))).Children(func() {
+				for i := 0; i < len(comp.Children); i += cols {
+					end := i + cols
+					if end > len(comp.Children) {
+						end = len(comp.Children)
+					}
+					rowIDs := comp.Children[i:end]
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(float32(tok.Spacing12))).Children(func() {
+						for _, id := range rowIDs {
+							child, ok := byID[id]
+							if !ok || !roleAllowed(child.Role, sz) {
+								continue
+							}
+							c := child
+							ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+								renderComponent(tok, st, sc, byID, c, sz, mobile, childW, depth+1)
+							})
+						}
+					})
+				}
+			})
+			return
+		}
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(float32(tok.Spacing8))).Children(func() {
 			renderComponentChildren(tok, st, sc, byID, comp, sz, mobile, viewportW, depth, true)
 		})
@@ -760,6 +794,151 @@ func renderLegacyPlateGrid(tok tokens.Tokens, comp asterviz.ComponentDecl, sc *a
 					ui.Box().Style(s.Width(16), s.Height(16), s.Radius(4), s.Background(tok.Surface), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle))
 				}
 			})
+		}
+	})
+}
+
+func renderSequenceComp(tok tokens.Tokens, st *SceneCardState, sc *asterviz.InteractiveScene, byID map[string]asterviz.ComponentDecl, comp asterviz.ComponentDecl, sz asterviz.WidgetSize, mobile bool, viewportW float32, depth int) {
+	n := len(comp.Children)
+	if n == 0 {
+		return
+	}
+	childW := viewportW
+	if !mobile && n > 1 {
+		childW = (viewportW - float32(n-1)*28) / float32(n)
+	}
+	renderBody := func() {
+		for i, id := range comp.Children {
+			child, ok := byID[id]
+			if !ok {
+				continue
+			}
+			c := child
+			if mobile {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					renderComponent(tok, st, sc, byID, c, sz, mobile, childW, depth+1)
+				})
+				if i < n-1 {
+					ui.Box().Style(s.Width(s.Fill), s.Height(16)).Draw(func(p *ui.Painter, r ui.Rect) {
+						cx := r.X + 16
+						p.StrokePath((&ui.Path{}).MoveTo(cx, r.Y+1).LineTo(cx, r.Y+14), 1.2, tok.BorderStrong)
+						p.StrokePath((&ui.Path{}).MoveTo(cx-4, r.Y+10).LineTo(cx, r.Y+14).LineTo(cx+4, r.Y+10), 1.2, tok.BorderStrong)
+					})
+				}
+			} else {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+					renderComponent(tok, st, sc, byID, c, sz, mobile, childW, depth+1)
+				})
+				if i < n-1 {
+					ui.Box().Style(s.Width(20), s.Height(24), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+						cy := r.Y + r.H*0.5
+						p.StrokePath((&ui.Path{}).MoveTo(r.X+2, cy).LineTo(r.X+17, cy), 1.3, tok.BorderStrong)
+						p.StrokePath((&ui.Path{}).MoveTo(r.X+13, cy-4).LineTo(r.X+17, cy).LineTo(r.X+13, cy+4), 1.3, tok.BorderStrong)
+					})
+				}
+			}
+		}
+	}
+	if mobile {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(renderBody)
+	} else {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(renderBody)
+	}
+}
+
+func renderAlignmentComp(tok tokens.Tokens, st *SceneCardState, sc *asterviz.InteractiveScene, byID map[string]asterviz.ComponentDecl, comp asterviz.ComponentDecl, sz asterviz.WidgetSize, mobile bool, viewportW float32, depth int) {
+	n := len(comp.Children)
+	if n == 0 {
+		return
+	}
+	childW := viewportW
+	if !mobile && n > 1 {
+		childW = (viewportW - float32(n-1)*12) / float32(n)
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
+		if comp.Label != "" {
+			ui.Text(comp.Label).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+		}
+		renderCols := func() {
+			for _, id := range comp.Children {
+				child, ok := byID[id]
+				if !ok {
+					continue
+				}
+				c := child
+				colStyle := []s.Attr{s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(float32(tok.Spacing8))}
+				if mobile {
+					colStyle = []s.Attr{s.Width(s.Fill), s.Gap(float32(tok.Spacing8))}
+				}
+				ui.Column().Style(colStyle...).Children(func() {
+					// Shared alignment vertical axis hairline above aligned group items
+					if !mobile {
+						ui.Box().Style(s.Width(1), s.Height(10), s.Background(tok.BorderSubtle))
+					}
+					renderComponent(tok, st, sc, byID, c, sz, mobile, childW, depth+1)
+				})
+			}
+		}
+		if mobile {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing12))).Children(renderCols)
+		} else {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(float32(tok.Spacing12))).Children(renderCols)
+		}
+	})
+}
+
+func renderFacetComp(tok tokens.Tokens, st *SceneCardState, sc *asterviz.InteractiveScene, byID map[string]asterviz.ComponentDecl, comp asterviz.ComponentDecl, sz asterviz.WidgetSize, mobile bool, viewportW float32, depth int) {
+	cols := comp.Columns
+	if cols <= 0 {
+		cols = 3
+	}
+	if mobile && cols > 2 {
+		cols = 2
+	}
+	childW := (viewportW - float32(cols-1)*float32(tok.Spacing8)) / float32(cols)
+	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
+		if comp.Label != "" {
+			ui.Text(comp.Label).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+		}
+		for i := 0; i < len(comp.Children); i += cols {
+			end := i + cols
+			if end > len(comp.Children) {
+				end = len(comp.Children)
+			}
+			rowIDs := comp.Children[i:end]
+			ui.Row().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
+				for _, id := range rowIDs {
+					child, ok := byID[id]
+					if !ok {
+						continue
+					}
+					c := child
+					ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+						renderComponent(tok, st, sc, byID, c, sz, mobile, childW, depth+1)
+					})
+				}
+			})
+		}
+		if comp.Caption != "" {
+			ui.Box().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+				ui.Text(comp.Caption).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted))
+			})
+		}
+	})
+}
+
+func renderOverlayOrCanvasComp(tok tokens.Tokens, st *SceneCardState, sc *asterviz.InteractiveScene, byID map[string]asterviz.ComponentDecl, comp asterviz.ComponentDecl, sz asterviz.WidgetSize, mobile bool, viewportW float32, depth int) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
+		if comp.DataRef != "" || (comp.Props != nil && comp.Props["shapes"] != nil) {
+			gd, err := asterviz.ResolveGeometryCanvas(sc, comp)
+			if err != nil {
+				renderMissingDataPill(tok, comp.Type, err)
+			} else {
+				RenderGeometryCanvas(tok, gd, mobile)
+			}
+		}
+		if len(comp.Children) > 0 {
+			renderComponentChildren(tok, st, sc, byID, comp, sz, mobile, viewportW, depth)
 		}
 	})
 }

@@ -1,6 +1,9 @@
 package vizui
 
 import (
+	"fmt"
+	"math"
+
 	"github.com/LLLin000/AsterCore/asterviz"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -36,7 +39,109 @@ func RenderTimelineStrip(
 			return
 		}
 
-		// Clean horizontal timeline with 3 milestone dots on a hairline track
+		// Proportional interval bar (0 h / 1 h / 13 h / 14.5 h) vs step-order milestone track
+		if data.ScaleMode == "proportional" && data.TotalMinutes > 0 {
+			milestones := data.Milestones
+			totalMin := data.TotalMinutes
+			ui.Box().Style(s.Width(s.Fill), s.Height(56)).Draw(func(p *ui.Painter, r ui.Rect) {
+				if r.W <= 20 {
+					return
+				}
+				barY := r.Y + 4
+				barH := float32(26)
+				x := r.X
+				var cumMin float64
+				lastTickRight := r.X - 10
+				drawTick := func(px float32, label string, isEnd bool) {
+					p.StrokePath((&ui.Path{}).MoveTo(px, barY+barH+2).LineTo(px, barY+barH+7), 1, tok.BorderStrong)
+					ts := p.ShapeText(label, s.FontSize(float32(tok.TextMeta)), 0)
+					tx := px - float32(ts.Width)*0.5
+					if tx < lastTickRight+6 {
+						if !isEnd {
+							return
+						}
+						tx = lastTickRight + 6
+					}
+					if tx+float32(ts.Width) > r.X+r.W {
+						tx = r.X + r.W - float32(ts.Width)
+					}
+					if !isEnd && tx+float32(ts.Width) > r.X+r.W-46 {
+						return
+					}
+					p.Text(ts, tx, barY+barH+9, tok.TextMuted)
+					lastTickRight = tx + float32(ts.Width)
+				}
+				drawTick(r.X, "0 h", false)
+				for i, m := range milestones {
+					w := float32(m.DurationMin/totalMin) * r.W
+					if i == len(milestones)-1 {
+						w = (r.X + r.W) - x
+					}
+					if w < 4 {
+						w = 4
+					}
+					col := geometryToneColor(tok, i)
+					if i == 0 {
+						col = toStyleColor(asterviz.EditorialSteelLight)
+						if tok.Dark {
+							col = s.Hex("#475569")
+						}
+					} else if i == 1 {
+						col = mid
+					}
+					p.Fill(ui.Rect{X: x, Y: barY, W: w - 1, H: barH}, col, 3)
+					if w > 88 {
+						lbl := fmt.Sprintf("%s · %s", m.Label, m.DurationText)
+						ts := p.ShapeText(lbl, s.FontSize(float32(tok.TextMeta)), 0)
+						if float32(ts.Width)+10 <= w {
+							p.Text(ts, x+(w-float32(ts.Width))*0.5, barY+(barH-float32(ts.Height))*0.5, s.Hex("#FFFFFF"))
+						}
+					}
+					cumMin += m.DurationMin
+					x += w
+					var tickLbl string
+					if math.Abs(cumMin-math.Round(cumMin/60)*60) < 0.5 {
+						tickLbl = fmt.Sprintf("%.0f h", cumMin/60)
+					} else {
+						tickLbl = fmt.Sprintf("%.1f h", cumMin/60)
+					}
+					drawTick(x, tickLbl, i == len(milestones)-1)
+				}
+			})
+
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
+				for i, m := range milestones {
+					ms := m
+					col := geometryToneColor(tok, i)
+					if i == 0 {
+						col = toStyleColor(asterviz.EditorialSteelLight)
+						if tok.Dark {
+							col = s.Hex("#475569")
+						}
+					} else if i == 1 {
+						col = mid
+					}
+					ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
+						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(float32(tok.PillRadius)), s.Background(col))
+						ui.Text(fmt.Sprintf("%s · %s", ms.Label, ms.DurationText)).Style(
+							s.FontSize(float32(tok.TextMeta)),
+							s.FontFeatures("tnum"),
+							s.TextColor(tok.TextMuted),
+						)
+					})
+				}
+				ui.Spacer()
+				ui.Text(data.TotalDurationText).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.FontWeight(s.Semibold),
+					s.FontFeatures("tnum"),
+					s.TextColor(tok.Text),
+				)
+			})
+			return
+		}
+
+		// Clean horizontal timeline with milestone dots on a hairline track (order mode)
 		trackH := float32(54)
 		if mobile {
 			trackH = 58

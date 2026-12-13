@@ -201,7 +201,7 @@ func TestGeneralizationGate_UI_DualProjectionAndHumanEdit(t *testing.T) {
 
 	// Verify BOTH Micro ("5 components → 10.00 mL") and Compact ("TRIS-HCl pH 7.4") render simultaneously
 	// alongside unseen RFU curve, irregular clinical plate (6 / 96 wells), and exact 14.5 h proportional timeline!
-	if !tt.HasText("5 components → 10.00 mL") || !tt.HasText("TRIS-HCl pH 7.4 0.50 mL") || !tt.HasText("6 / 96 wells") || !tt.HasText("14.5 h total") || !tt.HasText("Time scale · proportional") {
+	if !tt.HasText("5 components → 10.00 mL") || !tt.HasText("TRIS-HCl pH 7.4 0.50 mL") || !tt.HasText("6 / 96 wells") || !tt.HasText("14.5 h total") || !tt.HasText("Lysis · 60 min") {
 		t.Fatalf("unexpected unseen manuscript texts: %v", tt.Texts())
 	}
 
