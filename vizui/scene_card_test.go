@@ -76,8 +76,8 @@ func TestSceneCard_WidgetSizes_PatchAndErrorRollback(t *testing.T) {
 	}, 520, 680, ui.TesterOptions{})
 	tt.Frame()
 
-	if !tt.HasText("1.92 mL") || !tt.HasText("15 mL Master Mix") {
-		t.Fatalf("expected medium card with derived KPI & vessel, got %v", tt.Texts())
+	if !tt.HasText("IF Antibody Master Mix") || !tt.HasText("Replicates / Group") || !tt.HasText("Fits 15 mL Falcon") {
+		t.Fatalf("expected medium editorial card header/controls/constraints, got %v", tt.Texts())
 	}
 
 	// Switch S -> L -> · (inline) -> M
@@ -93,8 +93,8 @@ func TestSceneCard_WidgetSizes_PatchAndErrorRollback(t *testing.T) {
 		t.Fatalf("click Size L: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Liquid Transfers") || !tt.HasText("Protect secondary from light") {
-		t.Fatalf("expected transfers & annotations in SizeLarge, got %v", tt.Texts())
+	if st.Size.Peek() != asterviz.SizeLarge || !tt.HasText("Well Volume") || tt.Image() == nil {
+		t.Fatalf("expected SizeLarge editorial canvas + controls, got size=%s texts=%v", st.Size.Peek(), tt.Texts())
 	}
 
 	if err := tt.Click("Size ·"); err != nil {
@@ -121,9 +121,62 @@ func TestSceneCard_WidgetSizes_PatchAndErrorRollback(t *testing.T) {
 		t.Fatalf("click + replicates: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("patch rejected by host") || !tt.HasText("1.92 mL") {
-		t.Fatalf("expected LastError banner and preserved value 1.92 mL, got %v", tt.Texts())
+	if !tt.HasText("patch rejected by host") || !tt.HasText("4") {
+		t.Fatalf("expected LastError banner and preserved input 4, got %v", tt.Texts())
 	}
+}
+
+func TestEditorial_Screenshots(t *testing.T) {
+	outDir := os.Getenv("ASTERVIZ_SCREENSHOT_DIR")
+	if outDir == "" {
+		t.Skip("set ASTERVIZ_SCREENSHOT_DIR to export editorial screenshots")
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	render := func(name string, w, h int, dark bool, body func(tokens.Tokens)) {
+		tok := tokens.LightTokens()
+		if dark {
+			tok = tokens.DarkTokens()
+		}
+		tt := ui.NewTesterWith(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12), s.Gap(8), s.Background(tok.Canvas)).Children(func() {
+				body(tok)
+			})
+		}, float32(w), float32(h), ui.TesterOptions{})
+		tt.Frame()
+		f, err := os.Create(filepath.Join(outDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, tt.Image()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dilution := func(tok tokens.Tokens) {
+		sc := sampleInteractiveScene(t)
+		for i := range sc.Nodes {
+			if sc.Nodes[i].ID == "ab_pipette" {
+				sc.Nodes[i].FillFrac = 0.005
+			}
+		}
+		st := NewSceneCardState(sc)
+		st.SetSize(asterviz.SizeLarge)
+		RenderInteractiveSceneCard(tok, st, nil)
+	}
+	slides := func(tok tokens.Tokens) {
+		st := NewSceneCardState(sampleMarkerScene(t))
+		st.SetSize(asterviz.SizeLarge)
+		RenderInteractiveSceneCard(tok, st, nil)
+	}
+	render("asterviz_v2_editorial_dilution_light.png", 640, 520, false, dilution)
+	render("asterviz_v2_editorial_dilution_dark.png", 640, 520, true, dilution)
+	render("asterviz_v2_editorial_slides_light.png", 640, 520, false, slides)
+	render("asterviz_v2_editorial_mobile_402x874.png", 402, 874, false, func(tok tokens.Tokens) {
+		dilution(tok)
+		slides(tok)
+	})
 }
 
 func TestSceneCard_RenderAllSizesScreenshots(t *testing.T) {

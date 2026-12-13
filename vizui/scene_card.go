@@ -161,12 +161,8 @@ func RenderInteractiveSceneCard(tok tokens.Tokens, st *SceneCardState, onInsert 
 
 	outerStyle := []s.Attr{
 		s.Width(s.Fill),
-		s.Padding(float32(tok.Spacing12)),
-		s.Gap(float32(tok.Spacing12)),
-		s.Radius(float32(tok.PanelRadius)),
-		s.Background(tok.Surface),
-		s.BorderWidth(1),
-		s.BorderColor(tok.BorderSubtle),
+		s.Padding(float32(tok.Spacing8)),
+		s.Gap(float32(tok.Spacing8)),
 	}
 
 	return ui.Column().Style(outerStyle...).Children(func() {
@@ -180,50 +176,33 @@ func RenderInteractiveSceneCard(tok tokens.Tokens, st *SceneCardState, onInsert 
 			}
 
 			renderCardHeader(tok, st, sc, sz, onInsert)
-
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
 			if errMsg := strings.TrimSpace(st.LastError.Get()); errMsg != "" {
 				renderErrorBanner(tok, errMsg)
 			}
 
-			// Component tree (Compose/React) takes over the body when declared.
-			if sc.Spec.Root != "" && len(sc.Spec.Components) > 0 {
-				renderComponentTree(tok, st, sc, sz)
-			} else {
-				// Steppers: small shows max 1 primary input; medium/large show all.
-				if len(sc.Spec.Inputs) > 0 {
-					inputsToShow := sc.Spec.Inputs
-					if sz == asterviz.SizeSmall && len(inputsToShow) > 1 {
-						inputsToShow = inputsToShow[:1]
+				if len(sc.Nodes) > 0 {
+				RenderEditorialSceneCanvas(tok, sc, sz, sz == asterviz.SizeSmall, "", nil)
+					if len(sc.Spec.Inputs) > 0 {
+						inputsToShow := sc.Spec.Inputs
+						if sz == asterviz.SizeSmall && len(inputsToShow) > 1 {
+							inputsToShow = inputsToShow[:1]
+						}
+						renderInputSteppers(tok, st, sc, inputsToShow, sz == asterviz.SizeSmall)
 					}
-					renderInputSteppers(tok, st, sc, inputsToShow, sz == asterviz.SizeSmall)
-				}
-
-				// Derived KPIs: small shows max 2; medium/large show all.
-				if len(sc.Derived) > 0 {
-					derivedToShow := sc.Derived
-					if sz == asterviz.SizeSmall && len(derivedToShow) > 2 {
-						derivedToShow = derivedToShow[:2]
+					renderDerivedKPIs(tok, derivedNotBoundToNodes(sc), sz == asterviz.SizeSmall)
+				} else if sc.Spec.Root != "" && len(sc.Spec.Components) > 0 {
+					renderComponentTree(tok, st, sc, sz)
+				} else {
+					if len(sc.Spec.Inputs) > 0 {
+						inputsToShow := sc.Spec.Inputs
+						if sz == asterviz.SizeSmall && len(inputsToShow) > 1 {
+							inputsToShow = inputsToShow[:1]
+						}
+						renderInputSteppers(tok, st, sc, inputsToShow, sz == asterviz.SizeSmall)
 					}
-					renderDerivedKPIs(tok, derivedToShow, sz == asterviz.SizeSmall)
+					renderDerivedKPIs(tok, sc.Derived, sz == asterviz.SizeSmall)
 				}
-
-				// Nodes (SVG Vessels / Pipettes / Readouts) filtered by WidgetSize.
-				nodes := asterviz.ProjectNodesForSize(sc.Nodes, sz)
-				if len(nodes) > 0 {
-					renderVisualNodes(tok, nodes, sz)
-				}
-
-				// Large workbench extras: Transfers & Annotations.
-				if sz == asterviz.SizeLarge {
-					if len(sc.Spec.Transfers) > 0 {
-						renderTransfersStrip(tok, sc.Spec.Transfers)
-					}
-					if len(sc.Spec.Annotations) > 0 {
-						renderAnnotationsList(tok, sc.Spec.Annotations)
-					}
-				}
-
-			}
 			// Constraints (hidden in small unless failed).
 			if len(sc.Constraints) > 0 {
 				renderConstraints(tok, sc.Constraints, sz == asterviz.SizeSmall)
@@ -233,6 +212,23 @@ func RenderInteractiveSceneCard(tok tokens.Tokens, st *SceneCardState, onInsert 
 		// Parity-flipping Show forces MyGo 1.0 to re-run renderBody cleanly on every Rev bump.
 		ui.Show(func() bool { return st.Rev.Get()%2 == 0 }, renderBody, renderBody)
 	})
+}
+
+func derivedNotBoundToNodes(sc *asterviz.InteractiveScene) []asterviz.DerivedResult {
+	bound := make(map[string]bool, len(sc.Nodes))
+	for _, n := range sc.Nodes {
+		bound[n.Bind] = true
+		if n.Bindings != nil {
+			bound[n.Bindings["value_label"]] = true
+		}
+	}
+	out := make([]asterviz.DerivedResult, 0, len(sc.Derived))
+	for _, d := range sc.Derived {
+		if !bound[d.ID] {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 func renderInlinePill(tok tokens.Tokens, st *SceneCardState, sc *asterviz.InteractiveScene) {
@@ -350,6 +346,10 @@ func renderCardHeader(tok tokens.Tokens, st *SceneCardState, sc *asterviz.Intera
 				btn.OnClick(func() { st.SetSize(item.sz) })
 			}
 
+			if sc.Spec.Precision == string(asterviz.PrecisionProportional) || sc.Spec.Precision == "" {
+				components.Badge("Proportional", components.BadgeNeutral)
+			}
+
 			if onInsert != nil && sz != asterviz.SizeSmall {
 				lbl := "Insert into AsterML"
 				bg := tok.Elevated
@@ -410,6 +410,9 @@ func renderErrorBanner(tok tokens.Tokens, msg string) {
 }
 
 func renderInputSteppers(tok tokens.Tokens, st *SceneCardState, sc *asterviz.InteractiveScene, inputs []asterviz.InputDecl, compact bool) {
+	if len(inputs) == 0 {
+		return
+	}
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Wrap(true),
@@ -424,14 +427,7 @@ func renderInputSteppers(tok tokens.Tokens, st *SceneCardState, sc *asterviz.Int
 			if step <= 0 {
 				step = 1
 			}
-			ui.Column().Style(
-				s.Padding(float32(tok.Spacing8)),
-				s.Gap(float32(tok.Spacing4)),
-				s.Radius(float32(tok.ControlRadius)),
-				s.Background(tok.Elevated),
-				s.BorderWidth(1),
-				s.BorderColor(tok.BorderSubtle),
-			).Children(func() {
+			ui.Column().Style(s.Gap(float32(tok.Spacing4))).Children(func() {
 				ui.Text(in.Label).Style(
 					s.FontSize(float32(tok.TextMeta)),
 					s.TextColor(tok.TextMuted),
@@ -483,6 +479,9 @@ func stepperIconBtn(tok tokens.Tokens, label string, icon *ui.SVG, onClick func(
 }
 
 func renderDerivedKPIs(tok tokens.Tokens, derived []asterviz.DerivedResult, compact bool) {
+	if len(derived) == 0 {
+		return
+	}
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Wrap(true),
@@ -497,16 +496,7 @@ func renderDerivedKPIs(tok tokens.Tokens, derived []asterviz.DerivedResult, comp
 			if compact {
 				minW = 84
 			}
-			ui.Column().Style(
-				s.Grow(1),
-				s.MinWidth(minW),
-				s.Padding(float32(tok.Spacing8)),
-				s.Gap(float32(tok.Spacing4)),
-				s.Radius(float32(tok.ControlRadius)),
-				s.Background(tok.Elevated),
-				s.BorderWidth(1),
-				s.BorderColor(tok.BorderSubtle),
-			).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(minW), s.Gap(float32(tok.Spacing4))).Children(func() {
 				ui.Text(d.Label).Style(
 					s.FontSize(float32(tok.TextMeta)),
 					s.TextColor(tok.TextMuted),

@@ -28,6 +28,38 @@ func renderComponentTree(tok tokens.Tokens, st *SceneCardState, sc *asterviz.Int
 	renderComponent(tok, st, sc, byID, root, sz, 0)
 }
 
+func renderRatioBar(tok tokens.Tokens, comp asterviz.ComponentDecl, sc *asterviz.InteractiveScene, byID map[string]asterviz.ComponentDecl) {
+	spec := RatioBarSpec{ShowLegend: true, ShowMicroZoom: true}
+	for _, id := range comp.Children {
+		part, ok := byID[id]
+		if !ok {
+			continue
+		}
+		ref := bindingValue(part, "fraction", "value")
+		value, _ := toFloatLocal(resolveRef(sc, ref))
+		label := firstNonEmpty(part.Label, part.ID)
+		spec.Segments = append(spec.Segments, RatioSegmentSpec{
+			ID: part.ID, Label: label, ValueText: formatBoundValue(sc, bindingValue(part, "value")),
+			Fraction: value, IsMicroZoom: value > 0 && value < .02,
+		})
+	}
+	RenderStackedRatioBar(tok, spec)
+}
+
+func renderLadder(tok tokens.Tokens, comp asterviz.ComponentDecl, sc *asterviz.InteractiveScene, byID map[string]asterviz.ComponentDecl) {
+	nodes := make([]LadderNodeSpec, 0, len(comp.Children))
+	for i, id := range comp.Children {
+		part, ok := byID[id]
+		if !ok {
+			continue
+		}
+		val := formatBoundValue(sc, bindingValue(part, "value"))
+		v, _ := toFloatLocal(resolveRef(sc, bindingValue(part, "value")))
+		nodes = append(nodes, LadderNodeSpec{StepIndex: i + 1, Label: part.Label, PrimaryText: val, IntensityNorm: v})
+	}
+	RenderConcentrationLadder(tok, nodes)
+}
+
 func roleAllowed(role string, sz asterviz.WidgetSize) bool {
 	switch sz {
 	case asterviz.SizeSmall:
@@ -44,6 +76,14 @@ func renderComponent(tok tokens.Tokens, st *SceneCardState, sc *asterviz.Interac
 		return
 	}
 	switch comp.Type {
+	case "ratio_bar":
+		renderRatioBar(tok, comp, sc, byID)
+	case "ladder":
+		renderLadder(tok, comp, sc, byID)
+	case "chart":
+		renderDeclarativeChartMark(tok, comp, sc)
+	case "timeline":
+		renderTimelineMark(tok, comp, sc)
 	case "column":
 		ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
 			renderComponentChildren(tok, st, sc, byID, comp, sz, depth)
@@ -119,6 +159,10 @@ func renderComponentChildren(tok tokens.Tokens, st *SceneCardState, sc *asterviz
 }
 
 func renderRepeat(tok tokens.Tokens, st *SceneCardState, sc *asterviz.InteractiveScene, byID map[string]asterviz.ComponentDecl, comp asterviz.ComponentDecl, sz asterviz.WidgetSize, depth int) {
+	if comp.Template != nil && comp.Template.Type == "slide" {
+		renderSlideAllocationCanvas(tok, st, sc, comp)
+		return
+	}
 	items := resolveSeq(sc, comp.From)
 	renderItems := func() {
 		for _, item := range items {
@@ -363,11 +407,7 @@ func renderNumberInput(tok tokens.Tokens, st *SceneCardState, sc *asterviz.Inter
 		}
 	}
 	curCopy, stepCopy := cur, step
-	ui.Column().Style(
-		s.Padding(float32(tok.Spacing8)), s.Gap(float32(tok.Spacing4)),
-		s.Radius(float32(tok.ControlRadius)), s.Background(tok.Elevated),
-		s.BorderWidth(1), s.BorderColor(tok.BorderSubtle),
-	).Children(func() {
+	ui.Column().Style(s.Gap(float32(tok.Spacing4))).Children(func() {
 		ui.Text(label).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
 		ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			stepperIconBtn(tok, "Decrease "+label, lucide.Minus(), func() {
@@ -419,14 +459,12 @@ func renderCheckbox(tok tokens.Tokens, st *SceneCardState, sc *asterviz.Interact
 		boxBg, boxFg = tok.Text, tok.Surface
 	}
 	btn := ui.ButtonBase().Label(label).Style(
-		s.Width(s.Fill), s.Padding(float32(tok.Spacing8)),
-		s.Radius(float32(tok.ControlRadius)), s.Background(tok.Elevated),
-		s.BorderWidth(1), s.BorderColor(tok.BorderSubtle),
+		s.Width(s.Fill), s.Padding(float32(tok.Spacing4)),
 		s.Align(s.Center), s.Cursor(s.CursorPointer),
 	).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			ui.Box().Style(
-				s.Width(20), s.Height(20), s.Radius(4),
+				s.Width(16), s.Height(16), s.Radius(3),
 				s.Background(boxBg), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle),
 				s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 			).Children(func() {
@@ -457,11 +495,7 @@ func renderReadout(tok tokens.Tokens, comp asterviz.ComponentDecl, sc *asterviz.
 	ref := bindingValue(comp, "value")
 	label := firstNonEmpty(comp.Label, refID(ref))
 	val := formatBoundValue(sc, ref)
-	ui.Column().Style(
-		s.Grow(1), s.MinWidth(90), s.Padding(float32(tok.Spacing8)), s.Gap(float32(tok.Spacing4)),
-		s.Radius(float32(tok.ControlRadius)), s.Background(tok.Elevated),
-		s.BorderWidth(1), s.BorderColor(tok.BorderSubtle),
-	).Children(func() {
+	ui.Column().Style(s.Grow(1), s.MinWidth(90), s.Gap(float32(tok.Spacing4))).Children(func() {
 		ui.Text(label).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
 		ui.Text(val).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.TextColor(tok.Text), s.FontFeatures("tnum"), s.SingleLine(true))
 	})
@@ -479,9 +513,7 @@ func renderBadge(tok tokens.Tokens, comp asterviz.ComponentDecl, sc *asterviz.In
 	}
 	ui.Row().Style(
 		s.Padding(0, float32(tok.Spacing8)), s.Height(24),
-		s.Radius(float32(tok.ControlRadius)), s.Background(tok.Elevated),
-		s.BorderWidth(1), s.BorderColor(tok.BorderSubtle),
-		s.Align(s.Center), s.Justify(s.Center),
+		s.Radius(float32(tok.ControlRadius)), s.Align(s.Center), s.Justify(s.Center),
 	).Children(func() {
 		ui.Text(label).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.Text), s.SingleLine(true))
 	})
@@ -541,6 +573,10 @@ func renderVesselComponent(tok tokens.Tokens, comp asterviz.ComponentDecl, sc *a
 }
 
 func renderPlateGrid(tok tokens.Tokens, comp asterviz.ComponentDecl, sc *asterviz.InteractiveScene) {
+	renderPlateGridMark(tok, comp, sc)
+}
+
+func renderLegacyPlateGrid(tok tokens.Tokens, comp asterviz.ComponentDecl, sc *asterviz.InteractiveScene) {
 	label := firstNonEmpty(comp.Label, comp.ID)
 	count := 24
 	if v := bindingValue(comp, "value", "count"); v != "" {
@@ -555,11 +591,7 @@ func renderPlateGrid(tok tokens.Tokens, comp asterviz.ComponentDecl, sc *astervi
 	if cols == 0 {
 		cols = 8
 	}
-	ui.Column().Style(
-		s.Padding(float32(tok.Spacing8)), s.Gap(float32(tok.Spacing4)),
-		s.Radius(float32(tok.ControlRadius)), s.Background(tok.Elevated),
-		s.BorderWidth(1), s.BorderColor(tok.BorderSubtle),
-	).Children(func() {
+	ui.Column().Style(s.Gap(float32(tok.Spacing4))).Children(func() {
 		ui.Text(label).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted), s.SingleLine(true))
 		// Chunk wells into rows of `cols` compact squares.
 		for rowStart := 0; rowStart < count; rowStart += cols {
