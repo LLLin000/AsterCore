@@ -110,7 +110,7 @@ func validateInteractivePayload(sceneID string, specJSON []byte, spec *Interacti
 			}
 		}
 	}
-	for _, k := range []string{"groups", "inputs", "derived", "constraints"} {
+	for _, k := range []string{"groups", "inputs", "derived", "constraints", "engine", "scene_id", "warnings"} {
 		delete(raw, k)
 	}
 	if _, ok := raw["id"]; !ok && sceneID != "" {
