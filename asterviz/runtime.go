@@ -70,6 +70,7 @@ type InteractiveSceneSpec struct {
 // InteractiveScene is the authoritative evaluated interactive scene.
 type InteractiveScene struct {
 	SceneID     string
+	Revision    uint64
 	Spec        InteractiveSceneSpec
 	Inputs      map[string]InputDecl
 	Derived     []DerivedResult
@@ -110,7 +111,7 @@ func validateInteractivePayload(sceneID string, specJSON []byte, spec *Interacti
 			}
 		}
 	}
-	for _, k := range []string{"groups", "inputs", "derived", "constraints", "engine", "scene_id", "warnings"} {
+	for _, k := range []string{"groups", "inputs", "derived", "constraints", "engine", "scene_id", "warnings", "revision", "size"} {
 		delete(raw, k)
 	}
 	if _, ok := raw["id"]; !ok && sceneID != "" {
@@ -149,7 +150,8 @@ func ComposeInteractiveScene(sceneID string, specJSON []byte) (*InteractiveScene
 	if err := validateInteractivePayload(sceneID, specJSON, &spec); err != nil {
 		return nil, err
 	}
-	s := &InteractiveScene{SceneID: sceneID, Spec: spec}
+	spec.WidgetSize = NormalizeWidgetSize(spec.WidgetSize)
+	s := &InteractiveScene{SceneID: sceneID, Revision: 1, Spec: spec}
 	if err := s.evaluate(); err != nil {
 		return nil, err
 	}
@@ -245,9 +247,7 @@ func (s *InteractiveScene) evaluate() error {
 			if r.Unit != "" {
 				s.Nodes[i].Unit = r.Unit
 			}
-			continue
-		}
-		if in, ok := s.Inputs[bind]; ok {
+		} else if in, ok := s.Inputs[bind]; ok {
 			q, err := scimath.NewQuantity(in.Value, in.Unit)
 			if err == nil {
 				_, f, ferr := formattedValue(q, in.Unit)
@@ -259,26 +259,94 @@ func (s *InteractiveScene) evaluate() error {
 				s.Nodes[i].Unit = in.Unit
 			}
 		}
+		if err := evalNodeBindings(&s.Nodes[i], vars, derivedByID, s.Inputs); err != nil {
+			return fmt.Errorf("node %s bindings: %w", s.Nodes[i].ID, err)
+		}
 	}
 	return nil
 }
 
-// PatchInput updates one input (clamped to declared Min/Max when set) and re-evaluates.
-func (s *InteractiveScene) PatchInput(inputID string, value float64) error {
-	in, ok := s.Inputs[inputID]
-	if !ok {
-		// fall back to spec order in case Inputs not yet built
-		found := false
-		for _, cand := range s.Spec.Inputs {
-			if cand.ID == inputID {
-				in = cand
-				found = true
-				break
+func evalNodeBindings(n *DeclarativeNode, vars map[string]scimath.Quantity, derivedByID map[string]DerivedResult, inputs map[string]InputDecl) error {
+	if len(n.Bindings) == 0 {
+		return nil
+	}
+	if ref, ok := n.Bindings["value_label"]; ok && strings.TrimSpace(ref) != "" {
+		if r, ok := derivedByID[ref]; ok {
+			n.ValueLabel = r.Formatted
+		} else if in, ok := inputs[ref]; ok {
+			if q, err := scimath.NewQuantity(in.Value, in.Unit); err == nil {
+				if _, f, ferr := formattedValue(q, in.Unit); ferr == nil {
+					n.ValueLabel = f
+				}
+			}
+		} else if q, err := scimath.EvalQuantity(ref, vars); err == nil {
+			if _, f, ferr := formattedValue(q, n.Unit); ferr == nil {
+				n.ValueLabel = f
 			}
 		}
-		if !found {
-			return fmt.Errorf("input %q not found", inputID)
+	}
+	if ref, ok := n.Bindings["sublabel"]; ok && strings.TrimSpace(ref) != "" {
+		if r, ok := derivedByID[ref]; ok {
+			n.Sublabel = r.Formatted
+		} else if q, err := scimath.EvalQuantity(ref, vars); err == nil {
+			if _, f, ferr := formattedValue(q, ""); ferr == nil {
+				n.Sublabel = f
+			}
 		}
+	}
+	if u, ok := n.Bindings["unit"]; ok && strings.TrimSpace(u) != "" {
+		n.Unit = strings.TrimSpace(u)
+	}
+	if expr, ok := n.Bindings["fill_frac"]; ok && strings.TrimSpace(expr) != "" {
+		q, err := scimath.EvalQuantity(expr, vars)
+		if err != nil {
+			return fmt.Errorf("fill_frac %q: %w", expr, err)
+		}
+		frac := q.Base
+		if frac < 0 {
+			frac = 0
+		} else if frac > 1 {
+			frac = 1
+		}
+		n.FillFrac = frac
+	}
+	if expr, ok := n.Bindings["visible"]; ok && strings.TrimSpace(expr) != "" {
+		passed, err := scimath.EvalConstraint(expr, vars)
+		if err != nil {
+			return fmt.Errorf("visible %q: %w", expr, err)
+		}
+		v := passed
+		n.Visible = &v
+	}
+	return nil
+}
+
+// SetWidgetSize updates the scene's active WidgetSize and bumps Revision.
+func (s *InteractiveScene) SetWidgetSize(size WidgetSize) {
+	s.Spec.WidgetSize = NormalizeWidgetSize(size)
+	s.Revision++
+}
+
+// PatchInput atomically evaluates one updated input on a candidate copy.
+// On formula or constraint evaluation failure, s remains untouched.
+func (s *InteractiveScene) PatchInput(inputID string, value float64) error {
+	var in InputDecl
+	found := false
+	for _, cand := range s.Spec.Inputs {
+		if cand.ID == inputID {
+			in = cand
+			found = true
+			break
+		}
+	}
+	if !found {
+		if cur, ok := s.Inputs[inputID]; ok {
+			in = cur
+			found = true
+		}
+	}
+	if !found {
+		return fmt.Errorf("input %q not found", inputID)
 	}
 	if in.Max != 0 && value > in.Max {
 		value = in.Max
@@ -286,32 +354,74 @@ func (s *InteractiveScene) PatchInput(inputID string, value float64) error {
 	if in.Min != 0 && in.Min > value {
 		value = in.Min
 	}
-	for i := range s.Spec.Inputs {
-		if s.Spec.Inputs[i].ID == inputID {
-			s.Spec.Inputs[i].Value = value
+
+	candSpec := s.Spec
+	candSpec.Inputs = append([]InputDecl(nil), s.Spec.Inputs...)
+	for i := range candSpec.Inputs {
+		if candSpec.Inputs[i].ID == inputID {
+			candSpec.Inputs[i].Value = value
 		}
 	}
-	if s.Inputs == nil {
-		s.Inputs = map[string]InputDecl{}
+	cand := &InteractiveScene{
+		SceneID:  s.SceneID,
+		Revision: s.Revision + 1,
+		Spec:     candSpec,
 	}
-	in.Value = value
-	s.Inputs[inputID] = in
-	return s.evaluate()
+	if err := cand.evaluate(); err != nil {
+		return err
+	}
+	s.Spec = cand.Spec
+	s.Inputs = cand.Inputs
+	s.Derived = cand.Derived
+	s.Constraints = cand.Constraints
+	s.Warnings = cand.Warnings
+	s.Nodes = cand.Nodes
+	s.Revision = cand.Revision
+	return nil
+}
+
+type snapshotDerivedItem struct {
+	ID          string  `json:"id"`
+	Label       string  `json:"label"`
+	Expr        string  `json:"expr"`
+	Unit        string  `json:"unit,omitempty"`
+	DisplayUnit string  `json:"display_unit,omitempty"`
+	Value       float64 `json:"value"`
+	Formatted   string  `json:"formatted"`
+	Error       string  `json:"error,omitempty"`
+}
+
+type snapshotConstraintItem struct {
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Expr     string `json:"expr"`
+	Passed   bool   `json:"passed"`
+	Severity string `json:"severity,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 type interactiveSnapshot struct {
-	Engine      string             `json:"engine"`
-	SceneID     string             `json:"scene_id"`
-	Title       string             `json:"title"`
-	Groups      []string           `json:"groups"`
-	Inputs      []InputDecl        `json:"inputs"`
-	Derived     []DerivedResult    `json:"derived"`
-	Constraints []ConstraintResult `json:"constraints"`
-	Warnings    []string           `json:"warnings"`
-	Nodes       []DeclarativeNode  `json:"nodes"`
+	Engine      string                   `json:"engine"`
+	ID          string                   `json:"id"`
+	SceneID     string                   `json:"scene_id"`
+	Revision    uint64                   `json:"revision"`
+	Version     string                   `json:"version,omitempty"`
+	Title       string                   `json:"title"`
+	Subtitle    string                   `json:"subtitle,omitempty"`
+	Precision   string                   `json:"precision,omitempty"`
+	Size        WidgetSize               `json:"size,omitempty"`
+	SummaryNote string                   `json:"summary_note,omitempty"`
+	Groups      []string                 `json:"groups"`
+	Inputs      []InputDecl              `json:"inputs"`
+	Derived     []snapshotDerivedItem    `json:"derived"`
+	Constraints []snapshotConstraintItem `json:"constraints"`
+	Warnings    []string                 `json:"warnings"`
+	Nodes       []DeclarativeNode        `json:"nodes"`
+	Transfers   []DeclarativeTransfer    `json:"transfers,omitempty"`
+	Annotations []DeclarativeAnnotation  `json:"annotations,omitempty"`
 }
 
-// SnapshotJSON marshals the evaluated scene.
+// SnapshotJSON marshals the single authoritative, directly-recomposable scene document.
 func (s *InteractiveScene) SnapshotJSON() ([]byte, error) {
 	inputs := []InputDecl{}
 	for _, in := range s.Spec.Inputs {
@@ -329,19 +439,74 @@ func (s *InteractiveScene) SnapshotJSON() ([]byte, error) {
 	if warnings == nil {
 		warnings = []string{}
 	}
+	resByID := map[string]DerivedResult{}
+	for _, r := range s.Derived {
+		resByID[r.ID] = r
+	}
+	derived := make([]snapshotDerivedItem, 0, len(s.Spec.Derived))
+	for _, d := range s.Spec.Derived {
+		r := resByID[d.ID]
+		unit := d.Unit
+		if unit == "" {
+			unit = d.DisplayUnit
+		}
+		derived = append(derived, snapshotDerivedItem{
+			ID:        d.ID,
+			Label:     d.Label,
+			Expr:      d.Expr,
+			Unit:      unit,
+			Value:     r.Value,
+			Formatted: r.Formatted,
+			Error:     r.Error,
+		})
+	}
+	cresByID := map[string]ConstraintResult{}
+	for _, r := range s.Constraints {
+		cresByID[r.ID] = r
+	}
+	constraints := make([]snapshotConstraintItem, 0, len(s.Spec.Constraints))
+	for _, c := range s.Spec.Constraints {
+		r := cresByID[c.ID]
+		sev := c.Severity
+		if sev == "" {
+			sev = r.Severity
+		}
+		constraints = append(constraints, snapshotConstraintItem{
+			ID:       c.ID,
+			Label:    c.Label,
+			Expr:     c.Expr,
+			Passed:   r.Passed,
+			Severity: sev,
+			Error:    r.Error,
+		})
+	}
+	nodes := s.Nodes
+	if nodes == nil {
+		nodes = []DeclarativeNode{}
+	}
+	rev := s.Revision
+	if rev == 0 {
+		rev = 1
+	}
 	snap := interactiveSnapshot{
-		Engine: "astercore/asterviz", SceneID: s.SceneID, Title: s.Spec.Title,
-		Groups: groups, Inputs: inputs, Derived: s.Derived,
-		Constraints: s.Constraints, Warnings: warnings, Nodes: s.Nodes,
-	}
-	if snap.Derived == nil {
-		snap.Derived = []DerivedResult{}
-	}
-	if snap.Constraints == nil {
-		snap.Constraints = []ConstraintResult{}
-	}
-	if snap.Nodes == nil {
-		snap.Nodes = []DeclarativeNode{}
+		Engine:      "astercore/asterviz",
+		ID:          s.SceneID,
+		SceneID:     s.SceneID,
+		Revision:    rev,
+		Version:     s.Spec.Version,
+		Title:       s.Spec.Title,
+		Subtitle:    s.Spec.Subtitle,
+		Precision:   s.Spec.Precision,
+		Size:        NormalizeWidgetSize(s.Spec.WidgetSize),
+		SummaryNote: s.Spec.SummaryNote,
+		Groups:      groups,
+		Inputs:      inputs,
+		Derived:     derived,
+		Constraints: constraints,
+		Warnings:    warnings,
+		Nodes:       nodes,
+		Transfers:   s.Spec.Transfers,
+		Annotations: s.Spec.Annotations,
 	}
 	return json.MarshalIndent(snap, "", "  ")
 }
@@ -358,6 +523,9 @@ func (s *InteractiveScene) CompileToAsterML() (string, error) {
 	}
 	if s.Spec.Precision != "" {
 		fmt.Fprintf(&b, "precision: %q\n", s.Spec.Precision)
+	}
+	if s.Spec.WidgetSize != "" {
+		fmt.Fprintf(&b, "size: %q\n", NormalizeWidgetSize(s.Spec.WidgetSize))
 	}
 	if s.Spec.SummaryNote != "" {
 		fmt.Fprintf(&b, "summary_note: %q\n", s.Spec.SummaryNote)
@@ -447,6 +615,12 @@ func (s *InteractiveScene) CompileToAsterML() (string, error) {
 			}
 			if n.Bind != "" {
 				fmt.Fprintf(&b, "    bind: %q\n", n.Bind)
+			}
+			if len(n.Bindings) != 0 {
+				b.WriteString("    bindings:\n")
+				for bk, bv := range n.Bindings {
+					fmt.Fprintf(&b, "      %s: %q\n", bk, bv)
+				}
 			}
 			if n.ValueLabel != "" {
 				fmt.Fprintf(&b, "    value_label: %q\n", n.ValueLabel)

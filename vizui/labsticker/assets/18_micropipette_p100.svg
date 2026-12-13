@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500">
+  <defs>
+    <linearGradient id="pipBody" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#E2E8F0"/>
+      <stop offset="28%" stop-color="#FFFFFF"/>
+      <stop offset="76%" stop-color="#F1F5F9"/>
+      <stop offset="100%" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <linearGradient id="pipAccent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="30%" stop-color="#60A5FA"/>
+      <stop offset="78%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#1E40AF"/>
+    </linearGradient>
+    <linearGradient id="pipTipLiq" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="35%" stop-color="#7DD3FC"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <clipPath id="pipTipClip">
+      <path d="M 229,310 L 271,310 L 257,454 C 256.5,457 254.5,459 250,459 C 245.5,459 243.5,457 243,454 Z"/>
+    </clipPath>
+  </defs>
+  <g>
+    <!-- Plunger Rod & Thumb Button -->
+    <rect x="242" y="54" width="16" height="44" rx="3" fill="#CBD5E1" stroke="#475569" stroke-width="2.2"/>
+    <path d="M 226,42 C 226,38 274,38 274,42 L 274,56 C 274,60 226,60 226,56 Z"
+          fill="url(#pipAccent)" stroke="#1E40AF" stroke-width="2.4" stroke-linejoin="round"/>
+    <!-- Ergonomic Finger Hook & Upper Handle -->
+    <path d="M 218,98 L 288,98 C 304,98 312,106 312,116 C 312,124 303,130 292,130 L 280,130 L 276,226 C 276,232 271,237 265,237 L 235,237 C 229,237 224,232 224,226 L 220,126 C 216,118 214,104 218,98 Z"
+          fill="url(#pipBody)" stroke="#475569" stroke-width="2.6" stroke-linejoin="round"/>
+    <!-- Blue Accent Collar -->
+    <rect x="219" y="96" width="62" height="14" rx="4" fill="url(#pipAccent)" stroke="#1E40AF" stroke-width="2.2"/>
+    <!-- Digital Volume Display Window -->
+    <rect x="234" y="138" width="32" height="54" rx="5" fill="#0F172A" stroke="#475569" stroke-width="1.8"/>
+    <rect x="239" y="146" width="22" height="10" rx="2" fill="#E2E8F0" fill-opacity="0.88"/>
+    <rect x="239" y="161" width="22" height="10" rx="2" fill="#E2E8F0" fill-opacity="0.88"/>
+    <rect x="239" y="176" width="22" height="10" rx="2" fill="#E2E8F0" fill-opacity="0.88"/>
+    <!-- Lower Shaft & Ejector Sleeve -->
+    <path d="M 232,237 L 268,237 L 264,306 L 236,306 Z"
+          fill="url(#pipBody)" stroke="#475569" stroke-width="2.4" stroke-linejoin="round"/>
+    <rect x="228" y="302" width="44" height="10" rx="3" fill="url(#pipAccent)" stroke="#1E40AF" stroke-width="2.0"/>
+    <!-- Tapered Frosted Pipette Tip -->
+    <path d="M 229,310 L 271,310 L 257,454 C 256.5,457 254.5,459 250,459 C 245.5,459 243.5,457 243,454 Z"
+          fill="#F8FAFC" fill-opacity="0.72"/>
+    <g clip-path="url(#pipTipClip)">
+      <rect x="225" y="366" width="50" height="96" fill="url(#pipTipLiq)" fill-opacity="0.88"/>
+      <ellipse cx="250" cy="366" rx="16" ry="3.5" fill="#BAE6FD"/>
+    </g>
+    <path d="M 229,310 L 271,310 L 257,454 C 256.5,457 254.5,459 250,459 C 245.5,459 243.5,457 243,454 Z"
+          fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round"/>
+    <!-- Specular Highlight -->
+    <path d="M 232,118 L 234,224" fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" opacity="0.65"/>
+    <path d="M 236,320 L 245,442" fill="none" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" opacity="0.7"/>
+  </g>
+</svg>

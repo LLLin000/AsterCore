@@ -41,9 +41,11 @@ type DeclarativeNode struct {
 	Label      string  `json:"label" yaml:"label"`
 	Sublabel   string  `json:"sublabel,omitempty" yaml:"sublabel,omitempty"`
 	ValueLabel string  `json:"value_label,omitempty" yaml:"value_label,omitempty"`
-	FillFrac   float64 `json:"fill_frac,omitempty" yaml:"fill_frac,omitempty"`
-	Bind       string  `json:"bind,omitempty" yaml:"bind,omitempty"`
-	Unit       string  `json:"unit,omitempty" yaml:"unit,omitempty"`
+	FillFrac   float64           `json:"fill_frac,omitempty" yaml:"fill_frac,omitempty"`
+	Bind       string            `json:"bind,omitempty" yaml:"bind,omitempty"`
+	Bindings   map[string]string `json:"bindings,omitempty" yaml:"bindings,omitempty"`
+	Visible    *bool             `json:"visible,omitempty" yaml:"visible,omitempty"`
+	Unit       string            `json:"unit,omitempty" yaml:"unit,omitempty"`
 }
 
 // DeclarativeTransfer describes a constrained anchor-to-anchor transfer arc.
@@ -74,6 +76,7 @@ type DeclarativeScenePayload struct {
 	Title       string                  `json:"title" yaml:"title"`
 	Subtitle    string                  `json:"subtitle,omitempty" yaml:"subtitle,omitempty"`
 	Precision   string                  `json:"precision,omitempty" yaml:"precision,omitempty"`
+	WidgetSize  WidgetSize              `json:"size,omitempty" yaml:"size,omitempty"`
 	SummaryNote string                  `json:"summary_note,omitempty" yaml:"summary_note,omitempty"`
 	Nodes       []DeclarativeNode       `json:"nodes" yaml:"nodes"`
 	Transfers   []DeclarativeTransfer   `json:"transfers,omitempty" yaml:"transfers,omitempty"`
