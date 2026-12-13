@@ -25,12 +25,18 @@ type SceneCardState struct {
 	Inserted       *ui.Signal[bool]
 	LastError      *ui.Signal[string]
 	SelectedCompID *ui.Signal[string]
+	EditLabelDraft *ui.Signal[string]
+	InsertMenuOpen *ui.Signal[bool]
+	BindDraft      *ui.Signal[string]
 	// OnPatch persists/broadcasts a local input edit and returns the updated
 	// authoritative SnapshotJSON (or an error to surface & roll back).
 	OnPatch func(sceneID, inputID string, value float64) (string, error)
 	// OnPatchState persists/broadcasts a typed-state edit (number/enum/bool/
 	// selection) and returns the updated authoritative SnapshotJSON.
 	OnPatchState func(sceneID, stateID string, value any) (string, error)
+	// OnSceneMutated persists/broadcasts a structural/coauthor edit via the
+	// authoritative SnapshotJSON.
+	OnSceneMutated func(sceneID, snapshotJSON string) error
 }
 
 // NewSceneCardState wraps an evaluated AsterCore/asterviz.InteractiveScene.
@@ -50,6 +56,34 @@ func NewSceneCardState(sc *asterviz.InteractiveScene) *SceneCardState {
 		Inserted:       ui.NewSignal(false),
 		LastError:      ui.NewSignal(""),
 		SelectedCompID: ui.NewSignal(""),
+		EditLabelDraft: ui.NewSignal(""),
+		InsertMenuOpen: ui.NewSignal(false),
+		BindDraft:      ui.NewSignal(""),
+	}
+}
+
+// notifySceneMutated snapshots the current scene, invokes OnSceneMutated if set
+// (recording any error into LastError), and bumps Rev to re-render.
+func (st *SceneCardState) notifySceneMutated() {
+	if st == nil || st.Scene == nil {
+		return
+	}
+	if st.OnSceneMutated != nil {
+		snap, err := st.Scene.SnapshotJSON()
+		if err != nil {
+			if st.LastError != nil {
+				st.LastError.Set(err.Error())
+			}
+		} else if err := st.OnSceneMutated(st.Scene.SceneID, string(snap)); err != nil {
+			if st.LastError != nil {
+				st.LastError.Set(err.Error())
+			}
+		} else if st.LastError != nil {
+			st.LastError.Set("")
+		}
+	}
+	if st.Rev != nil {
+		st.Rev.Set(st.Rev.Peek() + 1)
 	}
 }
 

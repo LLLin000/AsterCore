@@ -56,6 +56,21 @@ func RenderGeometryCanvas(tok tokens.Tokens, data asterviz.GeometryCanvasData, m
 
 	shapes := data.Shapes
 	anchors := data.Anchors
+	shapeByID := make(map[string]asterviz.GeometryShape, len(shapes))
+	for _, sh := range shapes {
+		if sh.ID != "" {
+			shapeByID[sh.ID] = sh
+		}
+	}
+
+	modeLabel := "Schematic · Not to scale"
+	if data.ScaleMode == "quantitative" {
+		if data.PhysicalUnit != "" {
+			modeLabel = "Quantitative · " + data.PhysicalUnit
+		} else {
+			modeLabel = "Quantitative"
+		}
+	}
 
 	boxStyle := []s.Attr{
 		s.Width(s.Fill),
@@ -70,16 +85,34 @@ func RenderGeometryCanvas(tok tokens.Tokens, data asterviz.GeometryCanvasData, m
 	}
 
 	return ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
-		if data.Title != "" {
-			ui.Text(data.Title).Style(
-				s.FontSize(float32(tok.TextBody)),
-				s.FontWeight(s.Semibold),
-				s.TextColor(tok.Text),
-			)
-		}
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Wrap(true)).Children(func() {
+			if data.Title != "" {
+				ui.Text(data.Title).Style(
+					s.FontSize(float32(tok.TextBody)),
+					s.FontWeight(s.Semibold),
+					s.TextColor(tok.Text),
+				)
+			}
+			ui.Spacer()
+			ui.Row().Style(
+				s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
+				s.Radius(float32(tok.ControlRadius)),
+				s.Background(tok.Elevated),
+				s.BorderWidth(1),
+				s.BorderColor(tok.BorderSubtle),
+			).Children(func() {
+				ui.Text(modeLabel).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.TextColor(tok.TextMuted),
+				)
+			})
+		})
 		ui.Box().Style(boxStyle...).Draw(func(p *ui.Painter, r ui.Rect) {
-			tx := func(nx float64) float32 { return r.X + float32(nx)*r.W }
-			ty := func(ny float64) float32 { return r.Y + float32(ny)*r.H }
+			vp := data.Viewport(float64(r.W), float64(r.H))
+			pt := func(nx, ny float64) (float32, float32) {
+				px, py := vp.ToPixel(nx, ny)
+				return r.X + float32(px), r.Y + float32(py)
+			}
 
 			for _, sh := range shapes {
 				col := geometryToneColor(tok, sh.Tone)
@@ -89,7 +122,8 @@ func RenderGeometryCanvas(tok tokens.Tokens, data asterviz.GeometryCanvasData, m
 				}
 				switch sh.Kind {
 				case "rect":
-					rc := ui.Rect{X: tx(sh.X), Y: ty(sh.Y), W: float32(sh.W) * r.W, H: float32(sh.H) * r.H}
+					x, y := pt(sh.X, sh.Y)
+					rc := ui.Rect{X: x, Y: y, W: float32(vp.WidthPx(sh.W)), H: float32(vp.HeightPx(sh.H))}
 					if sh.FillAlpha > 0 {
 						p.Fill(rc, col.Alpha(float32(sh.FillAlpha)), 3)
 					}
@@ -103,11 +137,8 @@ func RenderGeometryCanvas(tok tokens.Tokens, data asterviz.GeometryCanvasData, m
 						p.Text(ts, rc.X+(rc.W-float32(ts.Width))*0.5, rc.Y+(rc.H-float32(ts.Height))*0.5, tok.Text)
 					}
 				case "circle":
-					rad := float32(sh.R) * r.W
-					if r.H < r.W {
-						rad = float32(sh.R) * r.H
-					}
-					cx, cy := tx(sh.X), ty(sh.Y)
+					rad := float32(vp.RadiusPx(sh.R))
+					cx, cy := pt(sh.X, sh.Y)
 					rc := ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}
 					if sh.FillAlpha > 0 {
 						p.Fill(rc, col.Alpha(float32(sh.FillAlpha)), rad)
@@ -118,7 +149,8 @@ func RenderGeometryCanvas(tok tokens.Tokens, data asterviz.GeometryCanvasData, m
 						p.Text(ts, cx-float32(ts.Width)*0.5, cy-float32(ts.Height)*0.5, tok.Text)
 					}
 				case "ellipse":
-					rc := ui.Rect{X: tx(sh.X), Y: ty(sh.Y), W: float32(sh.W) * r.W, H: float32(sh.H) * r.H}
+					x, y := pt(sh.X, sh.Y)
+					rc := ui.Rect{X: x, Y: y, W: float32(vp.WidthPx(sh.W)), H: float32(vp.HeightPx(sh.H))}
 					rad := rc.H * 0.5
 					if sh.FillAlpha > 0 {
 						p.Fill(rc, col.Alpha(float32(sh.FillAlpha)), rad)
@@ -126,9 +158,11 @@ func RenderGeometryCanvas(tok tokens.Tokens, data asterviz.GeometryCanvasData, m
 					p.Border(rc, col, sw, rad)
 				case "polygon":
 					if len(sh.Points) >= 3 {
-						path := (&ui.Path{}).MoveTo(tx(sh.Points[0][0]), ty(sh.Points[0][1]))
+						px0, py0 := pt(sh.Points[0][0], sh.Points[0][1])
+						path := (&ui.Path{}).MoveTo(px0, py0)
 						for i := 1; i < len(sh.Points); i++ {
-							path = path.LineTo(tx(sh.Points[i][0]), ty(sh.Points[i][1]))
+							pxi, pyi := pt(sh.Points[i][0], sh.Points[i][1])
+							path = path.LineTo(pxi, pyi)
 						}
 						path = path.Close()
 						if sh.FillAlpha > 0 {
@@ -138,33 +172,38 @@ func RenderGeometryCanvas(tok tokens.Tokens, data asterviz.GeometryCanvasData, m
 					}
 				case "polyline":
 					if len(sh.Points) >= 2 {
-						path := (&ui.Path{}).MoveTo(tx(sh.Points[0][0]), ty(sh.Points[0][1]))
+						px0, py0 := pt(sh.Points[0][0], sh.Points[0][1])
+						path := (&ui.Path{}).MoveTo(px0, py0)
 						for i := 1; i < len(sh.Points); i++ {
-							path = path.LineTo(tx(sh.Points[i][0]), ty(sh.Points[i][1]))
+							pxi, pyi := pt(sh.Points[i][0], sh.Points[i][1])
+							path = path.LineTo(pxi, pyi)
 						}
 						p.StrokePath(path, sw, col)
 					}
 				case "line":
-					x0, y0, x1, y1 := tx(sh.X), ty(sh.Y), tx(sh.X2), ty(sh.Y2)
+					x0, y0 := pt(sh.X, sh.Y)
+					x1, y1 := pt(sh.X2, sh.Y2)
 					if sh.Dashed {
 						drawDashedSegment(p, x0, y0, x1, y1, col, sw)
 					} else {
 						p.StrokePath((&ui.Path{}).MoveTo(x0, y0).LineTo(x1, y1), sw, col)
 					}
 				case "arrow", "leader":
-					x0, y0 := tx(sh.X), ty(sh.Y)
+					x0, y0 := pt(sh.X, sh.Y)
 					if sh.AnchorID != "" {
-						key := sh.AnchorID + "."
-						if sh.TargetAnchor != "" {
-							key += sh.TargetAnchor
-						} else {
-							key += "center"
+						side := sh.TargetAnchor
+						if side == "" {
+							side = "center"
 						}
-						if pt, ok := anchors[key]; ok {
-							x0, y0 = tx(pt[0]), ty(pt[1])
+						if targetShape, ok := shapeByID[sh.AnchorID]; ok {
+							if ax, ay, ok := vp.ShapeAnchorPixel(targetShape, side); ok {
+								x0, y0 = r.X+float32(ax), r.Y+float32(ay)
+							}
+						} else if apt, ok := anchors[sh.AnchorID+"."+side]; ok {
+							x0, y0 = pt(apt[0], apt[1])
 						}
 					}
-					x1, y1 := tx(sh.X2), ty(sh.Y2)
+					x1, y1 := pt(sh.X2, sh.Y2)
 					if sh.Kind == "leader" {
 						midX := x1 - 14
 						if x1 < x0 {
@@ -186,8 +225,17 @@ func RenderGeometryCanvas(tok tokens.Tokens, data asterviz.GeometryCanvasData, m
 						p.Fill(ui.Rect{X: x1 - 2.5, Y: y1 - 2.5, W: 5, H: 5}, col, 2.5)
 					}
 				case "scale_bar":
-					x0, y0 := tx(sh.X), ty(sh.Y)
-					wBar := float32(sh.W) * r.W
+					x0, y0 := pt(sh.X, sh.Y)
+					var wBar float32
+					if data.ScaleMode == "quantitative" {
+						barLen := sh.ScaleLength
+						if barLen <= 0 {
+							barLen = sh.W
+						}
+						wBar = float32(vp.WidthPx(barLen))
+					} else {
+						wBar = float32(vp.WidthPx(sh.W))
+					}
 					p.StrokePath((&ui.Path{}).MoveTo(x0, y0-3).LineTo(x0, y0+3).MoveTo(x0, y0).LineTo(x0+wBar, y0).MoveTo(x0+wBar, y0-3).LineTo(x0+wBar, y0+3), 1.4, tok.Text)
 					if sh.Label != "" {
 						ts := p.ShapeText(sh.Label, s.FontSize(float32(tok.TextMeta)), 0)
@@ -196,7 +244,8 @@ func RenderGeometryCanvas(tok tokens.Tokens, data asterviz.GeometryCanvasData, m
 				case "text":
 					if sh.Label != "" {
 						ts := p.ShapeText(sh.Label, s.FontSize(float32(tok.TextMeta)), 0)
-						p.Text(ts, tx(sh.X), ty(sh.Y), tok.TextMuted)
+						px, py := pt(sh.X, sh.Y)
+						p.Text(ts, px, py, tok.TextMuted)
 					}
 				}
 			}
