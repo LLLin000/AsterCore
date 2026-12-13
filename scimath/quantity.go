@@ -39,14 +39,15 @@ func (d Dim) String() string {
 	return strings.Join(parts, "*")
 }
 
-// Quantity is a value in canonical base units (ug, uL, s, nmol, ng/mL, nM, dimensionless) plus its dimension.
+// Quantity is a value in coherent canonical base units (ug, uL, s, fmol, ug/uL, nM, dimensionless) plus its dimension.
 type Quantity struct {
 	Base        float64 `json:"base"`
 	Dim         Dim     `json:"dim"`
 	DisplayUnit string  `json:"display_unit,omitempty"`
 }
 
-var amountScales = map[string]float64{"pmol": 1e-3, "nmol": 1, "umol": 1e3, "mmol": 1e6, "mol": 1e9}
+// Coherent with Volume base uL (1e-6 L) and MolarConc base nM (1e-9 mol/L): 1 nM * 1 uL = 1e-15 mol = 1 fmol.
+var amountScales = map[string]float64{"fmol": 1, "pmol": 1e3, "nmol": 1e6, "umol": 1e9, "mmol": 1e12, "mol": 1e15}
 var countUnits = map[string]bool{"well": true, "wells": true, "group": true, "groups": true}
 
 func dimOfFamily(d Dimension) Dim {
@@ -81,6 +82,10 @@ func unitInfo(unit string) (Dim, float64, error) {
 		return Dim{Amount: 1}, s, nil
 	}
 	if dim, scale, known := DimensionOf(u); known {
+		if dim == DimMassConc {
+			// DimensionOf uses ng/mL (1e-6 ug/uL); rescale to coherent ug/uL.
+			scale *= 1e-6
+		}
 		return dimOfFamily(dim), scale, nil
 	}
 	return Dim{}, 0, fmt.Errorf("unknown unit %q", unit)
