@@ -39,9 +39,12 @@ func ResolveMultiComponentProjection(sc *InteractiveScene, comp ComponentDecl) (
 	if sc == nil {
 		return MultiComponentProjectionData{}, errors.New("missing InteractiveScene for multi_component")
 	}
-	totalML, okTotal := resolveNumericValue(sc, comp, "total", "total_ml")
-	if !okTotal || totalML <= 0 {
-		return MultiComponentProjectionData{}, errors.New("multi_component requires positive 'total' volume binding")
+	totalML, _, err := resolveVolumeInML(sc, comp, "total", "total_ml", "unit")
+	if err != nil {
+		return MultiComponentProjectionData{}, fmt.Errorf("multi_component: %w", err)
+	}
+	if totalML <= 0 {
+		return MultiComponentProjectionData{}, errors.New("multi_component requires positive 'total' volume")
 	}
 	totalStateID, minV, maxV, stepV, _ := bindStateMeta(sc, comp.Bindings["total"])
 	if maxV <= minV {
@@ -61,6 +64,7 @@ func ResolveMultiComponentProjection(sc *InteractiveScene, comp ComponentDecl) (
 
 	items := make([]MultiComponentItem, 0, len(rawSlice))
 	segs := make([]RatioSegmentData, 0, len(rawSlice))
+	var sumFrac float64
 	for i, elem := range rawSlice {
 		m, mok := elem.(map[string]any)
 		if !mok {
@@ -76,12 +80,13 @@ func ResolveMultiComponentProjection(sc *InteractiveScene, comp ComponentDecl) (
 				frac = volML / totalML
 			}
 		}
-		if frac < 0 {
-			frac = 0
+		if !hasFrac && m["volume_ml"] == nil {
+			return MultiComponentProjectionData{}, fmt.Errorf("multi_component %q missing fraction or volume_ml", name)
 		}
-		if frac > 1 {
-			frac = 1
+		if frac < 0 || frac > 1 {
+			return MultiComponentProjectionData{}, fmt.Errorf("multi_component %q has invalid fraction %.4f (must be in [0, 1])", name, frac)
 		}
+		sumFrac += frac
 		stock := ""
 		if s, sok := m["stock"].(string); sok {
 			stock = s
@@ -131,6 +136,9 @@ func ResolveMultiComponentProjection(sc *InteractiveScene, comp ComponentDecl) (
 	}
 	if len(items) == 0 {
 		return MultiComponentProjectionData{}, errors.New("multi_component found 0 valid components in data_ref")
+	}
+	if math.Abs(sumFrac-1.0) > 0.01 {
+		return MultiComponentProjectionData{}, fmt.Errorf("multi_component fractions sum to %.4f, expected 1.0 (±0.01)", sumFrac)
 	}
 
 	title := strings.TrimSpace(comp.Label)
@@ -561,6 +569,8 @@ type StandardCurveProjectionData struct {
 	UnknownConc    float64
 	UnknownText    string
 	HasUnknown     bool
+	OutOfRange     bool
+	RangeWarning   string
 	MinSignal      float64
 	MaxSignal      float64
 	StepSignal     float64
@@ -643,10 +653,25 @@ func ResolveStandardCurveProjection(sc *InteractiveScene, comp ComponentDecl) (S
 	unkStateID, minS, maxS, stepS, _ := bindStateMeta(sc, comp.Bindings["unknown"])
 	var unkConc float64
 	var unkTxt string
+	var outOfRange bool
+	var rangeWarning string
 	if hasUnk && math.Abs(slope) > 1e-12 {
 		unkConc = (unkSig - intercept) / slope
-		if unkConc < 0 {
-			unkConc = 0
+		minX, maxX := pts[0].Conc, pts[0].Conc
+		for _, pt := range pts {
+			if pt.Conc < minX {
+				minX = pt.Conc
+			}
+			if pt.Conc > maxX {
+				maxX = pt.Conc
+			}
+		}
+		if unkConc < minX {
+			outOfRange = true
+			rangeWarning = "Below blank / extrapolated"
+		} else if unkConc > maxX {
+			outOfRange = true
+			rangeWarning = "Above standard range"
 		}
 		if xUnit != "" {
 			unkTxt = fmt.Sprintf("%.1f %s", unkConc, xUnit)
@@ -679,6 +704,8 @@ func ResolveStandardCurveProjection(sc *InteractiveScene, comp ComponentDecl) (S
 		UnknownConc:    unkConc,
 		UnknownText:    unkTxt,
 		HasUnknown:     hasUnk,
+		OutOfRange:     outOfRange,
+		RangeWarning:   rangeWarning,
 		MinSignal:      minS,
 		MaxSignal:      maxS,
 		StepSignal:     stepS,

@@ -6,6 +6,88 @@ import (
 	"strings"
 )
 
+func cloneComponents(src []ComponentDecl) []ComponentDecl {
+	if src == nil {
+		return nil
+	}
+	out := make([]ComponentDecl, len(src))
+	for i, c := range src {
+		cp := c
+		if c.Children != nil {
+			cp.Children = append([]string(nil), c.Children...)
+		}
+		if c.Bindings != nil {
+			cp.Bindings = make(map[string]string, len(c.Bindings))
+			for k, v := range c.Bindings {
+				cp.Bindings[k] = v
+			}
+		}
+		if c.Props != nil {
+			cp.Props = make(map[string]any, len(c.Props))
+			for k, v := range c.Props {
+				cp.Props[k] = v
+			}
+		}
+		if c.Template != nil {
+			tpl := *c.Template
+			cp.Template = &tpl
+		}
+		if c.OnClick != nil {
+			oc := *c.OnClick
+			cp.OnClick = &oc
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+func (s *InteractiveScene) pushUndoSnapshot() {
+	if s == nil {
+		return
+	}
+	s.undoStack = append(s.undoStack, cloneComponents(s.Spec.Components))
+	if len(s.undoStack) > 64 {
+		s.undoStack = s.undoStack[len(s.undoStack)-64:]
+	}
+	s.redoStack = nil
+}
+
+// CanUndo reports whether a component-tree edit can be undone.
+func (s *InteractiveScene) CanUndo() bool {
+	return s != nil && len(s.undoStack) > 0
+}
+
+// CanRedo reports whether an undone component-tree edit can be reapplied.
+func (s *InteractiveScene) CanRedo() bool {
+	return s != nil && len(s.redoStack) > 0
+}
+
+// UndoEdit restores the previous component tree state deterministically (0 LLM calls).
+func (s *InteractiveScene) UndoEdit() error {
+	if !s.CanUndo() {
+		return errors.New("nothing to undo")
+	}
+	s.redoStack = append(s.redoStack, cloneComponents(s.Spec.Components))
+	last := s.undoStack[len(s.undoStack)-1]
+	s.undoStack = s.undoStack[:len(s.undoStack)-1]
+	s.Spec.Components = last
+	s.Revision++
+	return nil
+}
+
+// RedoEdit reapplies the last undone component tree state deterministically (0 LLM calls).
+func (s *InteractiveScene) RedoEdit() error {
+	if !s.CanRedo() {
+		return errors.New("nothing to redo")
+	}
+	s.undoStack = append(s.undoStack, cloneComponents(s.Spec.Components))
+	last := s.redoStack[len(s.redoStack)-1]
+	s.redoStack = s.redoStack[:len(s.redoStack)-1]
+	s.Spec.Components = last
+	s.Revision++
+	return nil
+}
+
 func (s *InteractiveScene) findCompIndex(id string) int {
 	for i := range s.Spec.Components {
 		if s.Spec.Components[i].ID == id {
@@ -71,7 +153,6 @@ func removeChildID(children []string, id string) []string {
 }
 
 // AddComponent inserts comp into parentID's Children at index (or appends if index < 0).
-// Operates deterministically with 0 LLM calls and increments s.Revision.
 func (s *InteractiveScene) AddComponent(parentID string, comp ComponentDecl, index int) error {
 	if s == nil {
 		return errors.New("nil InteractiveScene")
@@ -87,6 +168,7 @@ func (s *InteractiveScene) AddComponent(parentID string, comp ComponentDecl, ind
 	if pIdx < 0 {
 		return fmt.Errorf("parent component %q not found", parentID)
 	}
+	s.pushUndoSnapshot()
 	s.Spec.Components = append(s.Spec.Components, comp)
 	s.Spec.Components[pIdx].Children = insertChildID(s.Spec.Components[pIdx].Children, comp.ID, index)
 	s.Revision++
@@ -94,7 +176,6 @@ func (s *InteractiveScene) AddComponent(parentID string, comp ComponentDecl, ind
 }
 
 // RemoveComponent removes compID and unlinks it from any parent's Children list.
-// Refuses to remove the root component.
 func (s *InteractiveScene) RemoveComponent(compID string) error {
 	if s == nil {
 		return errors.New("nil InteractiveScene")
@@ -106,6 +187,7 @@ func (s *InteractiveScene) RemoveComponent(compID string) error {
 	if idx < 0 {
 		return fmt.Errorf("component %q not found", compID)
 	}
+	s.pushUndoSnapshot()
 	for i := range s.Spec.Components {
 		s.Spec.Components[i].Children = removeChildID(s.Spec.Components[i].Children, compID)
 	}
@@ -115,7 +197,6 @@ func (s *InteractiveScene) RemoveComponent(compID string) error {
 }
 
 // MoveComponent detaches compID from its current parent(s) and attaches it under newParentID at index.
-// Prevents cycles (e.g. moving a parent under its own descendant).
 func (s *InteractiveScene) MoveComponent(compID, newParentID string, index int) error {
 	if s == nil {
 		return errors.New("nil InteractiveScene")
@@ -133,6 +214,7 @@ func (s *InteractiveScene) MoveComponent(compID, newParentID string, index int) 
 	if s.isDescendant(compID, newParentID) {
 		return fmt.Errorf("cannot move %q into its own descendant %q", compID, newParentID)
 	}
+	s.pushUndoSnapshot()
 	for i := range s.Spec.Components {
 		s.Spec.Components[i].Children = removeChildID(s.Spec.Components[i].Children, compID)
 	}
@@ -150,6 +232,7 @@ func (s *InteractiveScene) RebindComponent(compID string, bindings map[string]st
 	if idx < 0 {
 		return fmt.Errorf("component %q not found", compID)
 	}
+	s.pushUndoSnapshot()
 	if bindings != nil {
 		cp := make(map[string]string, len(bindings))
 		for k, v := range bindings {
@@ -164,7 +247,7 @@ func (s *InteractiveScene) RebindComponent(compID string, bindings map[string]st
 	return nil
 }
 
-// SetComponentPresentation updates a component's independent 3 visual dimensions (Density, Abstraction, WidthMode).
+// SetComponentPresentation updates a component's independent 3 visual dimensions.
 func (s *InteractiveScene) SetComponentPresentation(
 	compID string,
 	density DensityLevel,
@@ -178,10 +261,11 @@ func (s *InteractiveScene) SetComponentPresentation(
 	if idx < 0 {
 		return fmt.Errorf("component %q not found", compID)
 	}
+	if density != "" && !IsValidDensity(density) {
+		return fmt.Errorf("invalid density %q", density)
+	}
+	s.pushUndoSnapshot()
 	if density != "" {
-		if !IsValidDensity(density) {
-			return fmt.Errorf("invalid density %q", density)
-		}
 		s.Spec.Components[idx].Density = density
 	}
 	if abstraction != "" {

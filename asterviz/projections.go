@@ -6,6 +6,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"github.com/LLLin000/AsterCore/scimath"
 )
 
 // --- Shared Ref / Binding Resolution Helpers (Pure Go, No Hardcoded Defaults) ---
@@ -125,6 +127,44 @@ func parseAnyFloat(v any) (float64, bool) {
 	}
 }
 
+func bindUnit(sc *InteractiveScene, comp ComponentDecl, bindKey, propUnitKey string) string {
+	ref := strings.TrimSpace(comp.Bindings[bindKey])
+	id := ref
+	for _, p := range []string{"$state.", "$inputs."} {
+		id = strings.TrimPrefix(id, p)
+	}
+	if sc != nil && id != "" {
+		if st, ok := sc.State[id]; ok && strings.TrimSpace(st.Unit) != "" {
+			return strings.TrimSpace(st.Unit)
+		}
+		if in, ok := sc.Inputs[id]; ok && strings.TrimSpace(in.Unit) != "" {
+			return strings.TrimSpace(in.Unit)
+		}
+	}
+	if comp.Props != nil && propUnitKey != "" {
+		if u, ok := comp.Props[propUnitKey].(string); ok && strings.TrimSpace(u) != "" {
+			return strings.TrimSpace(u)
+		}
+	}
+	return ""
+}
+
+func resolveVolumeInML(sc *InteractiveScene, comp ComponentDecl, bindKey, propKey, propUnitKey string) (float64, string, error) {
+	val, ok := resolveNumericValue(sc, comp, bindKey, propKey)
+	if !ok {
+		return 0, "", fmt.Errorf("missing %q volume binding", bindKey)
+	}
+	unit := bindUnit(sc, comp, bindKey, propUnitKey)
+	if unit == "" || strings.EqualFold(unit, "mL") {
+		return val, "mL", nil
+	}
+	converted, okConv, sameDim := scimath.Convert(val, unit, "mL")
+	if !okConv || !sameDim {
+		return 0, "", fmt.Errorf("incompatible unit %q for volume %q (expected volume dimension)", unit, bindKey)
+	}
+	return converted, unit, nil
+}
+
 func resolveStringValue(sc *InteractiveScene, comp ComponentDecl, bindKey, propKey string) string {
 	if ref := strings.TrimSpace(comp.Bindings[bindKey]); ref != "" {
 		if v, ok := resolveSceneValue(sc, ref); ok {
@@ -202,44 +242,49 @@ type RatioSegmentData struct {
 }
 
 type RatioProjectionData struct {
-	Title          string
-	Kicker         string
-	StockLabel     string
-	DiluentLabel   string
-	TotalLabel     string
-	RatioLabel     string
-	RatioValue     float64
-	RatioOptions   []string
-	RatioStateID   string
-	TargetVolML    float64
-	TargetVolState string
-	TargetVolText  string
-	StockVolUL     float64
-	StockVolText   string
-	DiluentVolUL   float64
-	DiluentVolText string
-	FormulaShort   string
-	FormulaLaw     string
-	ConstraintText string
-	ConstraintOK   bool
-	HasConstraint  bool
-	LayoutStyle    string // "" | "fused"
-	Segments       []RatioSegmentData
-	MinVolML       float64
-	MaxVolML       float64
-	StepVolML      float64
+	Title            string
+	Kicker           string
+	StockLabel       string
+	DiluentLabel     string
+	TotalLabel       string
+	RatioLabel       string
+	RatioValue       float64
+	RatioOptions     []string
+	RatioStateID     string
+	TargetVolML      float64
+	TargetVolState   string
+	TargetVolText    string
+	StockVolUL       float64
+	StockVolText     string
+	DiluentVolUL     float64
+	DiluentVolText   string
+	FormulaShort     string
+	FormulaLaw       string
+	ConstraintText   string
+	ConstraintOK     bool
+	HasConstraint    bool
+	Constraints      []ConstraintResult
+	AllConstraintsOK bool
+	LayoutStyle      string // "" | "fused"
+	Segments         []RatioSegmentData
+	MinVolML         float64
+	MaxVolML         float64
+	StepVolML        float64
 }
 
-// ResolveRatioProjection builds RatioProjectionData strictly from explicit Bindings / DataRef / Props.
-// Returns an explicit error when required volumetric bindings are absent (never fabricates defaults).
+// ResolveRatioProjection builds RatioProjectionData strictly from explicit Bindings / DataRef / Props,
+// converting units deterministically via scimath.Convert and rejecting illegal dilutions.
 func ResolveRatioProjection(sc *InteractiveScene, comp ComponentDecl) (RatioProjectionData, error) {
 	if sc == nil {
 		return RatioProjectionData{}, errors.New("missing InteractiveScene for ratio_bar")
 	}
 
-	totalML, okTotal := resolveNumericValue(sc, comp, "total", "total_ml")
-	if !okTotal || totalML <= 0 {
-		return RatioProjectionData{}, errors.New("ratio_bar requires positive 'total' volume binding")
+	totalML, _, err := resolveVolumeInML(sc, comp, "total", "total_ml", "unit")
+	if err != nil {
+		return RatioProjectionData{}, fmt.Errorf("ratio_bar: %w", err)
+	}
+	if totalML <= 0 {
+		return RatioProjectionData{}, errors.New("ratio_bar requires positive 'total' volume")
 	}
 
 	ratioVal, okRatio := resolveNumericValue(sc, comp, "ratio", "ratio_denom")
@@ -249,17 +294,28 @@ func ResolveRatioProjection(sc *InteractiveScene, comp ComponentDecl) (RatioProj
 	}
 
 	totalUL := totalML * 1000.0
-	if okRatio && ratioVal > 0 {
+	if okRatio {
+		if ratioVal <= 1.0 {
+			return RatioProjectionData{}, fmt.Errorf("ratio_bar dilution ratio must exceed 1:1, got 1:%g", ratioVal)
+		}
 		stockUL = totalUL / ratioVal
-	} else if okStock && stockUL > 0 {
-		ratioVal = totalUL / stockUL
 	} else {
-		return RatioProjectionData{}, errors.New("ratio_bar dilution ratio and stock volume must be positive")
+		if su := bindUnit(sc, comp, "stock", "stock_unit"); su != "" && su != "uL" && su != "µL" && su != "μL" {
+			if ml, okC, same := scimath.Convert(stockUL, su, "mL"); okC && same {
+				stockUL = ml * 1000.0
+			} else {
+				return RatioProjectionData{}, fmt.Errorf("ratio_bar incompatible stock unit %q", su)
+			}
+		}
+		if stockUL <= 0 {
+			return RatioProjectionData{}, errors.New("ratio_bar stock volume must be positive")
+		}
+		ratioVal = totalUL / stockUL
+	}
+	if stockUL > totalUL {
+		return RatioProjectionData{}, fmt.Errorf("ratio_bar stock volume (%.2f μL) exceeds total volume (%.2f μL)", stockUL, totalUL)
 	}
 	diluentUL := totalUL - stockUL
-	if diluentUL < 0 {
-		diluentUL = 0
-	}
 
 	title := strings.TrimSpace(comp.Label)
 	if title == "" {
@@ -306,12 +362,24 @@ func ResolveRatioProjection(sc *InteractiveScene, comp ComponentDecl) (RatioProj
 	}
 
 	var cText string
-	var cOK bool
+	cOK := true
+	allOK := true
 	var hasC bool
+	var allConstraints []ConstraintResult
 	if len(sc.Constraints) > 0 {
+		hasC = true
+		allConstraints = append([]ConstraintResult(nil), sc.Constraints...)
 		cText = sc.Constraints[0].Label
 		cOK = sc.Constraints[0].Passed
-		hasC = cText != ""
+		for _, cr := range sc.Constraints {
+			if !cr.Passed {
+				allOK = false
+				if cOK {
+					cText = cr.Label
+					cOK = false
+				}
+			}
+		}
 	}
 
 	stockFrac := stockUL / totalUL
@@ -347,10 +415,12 @@ func ResolveRatioProjection(sc *InteractiveScene, comp ComponentDecl) (RatioProj
 		DiluentVolText: formatULSmart(diluentUL),
 		FormulaShort:   formulaShort,
 		FormulaLaw:     formulaLaw,
-		ConstraintText: cText,
-		ConstraintOK:   cOK,
-		HasConstraint:  hasC,
-		LayoutStyle:    layoutStyle,
+		ConstraintText:   cText,
+		ConstraintOK:     cOK,
+		HasConstraint:    hasC,
+		Constraints:      allConstraints,
+		AllConstraintsOK: allOK,
+		LayoutStyle:      layoutStyle,
 		MinVolML:       minV,
 		MaxVolML:       maxV,
 		StepVolML:      stepV,

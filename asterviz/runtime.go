@@ -88,6 +88,8 @@ type InteractiveScene struct {
 	Constraints []ConstraintResult
 	Warnings    []string
 	Nodes       []DeclarativeNode
+	undoStack   [][]ComponentDecl
+	redoStack   [][]ComponentDecl
 }
 
 func validateInteractivePayload(sceneID string, specJSON []byte, spec *InteractiveSceneSpec) error {
