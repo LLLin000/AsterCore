@@ -409,6 +409,29 @@ func (s *InteractiveScene) SetWidgetSize(size WidgetSize) {
 	s.Revision++
 }
 
+// ToSceneSpec projects the evaluated InteractiveScene into an authoritative
+// SceneSpec ready for BuildSceneRuntime (asymmetric RoleWeight layout, anchors,
+// transfer arcs, and collision-free annotations).
+func (s *InteractiveScene) ToSceneSpec(size WidgetSize) SceneSpec {
+	if s == nil {
+		return SceneSpec{}
+	}
+	sz := NormalizeWidgetSize(size)
+	payload := s.Spec.DeclarativeScenePayload
+	payload.ID = s.SceneID
+	payload.Nodes = ProjectNodesForSize(s.Nodes, sz)
+	switch sz {
+	case SizeInline, SizeSmall:
+		payload.Transfers = nil
+		payload.Annotations = nil
+	case SizeMedium:
+		if len(payload.Annotations) > 1 {
+			payload.Annotations = payload.Annotations[:1]
+		}
+	}
+	return buildSceneFromDeclarative(payload)
+}
+
 // PatchInput atomically evaluates one updated input on a candidate copy.
 // On formula or constraint evaluation failure, s remains untouched.
 func (s *InteractiveScene) PatchInput(inputID string, value float64) error {

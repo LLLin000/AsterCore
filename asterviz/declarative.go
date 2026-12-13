@@ -42,6 +42,7 @@ type DeclarativeNode struct {
 	Sublabel   string  `json:"sublabel,omitempty" yaml:"sublabel,omitempty"`
 	ValueLabel string  `json:"value_label,omitempty" yaml:"value_label,omitempty"`
 	FillFrac   float64           `json:"fill_frac,omitempty" yaml:"fill_frac,omitempty"`
+	Palette    string            `json:"palette,omitempty" yaml:"palette,omitempty"`
 	Bind       string            `json:"bind,omitempty" yaml:"bind,omitempty"`
 	Bindings   map[string]string `json:"bindings,omitempty" yaml:"bindings,omitempty"`
 	Visible    *bool             `json:"visible,omitempty" yaml:"visible,omitempty"`
@@ -513,6 +514,19 @@ func buildSceneFromDeclarative(p DeclarativeScenePayload) SceneSpec {
 		if np, ok := allowedPrecisions[n.Precision]; ok {
 			nPrec = np
 		}
+		pal := EditorialPalettePBS
+		switch strings.ToLower(strings.TrimSpace(n.Palette)) {
+		case "stock":
+			pal = EditorialPaletteStock
+		case "amber", "buffer":
+			pal = EditorialPaletteAmber
+		case "pbs", "editorial":
+			pal = EditorialPalettePBS
+		default:
+			if role == RoleSecondary {
+				pal = EditorialPaletteStock
+			}
+		}
 		draggable := n.Bind != "" && n.Bind != "none"
 		nodes = append(nodes, SceneNode{
 			ID:         n.ID,
@@ -523,7 +537,7 @@ func buildSceneFromDeclarative(p DeclarativeScenePayload) SceneSpec {
 			Sublabel:   strings.TrimSpace(n.Sublabel),
 			ValueLabel: strings.TrimSpace(n.ValueLabel),
 			FillFrac:   Clamp01(n.FillFrac),
-			Palette:    EditorialPalettePBS,
+			Palette:    pal,
 			Precision:  nPrec,
 			Draggable:  draggable,
 			DragParam:  n.Bind,

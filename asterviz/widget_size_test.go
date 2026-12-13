@@ -142,4 +142,12 @@ func TestAtomicPatchRollback_GenericBindings_AndSnapshotRoundTrip(t *testing.T) 
 	if round.Spec.WidgetSize != SizeSmall || round.Nodes[0].Bindings["fill_frac"] == "" {
 		t.Fatalf("round-trip lost size or bindings: %+v", round.Spec)
 	}
+
+	// ToSceneSpec + BuildSceneRuntime produces asymmetric layout bounds & annotations
+	specRuntime := sc.ToSceneSpec(SizeMedium)
+	rt := BuildSceneRuntime(specRuntime, Rect{X: 0, Y: 0, W: 560, H: 220}, false)
+	if len(rt.NodeBounds) == 0 || len(rt.ResolvedAnnotations) != 1 || len(rt.Spec.Transfers) != 1 {
+		t.Fatalf("unexpected BuildSceneRuntime output: bounds=%d anns=%d transfers=%d",
+			len(rt.NodeBounds), len(rt.ResolvedAnnotations), len(rt.Spec.Transfers))
+	}
 }
