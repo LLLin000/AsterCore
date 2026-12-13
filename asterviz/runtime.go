@@ -22,11 +22,14 @@ type InputDecl struct {
 	Step  float64 `json:"step,omitempty" yaml:"step,omitempty"`
 }
 
-// DerivedDecl declares a computed quantity expression.
+// DerivedDecl declares a computed quantity expression or generated sequence.
 type DerivedDecl struct {
 	ID          string `json:"id" yaml:"id"`
 	Label       string `json:"label" yaml:"label"`
-	Expr        string `json:"expr" yaml:"expr"`
+	Kind        string `json:"kind,omitempty" yaml:"kind,omitempty"` // "" | "seq"
+	Expr        string `json:"expr,omitempty" yaml:"expr,omitempty"`
+	Prefix      string `json:"prefix,omitempty" yaml:"prefix,omitempty"`
+	CountExpr   string `json:"count,omitempty" yaml:"count,omitempty"`
 	Unit        string `json:"unit,omitempty" yaml:"unit,omitempty"`
 	DisplayUnit string `json:"display_unit,omitempty" yaml:"display_unit,omitempty"`
 }
@@ -41,12 +44,14 @@ type ConstraintDecl struct {
 
 // DerivedResult is an evaluated DerivedDecl.
 type DerivedResult struct {
-	ID        string  `json:"id" yaml:"id"`
-	Label     string  `json:"label" yaml:"label"`
-	Value     float64 `json:"value" yaml:"value"`
-	Formatted string  `json:"formatted" yaml:"formatted"`
-	Unit      string  `json:"unit,omitempty" yaml:"unit,omitempty"`
-	Error     string  `json:"error,omitempty" yaml:"error,omitempty"`
+	ID        string   `json:"id" yaml:"id"`
+	Label     string   `json:"label" yaml:"label"`
+	Kind      string   `json:"kind,omitempty" yaml:"kind,omitempty"`
+	Value     float64  `json:"value"`
+	Formatted string   `json:"formatted"`
+	Items     []string `json:"items,omitempty" yaml:"items,omitempty"`
+	Unit      string   `json:"unit,omitempty" yaml:"unit,omitempty"`
+	Error     string   `json:"error,omitempty" yaml:"error,omitempty"`
 }
 
 // ConstraintResult is an evaluated ConstraintDecl.
@@ -63,8 +68,11 @@ type InteractiveSceneSpec struct {
 	DeclarativeScenePayload `json:",inline" yaml:",inline"`
 	Groups                  []string         `json:"groups,omitempty" yaml:"groups,omitempty"`
 	Inputs                  []InputDecl      `json:"inputs,omitempty" yaml:"inputs,omitempty"`
+	State                   []StateDecl      `json:"state,omitempty" yaml:"state,omitempty"`
 	Derived                 []DerivedDecl    `json:"derived,omitempty" yaml:"derived,omitempty"`
 	Constraints             []ConstraintDecl `json:"constraints,omitempty" yaml:"constraints,omitempty"`
+	Root                    string           `json:"root,omitempty" yaml:"root,omitempty"`
+	Components              []ComponentDecl  `json:"components,omitempty" yaml:"components,omitempty"`
 }
 
 // InteractiveScene is the authoritative evaluated interactive scene.
@@ -73,6 +81,8 @@ type InteractiveScene struct {
 	Revision    uint64
 	Spec        InteractiveSceneSpec
 	Inputs      map[string]InputDecl
+	State       map[string]StateDecl
+	Seqs        map[string][]string
 	Derived     []DerivedResult
 	Constraints []ConstraintResult
 	Warnings    []string
@@ -111,7 +121,7 @@ func validateInteractivePayload(sceneID string, specJSON []byte, spec *Interacti
 			}
 		}
 	}
-	for _, k := range []string{"groups", "inputs", "derived", "constraints", "engine", "scene_id", "warnings", "revision", "size"} {
+	for _, k := range []string{"groups", "inputs", "state", "derived", "constraints", "root", "components", "engine", "scene_id", "warnings", "revision", "size"} {
 		delete(raw, k)
 	}
 	if _, ok := raw["id"]; !ok && sceneID != "" {
@@ -181,7 +191,11 @@ func formattedValue(q scimath.Quantity, unit string) (float64, string, error) {
 
 func (s *InteractiveScene) evaluate() error {
 	vars := map[string]scimath.Quantity{}
+	bools := map[string]bool{}
 	s.Inputs = map[string]InputDecl{}
+	s.State = map[string]StateDecl{}
+	s.Seqs = map[string][]string{}
+
 	for _, in := range s.Spec.Inputs {
 		if !safeIDRegexp.MatchString(in.ID) {
 			return fmt.Errorf("invalid input id %q", in.ID)
@@ -196,6 +210,51 @@ func (s *InteractiveScene) evaluate() error {
 		vars[in.ID] = q
 		s.Inputs[in.ID] = in
 	}
+
+	for i, st := range s.Spec.State {
+		if !safeIDRegexp.MatchString(st.ID) {
+			return fmt.Errorf("invalid state id %q", st.ID)
+		}
+		if _, dup := s.State[st.ID]; dup {
+			return fmt.Errorf("duplicate state id %q", st.ID)
+		}
+		norm, err := normalizeStateValue(st, st.Value)
+		if err != nil {
+			return err
+		}
+		st.Value = norm
+		s.Spec.State[i].Value = norm
+		s.State[st.ID] = st
+		switch st.Type {
+		case StateNumber, StateQuantity:
+			if v, ok := toFloat64(norm); ok {
+				if q, err := scimath.NewQuantity(v, st.Unit); err == nil {
+					vars[st.ID] = q
+				}
+			}
+		case StateBool:
+			if b, ok := norm.(bool); ok {
+				bools[st.ID] = b
+				if b {
+					vars[st.ID], _ = scimath.NewQuantity(1, "")
+				} else {
+					vars[st.ID], _ = scimath.NewQuantity(0, "")
+				}
+			}
+		case StateEnum:
+			if v, ok := toFloat64(norm); ok {
+				if q, err := scimath.NewQuantity(v, st.Unit); err == nil {
+					vars[st.ID] = q
+				}
+			}
+		case StateCollection:
+			if items, ok := norm.([]string); ok {
+				s.Seqs[st.ID] = items
+				vars[st.ID], _ = scimath.NewQuantity(float64(len(items)), "")
+			}
+		}
+	}
+
 	s.Derived = []DerivedResult{}
 	derivedByID := map[string]DerivedResult{}
 	for i := range s.Spec.Derived {
@@ -207,7 +266,30 @@ func (s *InteractiveScene) evaluate() error {
 		if !safeIDRegexp.MatchString(d.ID) {
 			return fmt.Errorf("invalid derived id %q", d.ID)
 		}
-		q, err := scimath.EvalQuantity(d.Expr, vars)
+		if strings.EqualFold(d.Kind, "seq") {
+			items, err := evalSeqDerived(d, vars)
+			if err != nil {
+				return fmt.Errorf("derived seq %s: %w", d.ID, err)
+			}
+			s.Seqs[d.ID] = items
+			res := DerivedResult{
+				ID:        d.ID,
+				Label:     d.Label,
+				Kind:      "seq",
+				Value:     float64(len(items)),
+				Formatted: fmt.Sprintf("%d", len(items)),
+				Items:     items,
+			}
+			s.Derived = append(s.Derived, res)
+			derivedByID[d.ID] = res
+			vars[d.ID], _ = scimath.NewQuantity(float64(len(items)), "")
+			continue
+		}
+
+		q, usedTernary, err := evalTernaryDerived(d.Expr, vars, bools)
+		if !usedTernary {
+			q, err = scimath.EvalQuantity(d.Expr, vars)
+		}
 		if err != nil {
 			return fmt.Errorf("derived %s: %w", d.ID, err)
 		}
@@ -372,6 +454,51 @@ func (s *InteractiveScene) PatchInput(inputID string, value float64) error {
 	}
 	s.Spec = cand.Spec
 	s.Inputs = cand.Inputs
+	s.State = cand.State
+	s.Seqs = cand.Seqs
+	s.Derived = cand.Derived
+	s.Constraints = cand.Constraints
+	s.Warnings = cand.Warnings
+	s.Nodes = cand.Nodes
+	s.Revision = cand.Revision
+	return nil
+}
+
+// PatchState atomically updates a typed state variable (or falls back to PatchInput)
+// on a candidate copy. On validation or evaluation failure, s remains untouched.
+func (s *InteractiveScene) PatchState(stateID string, value any) error {
+	idx := -1
+	for i, st := range s.Spec.State {
+		if st.ID == stateID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		if v, ok := toFloat64(value); ok {
+			return s.PatchInput(stateID, v)
+		}
+		return fmt.Errorf("state %q not found", stateID)
+	}
+	norm, err := normalizeStateValue(s.Spec.State[idx], value)
+	if err != nil {
+		return err
+	}
+	candSpec := s.Spec
+	candSpec.State = append([]StateDecl(nil), s.Spec.State...)
+	candSpec.State[idx].Value = norm
+	cand := &InteractiveScene{
+		SceneID:  s.SceneID,
+		Revision: s.Revision + 1,
+		Spec:     candSpec,
+	}
+	if err := cand.evaluate(); err != nil {
+		return err
+	}
+	s.Spec = cand.Spec
+	s.Inputs = cand.Inputs
+	s.State = cand.State
+	s.Seqs = cand.Seqs
 	s.Derived = cand.Derived
 	s.Constraints = cand.Constraints
 	s.Warnings = cand.Warnings
@@ -381,14 +508,18 @@ func (s *InteractiveScene) PatchInput(inputID string, value float64) error {
 }
 
 type snapshotDerivedItem struct {
-	ID          string  `json:"id"`
-	Label       string  `json:"label"`
-	Expr        string  `json:"expr"`
-	Unit        string  `json:"unit,omitempty"`
-	DisplayUnit string  `json:"display_unit,omitempty"`
-	Value       float64 `json:"value"`
-	Formatted   string  `json:"formatted"`
-	Error       string  `json:"error,omitempty"`
+	ID          string   `json:"id"`
+	Label       string   `json:"label"`
+	Kind        string   `json:"kind,omitempty"`
+	Expr        string   `json:"expr,omitempty"`
+	Prefix      string   `json:"prefix,omitempty"`
+	CountExpr   string   `json:"count,omitempty"`
+	Unit        string   `json:"unit,omitempty"`
+	DisplayUnit string   `json:"display_unit,omitempty"`
+	Value       float64  `json:"value"`
+	Formatted   string   `json:"formatted"`
+	Items       []string `json:"items,omitempty"`
+	Error       string   `json:"error,omitempty"`
 }
 
 type snapshotConstraintItem struct {
@@ -413,10 +544,13 @@ type interactiveSnapshot struct {
 	SummaryNote string                   `json:"summary_note,omitempty"`
 	Groups      []string                 `json:"groups"`
 	Inputs      []InputDecl              `json:"inputs"`
+	State       []StateDecl              `json:"state,omitempty"`
 	Derived     []snapshotDerivedItem    `json:"derived"`
 	Constraints []snapshotConstraintItem `json:"constraints"`
 	Warnings    []string                 `json:"warnings"`
 	Nodes       []DeclarativeNode        `json:"nodes"`
+	Root        string                   `json:"root,omitempty"`
+	Components  []ComponentDecl          `json:"components,omitempty"`
 	Transfers   []DeclarativeTransfer    `json:"transfers,omitempty"`
 	Annotations []DeclarativeAnnotation  `json:"annotations,omitempty"`
 }
@@ -453,10 +587,14 @@ func (s *InteractiveScene) SnapshotJSON() ([]byte, error) {
 		derived = append(derived, snapshotDerivedItem{
 			ID:        d.ID,
 			Label:     d.Label,
+			Kind:      d.Kind,
 			Expr:      d.Expr,
+			Prefix:    d.Prefix,
+			CountExpr: d.CountExpr,
 			Unit:      unit,
 			Value:     r.Value,
 			Formatted: r.Formatted,
+			Items:     r.Items,
 			Error:     r.Error,
 		})
 	}
@@ -501,10 +639,13 @@ func (s *InteractiveScene) SnapshotJSON() ([]byte, error) {
 		SummaryNote: s.Spec.SummaryNote,
 		Groups:      groups,
 		Inputs:      inputs,
+		State:       s.Spec.State,
 		Derived:     derived,
 		Constraints: constraints,
 		Warnings:    warnings,
 		Nodes:       nodes,
+		Root:        s.Spec.Root,
+		Components:  s.Spec.Components,
 		Transfers:   s.Spec.Transfers,
 		Annotations: s.Spec.Annotations,
 	}
@@ -558,6 +699,13 @@ func (s *InteractiveScene) CompileToAsterML() (string, error) {
 			}
 		}
 	}
+	if len(s.Spec.State) != 0 {
+		if sb, err := yaml.Marshal(struct {
+			State []StateDecl `yaml:"state"`
+		}{State: s.Spec.State}); err == nil {
+			b.Write(sb)
+		}
+	}
 	if len(s.Spec.Derived) != 0 {
 		b.WriteString("derived:\n")
 		derivedByID := map[string]DerivedResult{}
@@ -566,7 +714,19 @@ func (s *InteractiveScene) CompileToAsterML() (string, error) {
 		}
 		for _, d := range s.Spec.Derived {
 			r := derivedByID[d.ID]
-			fmt.Fprintf(&b, "  - id: %q\n    label: %q\n    expr: %q\n", d.ID, d.Label, d.Expr)
+			fmt.Fprintf(&b, "  - id: %q\n    label: %q\n", d.ID, d.Label)
+			if d.Kind != "" {
+				fmt.Fprintf(&b, "    kind: %q\n", d.Kind)
+			}
+			if d.Expr != "" {
+				fmt.Fprintf(&b, "    expr: %q\n", d.Expr)
+			}
+			if d.Prefix != "" {
+				fmt.Fprintf(&b, "    prefix: %q\n", d.Prefix)
+			}
+			if d.CountExpr != "" {
+				fmt.Fprintf(&b, "    count: %q\n", d.CountExpr)
+			}
 			if d.Unit != "" {
 				fmt.Fprintf(&b, "    unit: %q\n", d.Unit)
 			}
@@ -654,6 +814,16 @@ func (s *InteractiveScene) CompileToAsterML() (string, error) {
 			if ann.Priority != 0 {
 				fmt.Fprintf(&b, "    priority: %d\n", ann.Priority)
 			}
+		}
+	}
+	if s.Spec.Root != "" {
+		fmt.Fprintf(&b, "root: %q\n", s.Spec.Root)
+	}
+	if len(s.Spec.Components) != 0 {
+		if cb, err := yaml.Marshal(struct {
+			Components []ComponentDecl `yaml:"components"`
+		}{Components: s.Spec.Components}); err == nil {
+			b.Write(cb)
 		}
 	}
 	b.WriteString("---\n")
