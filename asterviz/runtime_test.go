@@ -99,3 +99,70 @@ func TestComposeInvalidFormula(t *testing.T) {
 		t.Fatal("expected invalid formula error")
 	}
 }
+
+func TestInteractiveSceneLosslessRoundTrip(t *testing.T) {
+	richJSON := []byte(`{
+		"id": "rich_if_prep",
+		"title": "IF Master Mix",
+		"precision": "calibrated",
+		"summary_note": "4 groups with 20% overage",
+		"groups": ["Ctrl", "Treat"],
+		"inputs": [
+			{"id": "replicates", "label": "Replicates", "value": 3, "unit": "", "min": 1, "max": 24, "step": 1},
+			{"id": "vol", "label": "Well Vol", "value": 100, "unit": "uL", "min": 10, "max": 500, "step": 10}
+		],
+		"derived": [
+			{"id": "total_prep", "label": "Total Prep", "expr": "2 * replicates * vol * 1.2", "display_unit": "mL"}
+		],
+		"constraints": [
+			{"id": "cap", "label": "Fits 2 mL Tube", "expr": "total_prep <= 2 mL", "severity": "warning"}
+		],
+		"nodes": [
+			{"id": "tube1", "kind": "vessel", "primitive": "container", "part_id": "falcon_15ml", "role": "primary", "label": "Master Mix", "bind": "total_prep", "fill_frac": 0.4},
+			{"id": "pip1", "kind": "pipette", "role": "secondary", "label": "P1000"}
+		],
+		"transfers": [
+			{"id": "tr1", "from_node": "tube1", "from_anchor": "mouth", "to_node": "pip1", "to_anchor": "tip", "label": "Aspirate", "unit": "mL", "progress": 0.5}
+		],
+		"annotations": [
+			{"id": "ann1", "target_node": "tube1", "anchor": "right_wall", "text": "Keep on ice", "priority": 1}
+		]
+	}`)
+
+	sc, err := ComposeInteractiveScene("rich_if_prep", richJSON)
+	if err != nil {
+		t.Fatalf("ComposeInteractiveScene: %v", err)
+	}
+	if err := sc.PatchInput("replicates", 5); err != nil {
+		t.Fatalf("PatchInput: %v", err)
+	}
+	aml, err := sc.CompileToAsterML()
+	if err != nil {
+		t.Fatalf("CompileToAsterML: %v", err)
+	}
+	restored, err := ParseInteractiveSceneFromAsterML(aml)
+	if err != nil {
+		t.Fatalf("ParseInteractiveSceneFromAsterML: %v\naml:\n%s", err, aml)
+	}
+	if restored.Inputs["replicates"].Min != 1 || restored.Inputs["replicates"].Max != 24 || restored.Inputs["replicates"].Step != 1 {
+		t.Fatalf("lost input min/max/step: %+v", restored.Inputs["replicates"])
+	}
+	if restored.Derived[0].Formatted != "1.2 mL" {
+		t.Fatalf("restored derived=%q, want 1.2 mL", restored.Derived[0].Formatted)
+	}
+	if len(restored.Nodes) != 2 || restored.Nodes[0].FillFrac != 0.4 || restored.Nodes[0].PartID != "falcon_15ml" {
+		t.Fatalf("lost node metadata: %+v", restored.Nodes)
+	}
+	if len(restored.Spec.Transfers) != 1 || restored.Spec.Transfers[0].Progress != 0.5 {
+		t.Fatalf("lost transfers: %+v", restored.Spec.Transfers)
+	}
+	if len(restored.Spec.Annotations) != 1 || restored.Spec.Annotations[0].Text != "Keep on ice" {
+		t.Fatalf("lost annotations: %+v", restored.Spec.Annotations)
+	}
+	if err := restored.PatchInput("replicates", 6); err != nil {
+		t.Fatalf("PatchInput restored: %v", err)
+	}
+	if restored.Derived[0].Formatted != "1.44 mL" {
+		t.Fatalf("patched restored derived=%q, want 1.44 mL", restored.Derived[0].Formatted)
+	}
+}

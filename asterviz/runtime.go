@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/LLLin000/AsterCore/scimath"
 )
 
@@ -22,10 +24,11 @@ type InputDecl struct {
 
 // DerivedDecl declares a computed quantity expression.
 type DerivedDecl struct {
-	ID    string `json:"id" yaml:"id"`
-	Label string `json:"label" yaml:"label"`
-	Expr  string `json:"expr" yaml:"expr"`
-	Unit  string `json:"unit,omitempty" yaml:"unit,omitempty"`
+	ID          string `json:"id" yaml:"id"`
+	Label       string `json:"label" yaml:"label"`
+	Expr        string `json:"expr" yaml:"expr"`
+	Unit        string `json:"unit,omitempty" yaml:"unit,omitempty"`
+	DisplayUnit string `json:"display_unit,omitempty" yaml:"display_unit,omitempty"`
 }
 
 // ConstraintDecl declares a boolean constraint expression.
@@ -186,6 +189,11 @@ func (s *InteractiveScene) evaluate() error {
 	}
 	s.Derived = []DerivedResult{}
 	derivedByID := map[string]DerivedResult{}
+	for i := range s.Spec.Derived {
+		if s.Spec.Derived[i].Unit == "" && s.Spec.Derived[i].DisplayUnit != "" {
+			s.Spec.Derived[i].Unit = s.Spec.Derived[i].DisplayUnit
+		}
+	}
 	for _, d := range s.Spec.Derived {
 		if !safeIDRegexp.MatchString(d.ID) {
 			return fmt.Errorf("invalid derived id %q", d.ID)
@@ -331,7 +339,8 @@ func (s *InteractiveScene) SnapshotJSON() ([]byte, error) {
 	return json.MarshalIndent(snap, "", "  ")
 }
 
-// CompileToAsterML emits lossless AsterML preserving expr formulas and evaluated values.
+// CompileToAsterML emits lossless AsterML preserving all inputs (min/max/step),
+// derived formulas, constraints, nodes, transfers, and annotations.
 func (s *InteractiveScene) CompileToAsterML() (string, error) {
 	var b strings.Builder
 	b.WriteString("---\n")
@@ -340,68 +349,166 @@ func (s *InteractiveScene) CompileToAsterML() (string, error) {
 	if s.Spec.Subtitle != "" {
 		fmt.Fprintf(&b, "subtitle: %q\n", s.Spec.Subtitle)
 	}
+	if s.Spec.Precision != "" {
+		fmt.Fprintf(&b, "precision: %q\n", s.Spec.Precision)
+	}
+	if s.Spec.SummaryNote != "" {
+		fmt.Fprintf(&b, "summary_note: %q\n", s.Spec.SummaryNote)
+	}
 	if len(s.Spec.Groups) != 0 {
 		b.WriteString("groups:\n")
 		for _, g := range s.Spec.Groups {
 			fmt.Fprintf(&b, "  - %q\n", g)
 		}
 	}
-	b.WriteString("inputs:\n")
-	for _, in := range s.Spec.Inputs {
-		cur := in
-		if c, ok := s.Inputs[in.ID]; ok {
-			cur = c
-		}
-		fmt.Fprintf(&b, "  - id: %q\n    label: %q\n    value: %s\n", cur.ID, cur.Label, strconv.FormatFloat(cur.Value, 'g', -1, 64))
-		if cur.Unit != "" {
-			fmt.Fprintf(&b, "    unit: %q\n", cur.Unit)
-		}
-	}
-	b.WriteString("derived:\n")
-	derivedByID := map[string]DerivedResult{}
-	for _, r := range s.Derived {
-		derivedByID[r.ID] = r
-	}
-	for _, d := range s.Spec.Derived {
-		r := derivedByID[d.ID]
-		fmt.Fprintf(&b, "  - id: %q\n    label: %q\n    expr: %q\n", d.ID, d.Label, d.Expr)
-		if d.Unit != "" {
-			fmt.Fprintf(&b, "    unit: %q\n", d.Unit)
-		}
-		fmt.Fprintf(&b, "    value: %q\n", r.Formatted)
-		if r.Error != "" {
-			fmt.Fprintf(&b, "    error: %q\n", r.Error)
+	if len(s.Spec.Inputs) != 0 {
+		b.WriteString("inputs:\n")
+		for _, in := range s.Spec.Inputs {
+			cur := in
+			if c, ok := s.Inputs[in.ID]; ok {
+				cur = c
+			}
+			fmt.Fprintf(&b, "  - id: %q\n    label: %q\n    value: %s\n", cur.ID, cur.Label, strconv.FormatFloat(cur.Value, 'g', -1, 64))
+			if cur.Unit != "" {
+				fmt.Fprintf(&b, "    unit: %q\n", cur.Unit)
+			}
+			if cur.Min != 0 {
+				fmt.Fprintf(&b, "    min: %s\n", strconv.FormatFloat(cur.Min, 'g', -1, 64))
+			}
+			if cur.Max != 0 {
+				fmt.Fprintf(&b, "    max: %s\n", strconv.FormatFloat(cur.Max, 'g', -1, 64))
+			}
+			if cur.Step != 0 {
+				fmt.Fprintf(&b, "    step: %s\n", strconv.FormatFloat(cur.Step, 'g', -1, 64))
+			}
 		}
 	}
-	b.WriteString("constraints:\n")
-	constraintByID := map[string]ConstraintResult{}
-	for _, r := range s.Constraints {
-		constraintByID[r.ID] = r
+	if len(s.Spec.Derived) != 0 {
+		b.WriteString("derived:\n")
+		derivedByID := map[string]DerivedResult{}
+		for _, r := range s.Derived {
+			derivedByID[r.ID] = r
+		}
+		for _, d := range s.Spec.Derived {
+			r := derivedByID[d.ID]
+			fmt.Fprintf(&b, "  - id: %q\n    label: %q\n    expr: %q\n", d.ID, d.Label, d.Expr)
+			if d.Unit != "" {
+				fmt.Fprintf(&b, "    unit: %q\n", d.Unit)
+			}
+			fmt.Fprintf(&b, "    value: %q\n", r.Formatted)
+			if r.Error != "" {
+				fmt.Fprintf(&b, "    error: %q\n", r.Error)
+			}
+		}
 	}
-	for _, c := range s.Spec.Constraints {
-		r := constraintByID[c.ID]
-		status := "failed"
-		if r.Passed {
-			status = "passed"
+	if len(s.Spec.Constraints) != 0 {
+		b.WriteString("constraints:\n")
+		constraintByID := map[string]ConstraintResult{}
+		for _, r := range s.Constraints {
+			constraintByID[r.ID] = r
 		}
-		fmt.Fprintf(&b, "  - id: %q\n    label: %q\n    expr: %q\n    status: %q\n", c.ID, c.Label, c.Expr, status)
-		if c.Severity != "" {
-			fmt.Fprintf(&b, "    severity: %q\n", c.Severity)
+		for _, c := range s.Spec.Constraints {
+			r := constraintByID[c.ID]
+			status := "failed"
+			if r.Passed {
+				status = "passed"
+			}
+			fmt.Fprintf(&b, "  - id: %q\n    label: %q\n    expr: %q\n    status: %q\n", c.ID, c.Label, c.Expr, status)
+			if c.Severity != "" {
+				fmt.Fprintf(&b, "    severity: %q\n", c.Severity)
+			}
 		}
 	}
-	b.WriteString("nodes:\n")
-	for _, n := range s.Nodes {
-		fmt.Fprintf(&b, "  - id: %q\n    kind: %q\n    label: %q\n", n.ID, n.Kind, n.Label)
-		if n.Bind != "" {
-			fmt.Fprintf(&b, "    bind: %q\n", n.Bind)
+	if len(s.Nodes) != 0 {
+		b.WriteString("nodes:\n")
+		for _, n := range s.Nodes {
+			fmt.Fprintf(&b, "  - id: %q\n    kind: %q\n    label: %q\n", n.ID, n.Kind, n.Label)
+			if n.Role != "" {
+				fmt.Fprintf(&b, "    role: %q\n", n.Role)
+			}
+			if n.Primitive != "" {
+				fmt.Fprintf(&b, "    primitive: %q\n", n.Primitive)
+			}
+			if n.PartID != "" {
+				fmt.Fprintf(&b, "    part_id: %q\n", n.PartID)
+			}
+			if n.Precision != "" {
+				fmt.Fprintf(&b, "    precision: %q\n", n.Precision)
+			}
+			if n.Sublabel != "" {
+				fmt.Fprintf(&b, "    sublabel: %q\n", n.Sublabel)
+			}
+			if n.Bind != "" {
+				fmt.Fprintf(&b, "    bind: %q\n", n.Bind)
+			}
+			if n.ValueLabel != "" {
+				fmt.Fprintf(&b, "    value_label: %q\n", n.ValueLabel)
+			}
+			if n.Unit != "" {
+				fmt.Fprintf(&b, "    unit: %q\n", n.Unit)
+			}
+			if n.FillFrac != 0 {
+				fmt.Fprintf(&b, "    fill_frac: %s\n", strconv.FormatFloat(n.FillFrac, 'g', -1, 64))
+			}
 		}
-		if n.ValueLabel != "" {
-			fmt.Fprintf(&b, "    value_label: %q\n", n.ValueLabel)
+	}
+	if len(s.Spec.Transfers) != 0 {
+		b.WriteString("transfers:\n")
+		for _, tr := range s.Spec.Transfers {
+			fmt.Fprintf(&b, "  - id: %q\n    from_node: %q\n    from_anchor: %q\n    to_node: %q\n    to_anchor: %q\n    label: %q\n",
+				tr.ID, tr.FromNode, tr.FromAnchor, tr.ToNode, tr.ToAnchor, tr.Label)
+			if tr.Unit != "" {
+				fmt.Fprintf(&b, "    unit: %q\n", tr.Unit)
+			}
+			if tr.Progress != 0 {
+				fmt.Fprintf(&b, "    progress: %s\n", strconv.FormatFloat(tr.Progress, 'g', -1, 64))
+			}
 		}
-		if n.Unit != "" {
-			fmt.Fprintf(&b, "    unit: %q\n", n.Unit)
+	}
+	if len(s.Spec.Annotations) != 0 {
+		b.WriteString("annotations:\n")
+		for _, ann := range s.Spec.Annotations {
+			fmt.Fprintf(&b, "  - id: %q\n    target_node: %q\n    anchor: %q\n    text: %q\n",
+				ann.ID, ann.TargetNode, ann.Anchor, ann.Text)
+			if ann.Priority != 0 {
+				fmt.Fprintf(&b, "    priority: %d\n", ann.Priority)
+			}
 		}
 	}
 	b.WriteString("---\n")
 	return b.String(), nil
+}
+
+// ParseInteractiveSceneFromAsterML reconstructs an InteractiveScene from
+// lossless AsterML emitted by CompileToAsterML (Scene -> AsterML -> Scene').
+func ParseInteractiveSceneFromAsterML(src string) (*InteractiveScene, error) {
+	yamlBlock := src
+	trimmed := strings.TrimSpace(src)
+	if strings.HasPrefix(trimmed, "---") {
+		rest := strings.TrimPrefix(trimmed, "---")
+		rest = strings.TrimLeft(rest, "\r\n")
+		if end := strings.Index(rest, "\n---"); end >= 0 {
+			yamlBlock = rest[:end]
+		} else {
+			yamlBlock = rest
+		}
+	}
+	var spec InteractiveSceneSpec
+	if err := yaml.Unmarshal([]byte(yamlBlock), &spec); err != nil {
+		return nil, fmt.Errorf("parse interactive scene yaml: %w", err)
+	}
+	for i := range spec.Derived {
+		if spec.Derived[i].Unit == "" && spec.Derived[i].DisplayUnit != "" {
+			spec.Derived[i].Unit = spec.Derived[i].DisplayUnit
+		}
+	}
+	rawJSON, err := json.Marshal(spec)
+	if err != nil {
+		return nil, fmt.Errorf("marshal interactive scene spec: %w", err)
+	}
+	sceneID := spec.ID
+	if sceneID == "" {
+		sceneID = "restored-scene"
+	}
+	return ComposeInteractiveScene(sceneID, rawJSON)
 }
