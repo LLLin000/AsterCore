@@ -41,22 +41,62 @@ type ActionDecl struct {
 	Value    string `json:"value,omitempty" yaml:"value,omitempty"`
 }
 
+// AbstractionLevel selects the visual abstraction independent of density and composition.
+type AbstractionLevel string
+
+const (
+	AbstractionAbstract  AbstractionLevel = "abstract"
+	AbstractionSchematic AbstractionLevel = "schematic"
+	AbstractionPhysical  AbstractionLevel = "physical"
+)
+
+// CompositionRole selects the Layer 4 editorial / spatial composition role.
+type CompositionRole string
+
+const (
+	CompInline        CompositionRole = "inline"
+	CompAside         CompositionRole = "aside"
+	CompFigure        CompositionRole = "figure"
+	CompSeries        CompositionRole = "series"
+	CompMargin        CompositionRole = "margin"
+	CompAlignedPanels CompositionRole = "aligned_panels"
+)
+
+// WidthMode controls intrinsic sizing vs fill/span behavior.
+type WidthMode string
+
+const (
+	WidthIntrinsic WidthMode = "intrinsic"
+	WidthFill      WidthMode = "fill"
+	WidthSpan      WidthMode = "span"
+)
+
 // ComponentDecl defines a flat adjacency-list visual/layout/interactive node (Phase 02 · Compose).
 type ComponentDecl struct {
-	ID       string            `json:"id,omitempty" yaml:"id,omitempty"`
-	Type     string            `json:"type" yaml:"type"`         // row|column|grid|wrap|repeat|number_input|segmented|checkbox|chip_select|readout|vessel|pipette|slide|plate_grid|badge
-	Relation string            `json:"relation,omitempty" yaml:"relation,omitempty"` // sequence|parallel|association|alignment
-	Role     string            `json:"role,omitempty" yaml:"role,omitempty"`         // primary|secondary|supporting|detail
-	Columns  int               `json:"columns,omitempty" yaml:"columns,omitempty"`
-	Label    string            `json:"label,omitempty" yaml:"label,omitempty"`
-	PartID   string            `json:"part_id,omitempty" yaml:"part_id,omitempty"`
-	Children []string          `json:"children,omitempty" yaml:"children,omitempty"`
-	From     string            `json:"from,omitempty" yaml:"from,omitempty"`
-	As       string            `json:"as,omitempty" yaml:"as,omitempty"`
-	Layout   string            `json:"layout,omitempty" yaml:"layout,omitempty"`
-	Template *ComponentDecl    `json:"template,omitempty" yaml:"template,omitempty"`
-	Bindings map[string]string `json:"bindings,omitempty" yaml:"bindings,omitempty"`
-	OnClick  *ActionDecl       `json:"on_click,omitempty" yaml:"on_click,omitempty"`
+	ID          string            `json:"id,omitempty" yaml:"id,omitempty"`
+	Type        string            `json:"type" yaml:"type"`
+	Relation    string            `json:"relation,omitempty" yaml:"relation,omitempty"` // sequence|parallel|association|alignment
+	Role        string            `json:"role,omitempty" yaml:"role,omitempty"`         // primary|secondary|supporting|detail
+	Density     DensityLevel      `json:"density,omitempty" yaml:"density,omitempty"`
+	Abstraction AbstractionLevel  `json:"abstraction,omitempty" yaml:"abstraction,omitempty"`
+	Composition CompositionRole   `json:"composition,omitempty" yaml:"composition,omitempty"`
+	WidthMode   WidthMode         `json:"width_mode,omitempty" yaml:"width_mode,omitempty"`
+	MaxWidth    float32           `json:"max_width,omitempty" yaml:"max_width,omitempty"`
+	Columns     int               `json:"columns,omitempty" yaml:"columns,omitempty"`
+	Label       string            `json:"label,omitempty" yaml:"label,omitempty"`
+	Kicker      string            `json:"kicker,omitempty" yaml:"kicker,omitempty"`
+	Caption     string            `json:"caption,omitempty" yaml:"caption,omitempty"`
+	ScaleMode   string            `json:"scale_mode,omitempty" yaml:"scale_mode,omitempty"` // order|proportional
+	DataRef     string            `json:"data_ref,omitempty" yaml:"data_ref,omitempty"`
+	PartID      string            `json:"part_id,omitempty" yaml:"part_id,omitempty"`
+	Children    []string          `json:"children,omitempty" yaml:"children,omitempty"`
+	From        string            `json:"from,omitempty" yaml:"from,omitempty"`
+	As          string            `json:"as,omitempty" yaml:"as,omitempty"`
+	Layout      string            `json:"layout,omitempty" yaml:"layout,omitempty"`
+	Template    *ComponentDecl    `json:"template,omitempty" yaml:"template,omitempty"`
+	Bindings    map[string]string `json:"bindings,omitempty" yaml:"bindings,omitempty"`
+	Props       map[string]any    `json:"props,omitempty" yaml:"props,omitempty"`
+	OnClick     *ActionDecl       `json:"on_click,omitempty" yaml:"on_click,omitempty"`
 }
 
 // EvaluateTypedState converts a StateDecl into a scimath.Quantity (for numeric/quantity/bool/numeric-enum),

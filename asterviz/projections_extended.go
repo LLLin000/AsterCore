@@ -1,15 +1,14 @@
 package asterviz
 
 import (
+	"errors"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 )
 
-// --- B. Multi-Component Prep ---
+// --- B. Multi-Component Prep (Arbitrary N Components from DataRef) ---
 
-// MultiComponentItem describes one component in a multi-reagent mix.
 type MultiComponentItem struct {
 	ID         string
 	Name       string
@@ -21,10 +20,10 @@ type MultiComponentItem struct {
 	ToneIndex  int
 }
 
-// MultiComponentProjectionData holds the pure-Go projection model for Family B.
 type MultiComponentProjectionData struct {
 	Title        string
 	TotalVolML   float64
+	TotalStateID string
 	TotalVolText string
 	FormulaNote  string
 	Items        []MultiComponentItem
@@ -34,119 +33,138 @@ type MultiComponentProjectionData struct {
 	StepVolML    float64
 }
 
-// BuildMultiComponentProjection derives MultiComponentProjectionData deterministically from an InteractiveScene.
-func BuildMultiComponentProjection(sc *InteractiveScene) MultiComponentProjectionData {
-	totalML := 5.0
-	minML := 1.0
-	maxML := 20.0
-	stepML := 1.0
-	title := "Blocking & permeabilization buffer"
+// ResolveMultiComponentProjection builds MultiComponentProjectionData strictly from
+// explicit DataRef components + bound total volume. Zero hardcoded PBS/BSA/Triton!
+func ResolveMultiComponentProjection(sc *InteractiveScene, comp ComponentDecl) (MultiComponentProjectionData, error) {
+	if sc == nil {
+		return MultiComponentProjectionData{}, errors.New("missing InteractiveScene for multi_component")
+	}
+	totalML, okTotal := resolveNumericValue(sc, comp, "total", "total_ml")
+	if !okTotal || totalML <= 0 {
+		return MultiComponentProjectionData{}, errors.New("multi_component requires positive 'total' volume binding")
+	}
+	totalStateID, minV, maxV, stepV, _ := bindStateMeta(sc, comp.Bindings["total"])
+	if maxV <= minV {
+		minV = math.Max(0.5, totalML*0.2)
+		maxV = totalML * 4.0
+		stepV = math.Max(0.5, totalML*0.2)
+	}
 
-	if sc != nil {
-		if strings.TrimSpace(sc.Spec.Title) != "" {
-			title = sc.Spec.Title
+	raw, ok := resolveSceneValue(sc, comp.DataRef)
+	if !ok {
+		return MultiComponentProjectionData{}, errors.New("multi_component requires explicit data_ref")
+	}
+	rawSlice, ok := raw.([]any)
+	if !ok || len(rawSlice) == 0 {
+		return MultiComponentProjectionData{}, errors.New("multi_component data_ref must be a non-empty component list")
+	}
+
+	items := make([]MultiComponentItem, 0, len(rawSlice))
+	segs := make([]RatioSegmentData, 0, len(rawSlice))
+	for i, elem := range rawSlice {
+		m, mok := elem.(map[string]any)
+		if !mok {
+			continue
 		}
-		if st, ok := sc.State["multi_total_vol"]; ok {
-			if f, fok := toFloat64(st.Value); fok && f > 0 {
-				totalML = f
-			}
-			if st.Min > 0 {
-				minML = st.Min
-			}
-			if st.Max > 0 {
-				maxML = st.Max
-			}
-			if st.Step > 0 {
-				stepML = st.Step
+		name := strings.TrimSpace(fmt.Sprint(m["name"]))
+		if name == "" || name == "<nil>" {
+			continue
+		}
+		frac, hasFrac := parseAnyFloat(m["fraction"])
+		if !hasFrac {
+			if volML, hasVol := parseAnyFloat(m["volume_ml"]); hasVol && totalML > 0 {
+				frac = volML / totalML
 			}
 		}
-	}
+		if frac < 0 {
+			frac = 0
+		}
+		if frac > 1 {
+			frac = 1
+		}
+		stock := ""
+		if s, sok := m["stock"].(string); sok {
+			stock = s
+		}
+		toneIdx := i
+		if t, tok := parseAnyFloat(m["tone"]); tok {
+			toneIdx = int(math.Round(t))
+		}
+		isSolvent, _ := m["solvent"].(bool)
 
-	type rawPart struct {
-		id    string
-		name  string
-		stock string
-		frac  float64
-		tone  int
-	}
-	parts := []rawPart{
-		{id: "buf", name: "10× PBS Buffer", stock: "10× stock → 1×", frac: 0.10, tone: 0},
-		{id: "bsa", name: "BSA 10%", stock: "10% → 0.5%", frac: 0.05, tone: 1},
-		{id: "triton", name: "Triton X-100 10%", stock: "10% → 0.05%", frac: 0.005, tone: 2},
-		{id: "water", name: "ddH₂O", stock: "Solvent balance", frac: 0.845, tone: 3},
-	}
-
-	items := make([]MultiComponentItem, 0, len(parts))
-	segs := make([]RatioSegmentData, 0, len(parts))
-	for _, p := range parts {
-		volML := totalML * p.frac
+		volML := totalML * frac
 		volTxt := fmt.Sprintf("%.2f mL", volML)
 		if volML < 0.5 {
 			volTxt = formatULSmart(volML * 1000.0)
 		}
-		pctTxt := fmt.Sprintf("%.2f%%", p.frac*100.0)
-		isTrace := p.frac > 0 && p.frac < 0.02
+		pctTxt := fmt.Sprintf("%.2f%%", frac*100.0)
+		isTrace := frac > 0 && frac < 0.02
 		note := ""
 		if isTrace {
 			note = "non-proportional hairline mark"
 		}
+		id := fmt.Sprintf("part-%d", i)
+		if rawID, iok := m["id"].(string); iok && rawID != "" {
+			id = rawID
+		}
+
 		items = append(items, MultiComponentItem{
-			ID:         p.id,
-			Name:       p.name,
-			StockLabel: p.stock,
+			ID:         id,
+			Name:       name,
+			StockLabel: stock,
 			VolumeText: volTxt,
 			PctText:    pctTxt,
-			Fraction:   p.frac,
+			Fraction:   frac,
 			IsTrace:    isTrace,
-			ToneIndex:  p.tone,
+			ToneIndex:  toneIdx,
 		})
 		segs = append(segs, RatioSegmentData{
-			ID:                  p.id,
-			Label:               p.name,
+			ID:                  id,
+			Label:               name,
 			VolumeText:          volTxt,
 			PctText:             pctTxt,
-			Fraction:            p.frac,
-			IsStock:             p.id != "water",
+			Fraction:            frac,
+			IsStock:             !isSolvent,
 			IsTrace:             isTrace,
 			NonProportionalNote: note,
 		})
 	}
+	if len(items) == 0 {
+		return MultiComponentProjectionData{}, errors.New("multi_component found 0 valid components in data_ref")
+	}
 
+	title := strings.TrimSpace(comp.Label)
+	if title == "" {
+		title = strings.TrimSpace(sc.Spec.Title)
+	}
 	return MultiComponentProjectionData{
 		Title:        title,
 		TotalVolML:   totalML,
+		TotalStateID: totalStateID,
 		TotalVolText: fmt.Sprintf("%.2f mL", totalML),
 		FormulaNote:  "Sum of component volumes = target working volume",
 		Items:        items,
 		Segments:     segs,
-		MinVolML:     minML,
-		MaxVolML:     maxML,
-		StepVolML:    stepML,
+		MinVolML:     minV,
+		MaxVolML:     maxV,
+		StepVolML:    stepV,
+	}, nil
+}
+
+func BuildMultiComponentProjection(sc *InteractiveScene) MultiComponentProjectionData {
+	comp := findCompByType(sc, "multi_component")
+	if comp.Type == "" {
+		return MultiComponentProjectionData{}
 	}
+	d, err := ResolveMultiComponentProjection(sc, comp)
+	if err != nil {
+		return MultiComponentProjectionData{}
+	}
+	return d
 }
 
-// NewMultiComponentGalleryScene creates an InteractiveScene for Family B.
-func NewMultiComponentGalleryScene() *InteractiveScene {
-	spec := `{
-  "id": "gallery-multicomp-mix",
-  "title": "Blocking & permeabilization buffer",
-  "state": [
-    {"id": "multi_total_vol", "label": "Total volume", "type": "quantity", "value": 5.0, "unit": "mL", "min": 1.0, "max": 20.0, "step": 1.0}
-  ],
-  "derived": [
-    {"id": "buf_vol", "label": "10x PBS", "expr": "multi_total_vol * 0.1", "unit": "uL"},
-    {"id": "bsa_vol", "label": "BSA 10%", "expr": "multi_total_vol * 0.05", "unit": "uL"},
-    {"id": "triton_vol", "label": "Triton X-100 10%", "expr": "multi_total_vol * 0.005", "unit": "uL"},
-    {"id": "water_vol", "label": "ddH2O", "expr": "multi_total_vol * 0.845", "unit": "mL"}
-  ]
-}`
-	sc, _ := ComposeInteractiveScene("gallery-multicomp-mix", []byte(spec))
-	return sc
-}
+// --- C. Serial Dilution Ladder (Explicit Params Only) ---
 
-// --- C. Serial Dilution Ladder ---
-
-// LadderStepData describes one step in a serial dilution progression.
 type LadderStepData struct {
 	Index         int
 	Label         string
@@ -154,17 +172,18 @@ type LadderStepData struct {
 	ConcText      string
 	TransferText  string
 	TotalVolText  string
-	IntensityNorm float64 // Log-normalized intensity in [0.12, 1.0]
+	IntensityNorm float64
 }
 
-// DilutionLadderProjectionData holds the pure-Go projection model for Family C.
 type DilutionLadderProjectionData struct {
 	Title        string
 	StartConc    float64
 	Unit         string
 	FoldFactor   float64
 	FoldOptions  []string
+	FoldStateID  string
 	StepCount    int
+	StepsStateID string
 	MinSteps     int
 	MaxSteps     int
 	TransferUL   float64
@@ -173,56 +192,43 @@ type DilutionLadderProjectionData struct {
 	Steps        []LadderStepData
 }
 
-// BuildDilutionLadderProjection derives DilutionLadderProjectionData deterministically from an InteractiveScene.
-func BuildDilutionLadderProjection(sc *InteractiveScene) DilutionLadderProjectionData {
-	title := "Serial dilution ladder"
-	startConc := 100.0
-	unit := "μM"
-	fold := 2.0
-	stepsN := 6
-	minSteps := 4
-	maxSteps := 8
-	transferUL := 100.0
-	foldOpts := []string{"2", "5", "10"}
+// ResolveDilutionLadderProjection builds DilutionLadderProjectionData strictly from explicit bindings/props.
+func ResolveDilutionLadderProjection(sc *InteractiveScene, comp ComponentDecl) (DilutionLadderProjectionData, error) {
+	if sc == nil {
+		return DilutionLadderProjectionData{}, errors.New("missing InteractiveScene for ladder")
+	}
+	startConc, okStart := resolveNumericValue(sc, comp, "start_conc", "start_conc")
+	fold, okFold := resolveNumericValue(sc, comp, "fold", "fold")
+	stepsF, okSteps := resolveNumericValue(sc, comp, "steps", "steps")
+	transferUL, okTr := resolveNumericValue(sc, comp, "transfer_ul", "transfer_ul")
 
-	if sc != nil {
-		if strings.TrimSpace(sc.Spec.Title) != "" {
-			title = sc.Spec.Title
-		}
-		if st, ok := sc.State["fold_factor"]; ok {
-			switch v := st.Value.(type) {
-			case string:
-				if f, err := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(v), "x"), 64); err == nil && f > 1 {
-					fold = f
-				}
-			default:
-				if f, fok := toFloat64(v); fok && f > 1 {
-					fold = f
-				}
-			}
-			if len(st.Options) > 0 {
-				foldOpts = append([]string(nil), st.Options...)
-			}
-		}
-		if st, ok := sc.State["ladder_steps"]; ok {
-			if f, fok := toFloat64(st.Value); fok && f >= 2 {
-				stepsN = int(math.Round(f))
-			}
-			if st.Min >= 2 {
-				minSteps = int(math.Round(st.Min))
-			}
-			if st.Max >= 2 {
-				maxSteps = int(math.Round(st.Max))
-			}
-		}
+	if !okStart || startConc <= 0 {
+		return DilutionLadderProjectionData{}, errors.New("ladder requires positive 'start_conc'")
+	}
+	if !okFold || fold <= 1 {
+		return DilutionLadderProjectionData{}, errors.New("ladder requires 'fold' > 1")
+	}
+	stepsN := int(math.Round(stepsF))
+	if !okSteps || stepsN < 2 {
+		return DilutionLadderProjectionData{}, errors.New("ladder requires 'steps' >= 2")
+	}
+	if !okTr || transferUL <= 0 {
+		return DilutionLadderProjectionData{}, errors.New("ladder requires positive 'transfer_ul'")
 	}
 
-	if stepsN < 2 {
-		stepsN = 2
+	unit := resolveStringValue(sc, comp, "unit", "unit")
+	if unit == "" {
+		unit = "μM"
 	}
-	if fold <= 1 {
-		fold = 2
+	foldStateID, _, _, _, foldOpts := bindStateMeta(sc, comp.Bindings["fold"])
+	stepsStateID, minS, maxS, _, _ := bindStateMeta(sc, comp.Bindings["steps"])
+	minSteps := int(math.Round(minS))
+	maxSteps := int(math.Round(maxS))
+	if maxSteps <= minSteps {
+		minSteps = 2
+		maxSteps = 12
 	}
+
 	diluentUL := transferUL * (fold - 1.0)
 	finalTubeUL := transferUL + diluentUL
 
@@ -249,22 +255,38 @@ func BuildDilutionLadderProjection(sc *InteractiveScene) DilutionLadderProjectio
 		})
 	}
 
-	rangeSum := fmt.Sprintf("%.0f× · %d steps · %s → %s", fold, stepsN, steps[0].ConcText, steps[len(steps)-1].ConcText)
-
+	title := strings.TrimSpace(comp.Label)
+	if title == "" {
+		title = strings.TrimSpace(sc.Spec.Title)
+	}
 	return DilutionLadderProjectionData{
 		Title:        title,
 		StartConc:    startConc,
 		Unit:         unit,
 		FoldFactor:   fold,
 		FoldOptions:  foldOpts,
+		FoldStateID:  foldStateID,
 		StepCount:    stepsN,
+		StepsStateID: stepsStateID,
 		MinSteps:     minSteps,
 		MaxSteps:     maxSteps,
 		TransferUL:   transferUL,
 		FinalVolUL:   finalTubeUL,
-		RangeSummary: rangeSum,
+		RangeSummary: fmt.Sprintf("%.0f× · %d steps · %s → %s", fold, stepsN, steps[0].ConcText, steps[len(steps)-1].ConcText),
 		Steps:        steps,
+	}, nil
+}
+
+func BuildDilutionLadderProjection(sc *InteractiveScene) DilutionLadderProjectionData {
+	comp := findCompByType(sc, "ladder")
+	if comp.Type == "" {
+		return DilutionLadderProjectionData{}
 	}
+	d, err := ResolveDilutionLadderProjection(sc, comp)
+	if err != nil {
+		return DilutionLadderProjectionData{}
+	}
+	return d
 }
 
 func formatConcSmart(v float64, unit string) string {
@@ -280,26 +302,8 @@ func formatConcSmart(v float64, unit string) string {
 	}
 }
 
-// NewDilutionLadderGalleryScene creates an InteractiveScene for Family C.
-func NewDilutionLadderGalleryScene() *InteractiveScene {
-	spec := `{
-  "id": "gallery-serial-ladder",
-  "title": "Serial dilution ladder",
-  "state": [
-    {"id": "fold_factor", "label": "Fold factor", "type": "enum", "value": "2", "options": ["2", "5", "10"]},
-    {"id": "ladder_steps", "label": "Steps", "type": "number", "value": 6, "min": 4, "max": 8, "step": 1}
-  ],
-  "derived": [
-    {"id": "step2_conc", "label": "Step 2", "expr": "100 / fold_factor", "unit": ""}
-  ]
-}`
-	sc, _ := ComposeInteractiveScene("gallery-serial-ladder", []byte(spec))
-	return sc
-}
+// --- E. 96-Well Plate (Supports Irregular Real Well Assignments + Group Replicates) ---
 
-// --- E. 96-Well Plate ---
-
-// PlateGroupSummary summarizes one experimental group assigned on a 96-well plate.
 type PlateGroupSummary struct {
 	ID        string
 	Label     string
@@ -307,210 +311,296 @@ type PlateGroupSummary struct {
 	ToneIndex int
 }
 
-// PlateWellData describes a single well in the 8×12 grid.
 type PlateWellData struct {
 	Row        int
 	Col        int
 	Label      string
 	GroupID    string
 	GroupLabel string
+	SampleID   string
 	ToneIndex  int
 	Occupied   bool
 }
 
-// PlateProjectionData holds the pure-Go projection model for Family E (96-well plate).
 type PlateProjectionData struct {
-	Title           string
-	Rows            int
-	Cols            int
-	OccupiedWells   int
-	TotalWells      int
-	Replicates      int
-	MinReps         int
-	MaxReps         int
-	SelectedWell    string
-	SelectedSummary string
-	Groups          []PlateGroupSummary
-	Wells           []PlateWellData
+	Title            string
+	Rows             int
+	Cols             int
+	OccupiedWells    int
+	TotalWells       int
+	Replicates       int
+	RepsStateID      string
+	SelectionStateID string
+	MinReps          int
+	MaxReps          int
+	HasReplicates    bool
+	SelectedWell     string
+	SelectedSummary  string
+	Groups           []PlateGroupSummary
+	Wells            []PlateWellData
 }
 
-// BuildPlateProjection derives PlateProjectionData deterministically from an InteractiveScene.
-func BuildPlateProjection(sc *InteractiveScene) PlateProjectionData {
-	title := "96-well assay layout"
-	reps := 4
-	minReps := 2
-	maxReps := 12
-	selectedWell := "A1"
+func parseWellCoord(label string) (row, col int, ok bool) {
+	s := strings.ToUpper(strings.TrimSpace(label))
+	if len(s) < 2 {
+		return 0, 0, false
+	}
+	r := int(s[0] - 'A')
+	if r < 0 || r >= 8 {
+		return 0, 0, false
+	}
+	var c int
+	if _, err := fmt.Sscanf(s[1:], "%d", &c); err != nil || c < 1 || c > 12 {
+		return 0, 0, false
+	}
+	return r, c - 1, true
+}
 
-	if sc != nil {
-		if strings.TrimSpace(sc.Spec.Title) != "" {
-			title = sc.Spec.Title
-		}
-		if st, ok := sc.State["plate_replicates"]; ok {
-			if f, fok := toFloat64(st.Value); fok && f >= 1 {
-				reps = int(math.Round(f))
-			}
-			if st.Min >= 1 {
-				minReps = int(math.Round(st.Min))
-			}
-			if st.Max >= 1 {
-				maxReps = int(math.Round(st.Max))
-			}
-		}
-		if st, ok := sc.State["selected_well"]; ok {
-			if s, sok := st.Value.(string); sok && strings.TrimSpace(s) != "" {
-				selectedWell = strings.ToUpper(strings.TrimSpace(s))
-			}
-		}
-	}
-	if reps < 1 {
-		reps = 1
-	}
-	if reps > 12 {
-		reps = 12
-	}
-
-	groupNames := []string{"Ctrl", "Low", "Mid", "High"}
-	groups := make([]PlateGroupSummary, len(groupNames))
-	for i, gn := range groupNames {
-		groups[i] = PlateGroupSummary{
-			ID:        strings.ToLower(gn),
-			Label:     gn,
-			Count:     reps,
-			ToneIndex: i,
-		}
+// ResolvePlateProjection builds PlateProjectionData strictly from either:
+// (1) explicit irregular well assignments in DataRef ("wells": [{well, group, sample, tone}]), or
+// (2) explicit group list ("groups": [...]) + bound replicates.
+// Returns error when neither is present.
+func ResolvePlateProjection(sc *InteractiveScene, comp ComponentDecl) (PlateProjectionData, error) {
+	if sc == nil {
+		return PlateProjectionData{}, errors.New("missing InteractiveScene for plate")
 	}
 
 	const rows, cols = 8, 12
-	wells := make([]PlateWellData, 0, rows*cols)
 	rowLetters := "ABCDEFGH"
-	occupied := 0
-	selectedSummary := fmt.Sprintf("Selected %s · Empty well", selectedWell)
-
+	wells := make([]PlateWellData, rows*cols)
 	for r := 0; r < rows; r++ {
 		for c := 0; c < cols; c++ {
-			lbl := fmt.Sprintf("%c%d", rowLetters[r], c+1)
-			w := PlateWellData{
+			wells[r*cols+c] = PlateWellData{
 				Row:   r,
 				Col:   c,
-				Label: lbl,
+				Label: fmt.Sprintf("%c%d", rowLetters[r], c+1),
 			}
-			if r < len(groupNames) && c < reps {
-				w.Occupied = true
-				w.GroupID = groups[r].ID
-				w.GroupLabel = groups[r].Label
-				w.ToneIndex = groups[r].ToneIndex
-				occupied++
-			}
-			if lbl == selectedWell {
-				if w.Occupied {
-					selectedSummary = fmt.Sprintf("Selected %s · %s · Rep %d/%d", lbl, w.GroupLabel, c+1, reps)
-				} else {
-					selectedSummary = fmt.Sprintf("Selected %s · Empty well", lbl)
-				}
-			}
-			wells = append(wells, w)
 		}
 	}
 
-	return PlateProjectionData{
-		Title:           title,
-		Rows:            rows,
-		Cols:            cols,
-		OccupiedWells:   occupied,
-		TotalWells:      rows * cols,
-		Replicates:      reps,
-		MinReps:         minReps,
-		MaxReps:         maxReps,
-		SelectedWell:    selectedWell,
-		SelectedSummary: selectedSummary,
-		Groups:          groups,
-		Wells:           wells,
+	var groups []PlateGroupSummary
+	groupIdxByID := map[string]int{}
+	occupied := 0
+	var reps int
+	var hasReps bool
+	repsStateID, minR, maxR, _, _ := bindStateMeta(sc, comp.Bindings["replicates"])
+	selStateID, _, _, _, _ := bindStateMeta(sc, comp.Bindings["selected_well"])
+	selectedWell := strings.ToUpper(resolveStringValue(sc, comp, "selected_well", ""))
+
+	// Path 1: Explicit well assignments in DataRef
+	if comp.DataRef != "" {
+		if raw, ok := resolveSceneValue(sc, comp.DataRef); ok {
+			if rawWells, wok := raw.([]any); wok && len(rawWells) > 0 {
+				for _, item := range rawWells {
+					m, mok := item.(map[string]any)
+					if !mok {
+						continue
+					}
+					wLabel := fmt.Sprint(m["well"])
+					r, c, valid := parseWellCoord(wLabel)
+					if !valid {
+						continue
+					}
+					grpLbl := strings.TrimSpace(fmt.Sprint(m["group"]))
+					if grpLbl == "" || grpLbl == "<nil>" {
+						grpLbl = "Sample"
+					}
+					smpLbl := ""
+					if s, sok := m["sample"].(string); sok {
+						smpLbl = s
+					}
+					tone := len(groups) % 4
+					if t, tok := parseAnyFloat(m["tone"]); tok {
+						tone = int(math.Round(t))
+					}
+					idx, exists := groupIdxByID[grpLbl]
+					if !exists {
+						idx = len(groups)
+						groupIdxByID[grpLbl] = idx
+						groups = append(groups, PlateGroupSummary{
+							ID:        strings.ToLower(grpLbl),
+							Label:     grpLbl,
+							ToneIndex: tone,
+						})
+					} else {
+						tone = groups[idx].ToneIndex
+					}
+					groups[idx].Count++
+					cell := &wells[r*cols+c]
+					if !cell.Occupied {
+						occupied++
+					}
+					cell.Occupied = true
+					cell.GroupID = groups[idx].ID
+					cell.GroupLabel = grpLbl
+					cell.SampleID = smpLbl
+					cell.ToneIndex = tone
+				}
+			}
+		}
 	}
+
+	// Path 2: Explicit groups + bound replicates
+	if len(groups) == 0 {
+		var groupNames []string
+		if ref := strings.TrimSpace(comp.Bindings["groups"]); ref != "" {
+			if v, ok := resolveSceneValue(sc, ref); ok {
+				groupNames = resolveStringSlice(v)
+			}
+		}
+		if len(groupNames) == 0 && len(sc.Spec.Groups) > 0 {
+			groupNames = sc.Spec.Groups
+		}
+		repVal, okRep := resolveNumericValue(sc, comp, "replicates", "replicates")
+		if len(groupNames) == 0 || !okRep || repVal < 1 {
+			return PlateProjectionData{}, errors.New("plate requires explicit well assignments or 'groups' + 'replicates' bindings")
+		}
+		reps = int(math.Round(repVal))
+		if reps > 12 {
+			reps = 12
+		}
+		hasReps = true
+		for i, gn := range groupNames {
+			groups = append(groups, PlateGroupSummary{
+				ID:        strings.ToLower(gn),
+				Label:     gn,
+				Count:     reps,
+				ToneIndex: i % 4,
+			})
+			if i >= rows {
+				continue
+			}
+			for c := 0; c < reps; c++ {
+				cell := &wells[i*cols+c]
+				cell.Occupied = true
+				cell.GroupID = groups[i].ID
+				cell.GroupLabel = gn
+				cell.ToneIndex = groups[i].ToneIndex
+				occupied++
+			}
+		}
+	}
+
+	selectedSummary := ""
+	if selectedWell != "" {
+		selectedSummary = fmt.Sprintf("Selected %s · Empty well", selectedWell)
+		for _, w := range wells {
+			if w.Label == selectedWell && w.Occupied {
+				if w.SampleID != "" {
+					selectedSummary = fmt.Sprintf("Selected %s · %s · %s", w.Label, w.SampleID, w.GroupLabel)
+				} else {
+					selectedSummary = fmt.Sprintf("Selected %s · %s", w.Label, w.GroupLabel)
+				}
+				break
+			}
+		}
+	}
+
+	minReps := int(math.Round(minR))
+	maxReps := int(math.Round(maxR))
+	if maxReps <= minReps {
+		minReps = 1
+		maxReps = 12
+	}
+	title := strings.TrimSpace(comp.Label)
+	if title == "" {
+		title = strings.TrimSpace(sc.Spec.Title)
+	}
+
+	return PlateProjectionData{
+		Title:            title,
+		Rows:             rows,
+		Cols:             cols,
+		OccupiedWells:    occupied,
+		TotalWells:       rows * cols,
+		Replicates:       reps,
+		RepsStateID:      repsStateID,
+		SelectionStateID: selStateID,
+		MinReps:          minReps,
+		MaxReps:          maxReps,
+		HasReplicates:    hasReps,
+		SelectedWell:     selectedWell,
+		SelectedSummary:  selectedSummary,
+		Groups:           groups,
+		Wells:            wells,
+	}, nil
 }
 
-// NewPlateGalleryScene creates an InteractiveScene for Family E.
-func NewPlateGalleryScene() *InteractiveScene {
-	spec := `{
-  "id": "gallery-plate-96",
-  "title": "96-well assay layout",
-  "state": [
-    {"id": "plate_replicates", "label": "Replicates / group", "type": "number", "value": 4, "min": 2, "max": 12, "step": 1},
-    {"id": "selected_well", "label": "Selected well", "type": "selection", "value": "A1", "ephemeral": true}
-  ],
-  "derived": [
-    {"id": "occupied_wells", "label": "Occupied wells", "expr": "4 * plate_replicates", "unit": ""}
-  ]
-}`
-	sc, _ := ComposeInteractiveScene("gallery-plate-96", []byte(spec))
-	return sc
+func BuildPlateProjection(sc *InteractiveScene) PlateProjectionData {
+	comp := findCompByType(sc, "plate", "plate_grid")
+	if comp.Type == "" {
+		return PlateProjectionData{}
+	}
+	d, err := ResolvePlateProjection(sc, comp)
+	if err != nil {
+		return PlateProjectionData{}
+	}
+	return d
 }
 
-// --- G. Standard Curve ---
+// --- G. Standard Curve (Real User Data Points Only, Dynamic Axis Bounds) ---
 
-// CurvePointData represents one calibration standard point.
 type CurvePointData struct {
 	Conc   float64
 	Signal float64
 	Label  string
 }
 
-// StandardCurveProjectionData holds the pure-Go projection model for Family G.
 type StandardCurveProjectionData struct {
-	Title         string
-	XLabel        string
-	YLabel        string
-	Slope         float64
-	Intercept     float64
-	R2            float64
-	EquationText  string
-	Points        []CurvePointData
-	UnknownSignal float64
-	UnknownConc   float64
-	UnknownText   string
-	MinSignal     float64
-	MaxSignal     float64
-	StepSignal    float64
+	Title          string
+	XLabel         string
+	YLabel         string
+	XUnit          string
+	Slope          float64
+	Intercept      float64
+	R2             float64
+	EquationText   string
+	Points         []CurvePointData
+	UnknownSignal  float64
+	UnknownStateID string
+	UnknownConc    float64
+	UnknownText    string
+	HasUnknown     bool
+	MinSignal      float64
+	MaxSignal      float64
+	StepSignal     float64
 }
 
-// BuildStandardCurveProjection computes OLS regression & unknown interpolation deterministically.
-func BuildStandardCurveProjection(sc *InteractiveScene) StandardCurveProjectionData {
-	title := "BCA protein standard curve"
-	unknownOD := 0.48
-	minOD := 0.08
-	maxOD := 1.15
-	stepOD := 0.05
-
-	if sc != nil {
-		if strings.TrimSpace(sc.Spec.Title) != "" {
-			title = sc.Spec.Title
-		}
-		if st, ok := sc.State["unknown_od"]; ok {
-			if f, fok := toFloat64(st.Value); fok && f > 0 {
-				unknownOD = f
-			}
-			if st.Min > 0 {
-				minOD = st.Min
-			}
-			if st.Max > 0 {
-				maxOD = st.Max
-			}
-			if st.Step > 0 {
-				stepOD = st.Step
-			}
-		}
+// ResolveStandardCurveProjection computes OLS regression strictly on real points from DataRef.
+func ResolveStandardCurveProjection(sc *InteractiveScene, comp ComponentDecl) (StandardCurveProjectionData, error) {
+	if sc == nil {
+		return StandardCurveProjectionData{}, errors.New("missing InteractiveScene for standard_curve")
+	}
+	raw, ok := resolveSceneValue(sc, comp.DataRef)
+	if !ok {
+		return StandardCurveProjectionData{}, errors.New("standard_curve requires explicit data_ref")
+	}
+	rawSlice, ok := raw.([]any)
+	if !ok || len(rawSlice) < 2 {
+		return StandardCurveProjectionData{}, errors.New("standard_curve requires >= 2 calibration points")
 	}
 
-	pts := []CurvePointData{
-		{Conc: 0, Signal: 0.042, Label: "0"},
-		{Conc: 125, Signal: 0.168, Label: "125"},
-		{Conc: 250, Signal: 0.295, Label: "250"},
-		{Conc: 500, Signal: 0.542, Label: "500"},
-		{Conc: 750, Signal: 0.785, Label: "750"},
-		{Conc: 1000, Signal: 1.032, Label: "1000"},
+	pts := make([]CurvePointData, 0, len(rawSlice))
+	for _, item := range rawSlice {
+		m, mok := item.(map[string]any)
+		if !mok {
+			continue
+		}
+		x, xok := parseAnyFloat(m["conc"])
+		y, yok := parseAnyFloat(m["signal"])
+		if !xok || !yok {
+			continue
+		}
+		pts = append(pts, CurvePointData{
+			Conc:   x,
+			Signal: y,
+			Label:  fmt.Sprintf("%g", x),
+		})
+	}
+	if len(pts) < 2 {
+		return StandardCurveProjectionData{}, errors.New("standard_curve requires >= 2 valid numeric (conc, signal) points")
 	}
 
-	// Deterministic OLS linear regression y = m*x + b
 	n := float64(len(pts))
 	var sumX, sumY, sumXX, sumXY float64
 	for _, pt := range pts {
@@ -521,7 +611,11 @@ func BuildStandardCurveProjection(sc *InteractiveScene) StandardCurveProjectionD
 	}
 	meanX := sumX / n
 	meanY := sumY / n
-	slope := (sumXY - n*meanX*meanY) / (sumXX - n*meanX*meanX)
+	denom := sumXX - n*meanX*meanX
+	if math.Abs(denom) < 1e-12 {
+		return StandardCurveProjectionData{}, errors.New("standard_curve x-values have zero variance")
+	}
+	slope := (sumXY - n*meanX*meanY) / denom
 	intercept := meanY - slope*meanX
 
 	var ssTot, ssRes float64
@@ -535,42 +629,70 @@ func BuildStandardCurveProjection(sc *InteractiveScene) StandardCurveProjectionD
 		r2 = 1.0 - ssRes/ssTot
 	}
 
-	unknownConc := (unknownOD - intercept) / slope
-	if unknownConc < 0 {
-		unknownConc = 0
+	xLabel := resolveStringValue(sc, comp, "x_label", "x_label")
+	if xLabel == "" {
+		xLabel = "Concentration"
+	}
+	yLabel := resolveStringValue(sc, comp, "y_label", "y_label")
+	if yLabel == "" {
+		yLabel = "Signal"
+	}
+	xUnit := resolveStringValue(sc, comp, "x_unit", "x_unit")
+
+	unkSig, hasUnk := resolveNumericValue(sc, comp, "unknown", "unknown")
+	unkStateID, minS, maxS, stepS, _ := bindStateMeta(sc, comp.Bindings["unknown"])
+	var unkConc float64
+	var unkTxt string
+	if hasUnk && math.Abs(slope) > 1e-12 {
+		unkConc = (unkSig - intercept) / slope
+		if unkConc < 0 {
+			unkConc = 0
+		}
+		if xUnit != "" {
+			unkTxt = fmt.Sprintf("%.1f %s", unkConc, xUnit)
+		} else {
+			unkTxt = fmt.Sprintf("%.2f", unkConc)
+		}
+	}
+	if maxS <= minS {
+		minS = pts[0].Signal
+		maxS = pts[len(pts)-1].Signal
+		stepS = (maxS - minS) / 10.0
 	}
 
-	return StandardCurveProjectionData{
-		Title:         title,
-		XLabel:        "Concentration (μg/mL)",
-		YLabel:        "OD562",
-		Slope:         slope,
-		Intercept:     intercept,
-		R2:            r2,
-		EquationText:  fmt.Sprintf("y = %.4fx + %.3f", slope, intercept),
-		Points:        pts,
-		UnknownSignal: unknownOD,
-		UnknownConc:   unknownConc,
-		UnknownText:   fmt.Sprintf("%.1f μg/mL", unknownConc),
-		MinSignal:     minOD,
-		MaxSignal:     maxOD,
-		StepSignal:    stepOD,
+	title := strings.TrimSpace(comp.Label)
+	if title == "" {
+		title = strings.TrimSpace(sc.Spec.Title)
 	}
+	return StandardCurveProjectionData{
+		Title:          title,
+		XLabel:         xLabel,
+		YLabel:         yLabel,
+		XUnit:          xUnit,
+		Slope:          slope,
+		Intercept:      intercept,
+		R2:             r2,
+		EquationText:   fmt.Sprintf("y = %.4gx + %.3g", slope, intercept),
+		Points:         pts,
+		UnknownSignal:  unkSig,
+		UnknownStateID: unkStateID,
+		UnknownConc:    unkConc,
+		UnknownText:    unkTxt,
+		HasUnknown:     hasUnk,
+		MinSignal:      minS,
+		MaxSignal:      maxS,
+		StepSignal:     stepS,
+	}, nil
 }
 
-// NewStandardCurveGalleryScene creates an InteractiveScene for Family G.
-func NewStandardCurveGalleryScene() *InteractiveScene {
-	spec := `{
-  "id": "gallery-std-curve",
-  "title": "BCA protein standard curve",
-  "state": [
-    {"id": "unknown_od", "label": "Unknown OD562", "type": "number", "value": 0.48, "min": 0.08, "max": 1.15, "step": 0.05},
-    {"id": "curve_slope", "label": "Slope", "type": "number", "value": 0.00099}
-  ],
-  "derived": [
-    {"id": "unknown_conc", "label": "Interpolated", "expr": "(unknown_od - 0.045) / 0.00099", "unit": ""}
-  ]
-}`
-	sc, _ := ComposeInteractiveScene("gallery-std-curve", []byte(spec))
-	return sc
+func BuildStandardCurveProjection(sc *InteractiveScene) StandardCurveProjectionData {
+	comp := findCompByType(sc, "standard_curve", "chart")
+	if comp.Type == "" {
+		return StandardCurveProjectionData{}
+	}
+	d, err := ResolveStandardCurveProjection(sc, comp)
+	if err != nil {
+		return StandardCurveProjectionData{}
+	}
+	return d
 }

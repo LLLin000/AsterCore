@@ -319,9 +319,56 @@ func resolveStructuralFamily(req ProjectionRequest, density DensityLevel) Visual
 	}
 }
 
-// ResolveSceneProjection infers a ProjectionRequest purely from InteractiveScene
-// structural properties (never from experiment titles or free text) and delegates
-// to ResolveProjection.
+// ResolveComponentProjection deterministically resolves the visual family and density
+// of a single ComponentDecl from its explicit Type, Density, and Role — NEVER by guessing
+// scientific intent from state variable names.
+func ResolveComponentProjection(
+	comp ComponentDecl,
+	viewportWidth float32,
+	prefs UserProjectionPrefs,
+	budgetSlotCount int,
+	rank int,
+) ProjectionDecision {
+	req := ProjectionRequest{
+		ObjectID:           comp.ID,
+		ViewportWidth:      viewportWidth,
+		RequestedDensity:   comp.Density,
+		BudgetSlotCount:    budgetSlotCount,
+		StepModuleRank:     rank,
+		IsPrimaryObjective: strings.EqualFold(strings.TrimSpace(comp.Role), "primary"),
+	}
+	switch strings.ToLower(strings.TrimSpace(comp.Type)) {
+	case "ratio_bar":
+		req.Structure = StructSingleDilution
+		req.ModuleKind = "calculator"
+	case "multi_component":
+		req.Structure = StructMultiComponent
+		req.ModuleKind = "calculator"
+	case "ladder":
+		req.Structure = StructSerialDilution
+		req.ModuleKind = "calculator"
+	case "allocation_matrix":
+		req.Structure = StructAlignedMatrix
+		req.ModuleKind = "group_table"
+	case "plate", "plate_grid":
+		req.Structure = StructPlateSpace
+		req.ModuleKind = "plate"
+	case "standard_curve", "chart":
+		req.Structure = StructStandardCurve
+		req.ModuleKind = "data_table"
+		req.HasCurveData = true
+	case "timeline":
+		req.Structure = StructTimeline
+		req.ModuleKind = "timeline"
+	case "readout":
+		req.Structure = StructScalarReadout
+	}
+	return ResolveProjection(req, prefs)
+}
+
+// ResolveSceneProjection resolves a ProjectionDecision from explicit structural
+// declarations (`sc.Spec.Data["structure"]` or explicit root/component types), NEVER
+// by inspecting state variable names.
 func ResolveSceneProjection(
 	sc *InteractiveScene,
 	viewportWidth float32,
@@ -340,68 +387,19 @@ func ResolveSceneProjection(
 	}
 	if sc != nil {
 		req.ObjectID = sc.SceneID
-		if _, hasMulti := sc.State["multi_total_vol"]; hasMulti {
-			req.Structure = StructMultiComponent
-			req.ModuleKind = "calculator"
-		} else if _, hasComps := sc.State["components"]; hasComps {
-			req.Structure = StructMultiComponent
-			req.ModuleKind = "calculator"
-		} else if _, hasFold := sc.State["fold_factor"]; hasFold {
-			req.Structure = StructSerialDilution
-			req.ModuleKind = "calculator"
-		} else if _, hasSteps := sc.State["ladder_steps"]; hasSteps {
-			req.Structure = StructSerialDilution
-			req.ModuleKind = "calculator"
-		} else if _, hasPlateReps := sc.State["plate_replicates"]; hasPlateReps {
-			req.Structure = StructPlateSpace
-			req.ModuleKind = "plate"
-		} else if _, hasPlateGrps := sc.State["plate_groups"]; hasPlateGrps {
-			req.Structure = StructPlateSpace
-			req.ModuleKind = "plate"
-		} else if _, hasUnknown := sc.State["unknown_od"]; hasUnknown {
-			req.Structure = StructStandardCurve
-			req.ModuleKind = "data_table"
-			req.HasCurveData = true
-		} else if _, hasSlope := sc.State["curve_slope"]; hasSlope {
-			req.Structure = StructStandardCurve
-			req.ModuleKind = "data_table"
-			req.HasCurveData = true
-		} else if _, hasR2 := sc.State["curve_r2"]; hasR2 {
-			req.Structure = StructStandardCurve
-			req.ModuleKind = "data_table"
-			req.HasCurveData = true
-		} else if _, hasSamples := sc.State["sample_count"]; hasSamples {
-			req.Structure = StructAlignedMatrix
-			req.ModuleKind = "group_table"
-		} else if _, hasMarkers := sc.State["marker_count"]; hasMarkers {
-			req.Structure = StructAlignedMatrix
-			req.ModuleKind = "group_table"
-		} else if _, hasRatio := sc.State["ratio_denom"]; hasRatio {
-			req.Structure = StructSingleDilution
-			req.ModuleKind = "calculator"
-		} else if _, hasTarget := sc.State["target_vol"]; hasTarget {
-			req.Structure = StructSingleDilution
-			req.ModuleKind = "calculator"
-		} else {
-			for _, comp := range sc.Spec.Components {
-				if comp.Type == "timeline" {
-					req.Structure = StructTimeline
-					req.ModuleKind = "timeline"
-					break
-				}
-				if comp.Type == "plate_grid" {
-					req.Structure = StructPlateSpace
-					req.ModuleKind = "plate"
-					break
-				}
+		if sc.Spec.Data != nil {
+			if rawStruct, ok := sc.Spec.Data["structure"].(string); ok && rawStruct != "" {
+				req.Structure = ScientificStructureKind(strings.TrimSpace(rawStruct))
 			}
-			if req.Structure == "" {
-				for _, d := range sc.Spec.Derived {
-					if d.ID == "stock_vol" || d.ID == "prep_vol" || d.ID == "ab_vol" {
-						req.Structure = StructSingleDilution
-						req.ModuleKind = "calculator"
-						break
+		}
+		if req.Structure == "" && len(sc.Spec.Components) > 0 {
+			for _, comp := range sc.Spec.Components {
+				dec := ResolveComponentProjection(comp, viewportWidth, prefs, budgetSlotCount, stepModuleRank)
+				if dec.Family != VisualFormulaTable || comp.Type == "formula_table" {
+					if requestedDensity != "" {
+						dec.Density = requestedDensity
 					}
+					return dec
 				}
 			}
 		}

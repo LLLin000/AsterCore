@@ -69,6 +69,7 @@ type InteractiveSceneSpec struct {
 	Groups                  []string         `json:"groups,omitempty" yaml:"groups,omitempty"`
 	Inputs                  []InputDecl      `json:"inputs,omitempty" yaml:"inputs,omitempty"`
 	State                   []StateDecl      `json:"state,omitempty" yaml:"state,omitempty"`
+	Data                    map[string]any   `json:"data,omitempty" yaml:"data,omitempty"`
 	Derived                 []DerivedDecl    `json:"derived,omitempty" yaml:"derived,omitempty"`
 	Constraints             []ConstraintDecl `json:"constraints,omitempty" yaml:"constraints,omitempty"`
 	Root                    string           `json:"root,omitempty" yaml:"root,omitempty"`
@@ -568,6 +569,7 @@ type interactiveSnapshot struct {
 	Groups      []string                 `json:"groups"`
 	Inputs      []InputDecl              `json:"inputs"`
 	State       []StateDecl              `json:"state,omitempty"`
+	Data        map[string]any           `json:"data,omitempty"`
 	Derived     []snapshotDerivedItem    `json:"derived"`
 	Constraints []snapshotConstraintItem `json:"constraints"`
 	Warnings    []string                 `json:"warnings"`
@@ -663,6 +665,7 @@ func (s *InteractiveScene) SnapshotJSON() ([]byte, error) {
 		Groups:      groups,
 		Inputs:      inputs,
 		State:       s.Spec.State,
+		Data:        s.Spec.Data,
 		Derived:     derived,
 		Constraints: constraints,
 		Warnings:    warnings,
