@@ -38,9 +38,11 @@ const (
 	VisualAlignedMatrix  VisualFamily = "aligned_matrix"
 	VisualStandardCurve  VisualFamily = "standard_curve"
 	VisualFormulaTable   VisualFamily = "formula_table"
+	VisualTimeline       VisualFamily = "timeline"
+	VisualPlateSpace     VisualFamily = "plate_space"
 )
 
-// IsValidVisualFamily reports whether f is one of the 7 canonical visual families.
+// IsValidVisualFamily reports whether f is one of the 9 canonical visual families.
 func IsValidVisualFamily(f VisualFamily) bool {
 	switch f {
 	case VisualInlineReadout,
@@ -49,7 +51,9 @@ func IsValidVisualFamily(f VisualFamily) bool {
 		VisualDilutionLadder,
 		VisualAlignedMatrix,
 		VisualStandardCurve,
-		VisualFormulaTable:
+		VisualFormulaTable,
+		VisualTimeline,
+		VisualPlateSpace:
 		return true
 	default:
 		return false
@@ -68,6 +72,8 @@ const (
 	StructStandardCurve   ScientificStructureKind = "standard_curve"
 	StructFormulaTable    ScientificStructureKind = "formula_table"
 	StructScalarReadout   ScientificStructureKind = "scalar_readout"
+	StructTimeline        ScientificStructureKind = "timeline"
+	StructPlateSpace      ScientificStructureKind = "plate_space"
 )
 
 // ProjectionRequest carries ONLY structural, viewport, and container parameters.
@@ -278,6 +284,10 @@ func resolveStructuralFamily(req ProjectionRequest, density DensityLevel) Visual
 		return VisualAlignedMatrix
 	case StructFormulaTable:
 		return VisualFormulaTable
+	case StructTimeline:
+		return VisualTimeline
+	case StructPlateSpace:
+		return VisualPlateSpace
 	case StructScalarReadout:
 		return VisualInlineReadout
 	}
@@ -302,7 +312,99 @@ func resolveStructuralFamily(req ProjectionRequest, density DensityLevel) Visual
 		return VisualFormulaTable
 	case "timer":
 		return VisualInlineReadout
+	case "timeline":
+		return VisualTimeline
 	default:
 		return VisualFormulaTable
 	}
+}
+
+// ResolveSceneProjection infers a ProjectionRequest purely from InteractiveScene
+// structural properties (never from experiment titles or free text) and delegates
+// to ResolveProjection.
+func ResolveSceneProjection(
+	sc *InteractiveScene,
+	viewportWidth float32,
+	requestedDensity DensityLevel,
+	prefs UserProjectionPrefs,
+	budgetSlotCount int,
+	stepModuleRank int,
+	isPrimary bool,
+) ProjectionDecision {
+	req := ProjectionRequest{
+		ViewportWidth:      viewportWidth,
+		RequestedDensity:   requestedDensity,
+		BudgetSlotCount:    budgetSlotCount,
+		StepModuleRank:     stepModuleRank,
+		IsPrimaryObjective: isPrimary,
+	}
+	if sc != nil {
+		req.ObjectID = sc.SceneID
+		if _, hasMulti := sc.State["multi_total_vol"]; hasMulti {
+			req.Structure = StructMultiComponent
+			req.ModuleKind = "calculator"
+		} else if _, hasComps := sc.State["components"]; hasComps {
+			req.Structure = StructMultiComponent
+			req.ModuleKind = "calculator"
+		} else if _, hasFold := sc.State["fold_factor"]; hasFold {
+			req.Structure = StructSerialDilution
+			req.ModuleKind = "calculator"
+		} else if _, hasSteps := sc.State["ladder_steps"]; hasSteps {
+			req.Structure = StructSerialDilution
+			req.ModuleKind = "calculator"
+		} else if _, hasPlateReps := sc.State["plate_replicates"]; hasPlateReps {
+			req.Structure = StructPlateSpace
+			req.ModuleKind = "plate"
+		} else if _, hasPlateGrps := sc.State["plate_groups"]; hasPlateGrps {
+			req.Structure = StructPlateSpace
+			req.ModuleKind = "plate"
+		} else if _, hasUnknown := sc.State["unknown_od"]; hasUnknown {
+			req.Structure = StructStandardCurve
+			req.ModuleKind = "data_table"
+			req.HasCurveData = true
+		} else if _, hasSlope := sc.State["curve_slope"]; hasSlope {
+			req.Structure = StructStandardCurve
+			req.ModuleKind = "data_table"
+			req.HasCurveData = true
+		} else if _, hasR2 := sc.State["curve_r2"]; hasR2 {
+			req.Structure = StructStandardCurve
+			req.ModuleKind = "data_table"
+			req.HasCurveData = true
+		} else if _, hasSamples := sc.State["sample_count"]; hasSamples {
+			req.Structure = StructAlignedMatrix
+			req.ModuleKind = "group_table"
+		} else if _, hasMarkers := sc.State["marker_count"]; hasMarkers {
+			req.Structure = StructAlignedMatrix
+			req.ModuleKind = "group_table"
+		} else if _, hasRatio := sc.State["ratio_denom"]; hasRatio {
+			req.Structure = StructSingleDilution
+			req.ModuleKind = "calculator"
+		} else if _, hasTarget := sc.State["target_vol"]; hasTarget {
+			req.Structure = StructSingleDilution
+			req.ModuleKind = "calculator"
+		} else {
+			for _, comp := range sc.Spec.Components {
+				if comp.Type == "timeline" {
+					req.Structure = StructTimeline
+					req.ModuleKind = "timeline"
+					break
+				}
+				if comp.Type == "plate_grid" {
+					req.Structure = StructPlateSpace
+					req.ModuleKind = "plate"
+					break
+				}
+			}
+			if req.Structure == "" {
+				for _, d := range sc.Spec.Derived {
+					if d.ID == "stock_vol" || d.ID == "prep_vol" || d.ID == "ab_vol" {
+						req.Structure = StructSingleDilution
+						req.ModuleKind = "calculator"
+						break
+					}
+				}
+			}
+		}
+	}
+	return ResolveProjection(req, prefs)
 }
