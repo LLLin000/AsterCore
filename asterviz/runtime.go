@@ -124,7 +124,7 @@ func validateInteractivePayload(sceneID string, specJSON []byte, spec *Interacti
 			}
 		}
 	}
-	for _, k := range []string{"groups", "inputs", "state", "derived", "constraints", "root", "components", "engine", "scene_id", "warnings", "revision", "size"} {
+	for _, k := range []string{"groups", "inputs", "state", "data", "derived", "constraints", "root", "components", "engine", "scene_id", "warnings", "revision", "size"} {
 		delete(raw, k)
 	}
 	if _, ok := raw["id"]; !ok && sceneID != "" {
@@ -732,6 +732,13 @@ func (s *InteractiveScene) CompileToAsterML() (string, error) {
 			State []StateDecl `yaml:"state"`
 		}{State: s.Spec.State}); err == nil {
 			b.Write(sb)
+		}
+	}
+	if len(s.Spec.Data) != 0 {
+		if db, err := yaml.Marshal(struct {
+			Data map[string]any `yaml:"data"`
+		}{Data: s.Spec.Data}); err == nil {
+			b.Write(db)
 		}
 	}
 	if len(s.Spec.Derived) != 0 {

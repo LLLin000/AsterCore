@@ -277,3 +277,36 @@ func (s *InteractiveScene) SetComponentPresentation(
 	s.Revision++
 	return nil
 }
+
+// UpdateComponent applies mut to the component matching compID, pushing an undo snapshot and bumping Revision.
+func (s *InteractiveScene) UpdateComponent(compID string, mut func(*ComponentDecl)) error {
+	if s == nil {
+		return errors.New("nil InteractiveScene")
+	}
+	if mut == nil {
+		return errors.New("mutator function is required")
+	}
+	idx := s.findCompIndex(compID)
+	if idx < 0 {
+		return fmt.Errorf("component %q not found", compID)
+	}
+	s.pushUndoSnapshot()
+	mut(&s.Spec.Components[idx])
+	s.Revision++
+	return nil
+}
+
+// ParentOf returns the parent component ID, child index, and sibling count for compID.
+func (s *InteractiveScene) ParentOf(compID string) (parentID string, index int, siblingCount int, ok bool) {
+	if s == nil || compID == "" {
+		return "", -1, 0, false
+	}
+	for _, c := range s.Spec.Components {
+		for i, ch := range c.Children {
+			if ch == compID {
+				return c.ID, i, len(c.Children), true
+			}
+		}
+	}
+	return "", -1, 0, false
+}

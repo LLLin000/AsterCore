@@ -1,0 +1,190 @@
+package asterviz
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestBuiltinCapabilityCatalogAndJSON(t *testing.T) {
+	cat := BuiltinCapabilityCatalog()
+	if cat.Version == "" {
+		t.Fatal("expected non-empty catalog version")
+	}
+	if len(cat.Components) < 42 {
+		t.Fatalf("expected at least 42 components + aliases, got %d", len(cat.Components))
+	}
+
+	raw, err := CapabilityCatalogJSON()
+	if err != nil {
+		t.Fatalf("CapabilityCatalogJSON: %v", err)
+	}
+	if !json.Valid(raw) {
+		t.Fatal("CapabilityCatalogJSON produced invalid JSON")
+	}
+
+	for _, name := range []string{"manuscript", "canvas", "overlay", "ratio_bar", "vessel", "calculator", "group_table"} {
+		b, err := ComponentSchemaJSON(name)
+		if err != nil {
+			t.Fatalf("ComponentSchemaJSON(%q): %v", name, err)
+		}
+		if !json.Valid(b) {
+			t.Fatalf("ComponentSchemaJSON(%q) produced invalid JSON", name)
+		}
+	}
+	if _, err := ComponentSchemaJSON("does_not_exist"); err == nil {
+		t.Fatal("expected error for unknown component")
+	}
+}
+
+func TestInteractiveSceneSchemaJSON(t *testing.T) {
+	schema := InteractiveSceneJSONSchema()
+	props, ok := schema["properties"].(map[string]any)
+	if !ok {
+		t.Fatal("schema missing top-level properties")
+	}
+	for _, field := range []string{
+		"id", "title", "subtitle", "size", "groups", "inputs", "state",
+		"data", "derived", "constraints", "root", "components",
+		"nodes", "transfers", "annotations",
+	} {
+		if _, exists := props[field]; !exists {
+			t.Errorf("schema missing InteractiveSceneSpec field %q", field)
+		}
+	}
+
+	b, err := InteractiveSceneSchemaJSON()
+	if err != nil {
+		t.Fatalf("InteractiveSceneSchemaJSON: %v", err)
+	}
+	if strings.Contains(string(b), `"$defs"`) || strings.Contains(string(b), `"$ref"`) {
+		t.Fatal("schema must not contain $defs or $ref cycles")
+	}
+}
+
+func TestValidateSceneSpecStrict(t *testing.T) {
+	if diags := ValidateSceneSpecStrict([]byte(`{bad json`)); len(diags) == 0 {
+		t.Fatal("expected diagnostic for malformed JSON")
+	}
+
+	badSpec := `{
+		"id": "s1",
+		"root": "missing_root",
+		"data": {"steps": [{"label": "A", "duration": 10}]},
+		"components": [
+			{"id": "c1", "type": "column", "children": ["ghost"]},
+			{"id": "c2", "type": "bogus_widget"},
+			{"id": "c3", "type": "canvas", "props": {"scale_mode": "quantitative", "shapes": [{"kind": "hypercube"}]}},
+			{"id": "c4", "type": "timeline", "data_ref": "$data.nonexistent"}
+		]
+	}`
+	diags := ValidateSceneSpecStrict([]byte(badSpec))
+	joined := strings.Join(diags, "\n")
+	for _, want := range []string{
+		"missing_root",
+		"ghost",
+		"bogus_widget",
+		"quantitative",
+		"hypercube",
+		"$data.nonexistent",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("expected diagnostic containing %q, got:\n%s", want, joined)
+		}
+	}
+
+	goodSpec := `{
+		"id": "s2",
+		"root": "root_col",
+		"data": {"steps": [{"label": "Incubate", "duration": 30}]},
+		"components": [
+			{"id": "root_col", "type": "column", "children": ["tl1", "cv1"]},
+			{"id": "tl1", "type": "timeline", "data_ref": "$data.steps"},
+			{"id": "cv1", "type": "canvas", "props": {"scale_mode": "quantitative", "physical_width": 10, "physical_height": 5, "physical_unit": "mm", "shapes": [{"kind": "rect", "x": 0.1, "y": 0.1, "w": 0.8, "h": 0.8}]}}
+		]
+	}`
+	if diags := ValidateSceneSpecStrict([]byte(goodSpec)); len(diags) != 0 {
+		t.Fatalf("expected 0 diagnostics for valid spec, got: %v", diags)
+	}
+}
+
+func TestRuntimeDataRoundTripAndNodesIgnoreData(t *testing.T) {
+	specJSON := []byte(`{
+		"id": "geom-rt",
+		"title": "Geometry + Nodes",
+		"data": {
+			"curve": [{"x": 0, "y": 0.1}, {"x": 10, "y": 0.9}]
+		},
+		"nodes": [
+			{"id": "v1", "kind": "vessel", "role": "primary", "label": "Tube", "fill_frac": 0.5}
+		],
+		"root": "r1",
+		"components": [
+			{"id": "r1", "type": "standard_curve", "data_ref": "$data.curve"}
+		]
+	}`)
+	sc, err := ComposeInteractiveScene("geom-rt", specJSON)
+	if err != nil {
+		t.Fatalf("ComposeInteractiveScene: %v", err)
+	}
+	aml, err := sc.CompileToAsterML()
+	if err != nil {
+		t.Fatalf("CompileToAsterML: %v", err)
+	}
+	if !strings.Contains(aml, "data:") {
+		t.Fatalf("expected compiled AsterML to contain data:, got:\n%s", aml)
+	}
+	restored, err := ParseInteractiveSceneFromAsterML(aml)
+	if err != nil {
+		t.Fatalf("ParseInteractiveSceneFromAsterML: %v", err)
+	}
+	if len(restored.Spec.Data) == 0 {
+		t.Fatal("expected restored scene to preserve Spec.Data")
+	}
+	if _, ok := restored.Spec.Data["curve"]; !ok {
+		t.Fatal("expected restored Spec.Data to contain curve key")
+	}
+}
+
+func TestUpdateComponentAndParentOf(t *testing.T) {
+	specJSON := []byte(`{
+		"id": "edit-test",
+		"root": "root",
+		"components": [
+			{"id": "root", "type": "column", "children": ["a", "b"]},
+			{"id": "a", "type": "badge", "label": "Alpha"},
+			{"id": "b", "type": "badge", "label": "Beta"}
+		]
+	}`)
+	sc, err := ComposeInteractiveScene("edit-test", specJSON)
+	if err != nil {
+		t.Fatalf("ComposeInteractiveScene: %v", err)
+	}
+
+	pid, idx, sibs, ok := sc.ParentOf("b")
+	if !ok || pid != "root" || idx != 1 || sibs != 2 {
+		t.Fatalf("ParentOf(b) = (%q, %d, %d, %v), want (root, 1, 2, true)", pid, idx, sibs, ok)
+	}
+	if _, _, _, ok := sc.ParentOf("root"); ok {
+		t.Fatal("expected ParentOf(root) to be false")
+	}
+
+	revBefore := sc.Revision
+	if err := sc.UpdateComponent("a", func(c *ComponentDecl) {
+		c.Label = "Alpha Updated"
+	}); err != nil {
+		t.Fatalf("UpdateComponent: %v", err)
+	}
+	if sc.Revision != revBefore+1 {
+		t.Fatalf("expected Revision %d, got %d", revBefore+1, sc.Revision)
+	}
+	if sc.Spec.Components[1].Label != "Alpha Updated" {
+		t.Fatalf("expected updated label, got %q", sc.Spec.Components[1].Label)
+	}
+	if err := sc.UndoEdit(); err != nil {
+		t.Fatalf("UndoEdit: %v", err)
+	}
+	if sc.Spec.Components[1].Label != "Alpha" {
+		t.Fatalf("expected label restored to Alpha after undo, got %q", sc.Spec.Components[1].Label)
+	}
+}
