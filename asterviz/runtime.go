@@ -117,6 +117,10 @@ func validateInteractivePayload(sceneID string, specJSON []byte, spec *Interacti
 		enc, _ := json.Marshal(sceneID)
 		raw["id"] = enc
 	}
+	if _, ok := raw["title"]; !ok && spec.Title != "" {
+		enc, _ := json.Marshal(spec.Title)
+		raw["title"] = enc
+	}
 	filtered, err := json.Marshal(raw)
 	if err != nil {
 		return err
@@ -138,6 +142,9 @@ func ComposeInteractiveScene(sceneID string, specJSON []byte) (*InteractiveScene
 	}
 	if sceneID == "" {
 		sceneID = spec.ID
+	}
+	if strings.TrimSpace(spec.Title) == "" {
+		spec.Title = sceneID
 	}
 	if err := validateInteractivePayload(sceneID, specJSON, &spec); err != nil {
 		return nil, err
