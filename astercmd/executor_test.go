@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/LLLin000/astercore/asterdoc"
+	"github.com/LLLin000/AsterCore/asterdoc"
 )
 
 func TestVerticalSliceBlankToGroupPlateWellsEmbedRelation(t *testing.T) {

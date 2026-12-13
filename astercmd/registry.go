@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/LLLin000/astercore/asterdoc"
+	"github.com/LLLin000/AsterCore/asterdoc"
 )
 
 // ExecMode distinguishes design/edit mode from anti-accidental-edit Lab Mode.

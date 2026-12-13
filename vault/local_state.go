@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/LLLin000/astercore/asterdoc"
+	"github.com/LLLin000/AsterCore/asterdoc"
 )
 
 const (

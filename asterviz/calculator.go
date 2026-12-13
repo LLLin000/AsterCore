@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/LLLin000/astercore/scimath"
+	"github.com/LLLin000/AsterCore/scimath"
 )
 
 // DilutionParams holds the editable parameters for a C1*V1 = C2*V2 PBS dilution plan.

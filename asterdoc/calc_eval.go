@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/LLLin000/astercore/scimath"
+	"github.com/LLLin000/AsterCore/scimath"
 )
 
 // ValidateFormulaExpr validates arithmetic or LaTeX math syntax (+ - * /, \frac, \sqrt, powers, variables).

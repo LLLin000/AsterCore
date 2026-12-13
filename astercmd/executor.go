@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/LLLin000/astercore/asterdoc"
+	"github.com/LLLin000/AsterCore/asterdoc"
 )
 
 // Operation is one atomic semantic command invocation inside a BatchRequest.

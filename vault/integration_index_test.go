@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LLLin000/astercore/asterdoc"
+	"github.com/LLLin000/AsterCore/asterdoc"
 )
 
 func TestVaultIndexConsumesSciGraphModernTimersPantryAndObservations(t *testing.T) {

@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/LLLin000/astercore/analysis"
-	"github.com/LLLin000/astercore/asterdoc"
+	"github.com/LLLin000/AsterCore/analysis"
+	"github.com/LLLin000/AsterCore/asterdoc"
 )
 
 // AssaySummary holds deterministic derived statistics extracted from a document's

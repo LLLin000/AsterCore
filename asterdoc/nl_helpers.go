@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/LLLin000/astercore/scimath"
+	"github.com/LLLin000/AsterCore/scimath"
 )
 
 var (

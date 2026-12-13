@@ -12,7 +12,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/LLLin000/astercore/scimath"
+	"github.com/LLLin000/AsterCore/scimath"
 )
 
 const (

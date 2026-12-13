@@ -1,4 +1,4 @@
-module github.com/LLLin000/astercore
+module github.com/LLLin000/AsterCore
 
 go 1.27.0
 
