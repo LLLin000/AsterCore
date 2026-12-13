@@ -769,6 +769,87 @@ func ValidateSceneSpecStrict(specJSON []byte) []string {
 	return diags
 }
 
+// ValidateComposedScene validates a composed InteractiveScene against the real
+// production resolvers and returns actionable diagnostics (empty when valid).
+func ValidateComposedScene(sc *InteractiveScene) []string {
+	if sc == nil {
+		return []string{"scene is nil"}
+	}
+	var diags []string
+	for idx, c := range sc.Spec.Components {
+		labelID := c.ID
+		if labelID == "" {
+			labelID = fmt.Sprintf("#%d", idx)
+		}
+		switch c.Type {
+		case "ratio_bar":
+			if len(c.Children) == 0 {
+				if _, err := ResolveRatioProjection(sc, c); err != nil {
+					diags = append(diags, fmt.Sprintf("component %q (ratio_bar): %v; hint: provide bindings.total and bindings.ratio (or child segments with fraction)", labelID, err))
+				}
+			}
+		case "multi_component":
+			if _, err := ResolveMultiComponentProjection(sc, c); err != nil {
+				diags = append(diags, fmt.Sprintf("component %q (multi_component): %v", labelID, err))
+			}
+		case "standard_curve":
+			if _, err := ResolveStandardCurveProjection(sc, c); err != nil {
+				diags = append(diags, fmt.Sprintf("component %q (standard_curve): %v; hint: set data_ref to a data key containing >=2 [{x,y}] calibration points", labelID, err))
+			}
+		case "allocation_matrix":
+			if _, err := ResolveAllocationProjection(sc, c); err != nil {
+				diags = append(diags, fmt.Sprintf("component %q (allocation_matrix): %v", labelID, err))
+			}
+		case "plate":
+			if _, err := ResolvePlateProjection(sc, c); err != nil {
+				diags = append(diags, fmt.Sprintf("component %q (plate): %v", labelID, err))
+			}
+		case "timeline":
+			if strings.TrimSpace(c.DataRef) != "" {
+				if _, err := ResolveTimelineProjection(sc, c); err != nil {
+					diags = append(diags, fmt.Sprintf("component %q (timeline): %v", labelID, err))
+				}
+			}
+		case "canvas", "overlay":
+			if _, err := ResolveGeometryCanvas(sc, c); err != nil {
+				diags = append(diags, fmt.Sprintf("component %q (%s): %v", labelID, c.Type, err))
+			}
+		case "readout":
+			if ref := strings.TrimSpace(c.Bindings["value"]); ref != "" {
+				id := ref
+				for _, prefix := range []string{"$state.", "$inputs.", "$input.", "$derived.", "$data."} {
+					if strings.HasPrefix(id, prefix) {
+						id = strings.TrimPrefix(id, prefix)
+						break
+					}
+				}
+				found := false
+				if _, ok := sc.Inputs[id]; ok {
+					found = true
+				} else if _, ok := sc.State[id]; ok {
+					found = true
+				} else {
+					for _, d := range sc.Derived {
+						if d.ID == id {
+							found = true
+							break
+						}
+					}
+				}
+				if !found {
+					if _, ok := resolveDataPath(sc.Spec.Data, id); ok {
+						found = true
+					}
+				}
+				if !found {
+					diags = append(diags, fmt.Sprintf("component %q (readout): bindings.value %q not found in inputs, state, derived, or data", labelID, ref))
+				}
+			}
+		}
+	}
+	return diags
+}
+
 func catalogPositiveFloat(props map[string]any, key string) (float64, bool) {
 	if props == nil {
 		return 0, false

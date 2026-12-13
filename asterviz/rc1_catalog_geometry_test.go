@@ -198,3 +198,86 @@ func TestRC1_LiveGeometryBinding_DataRoundTrip_And_NestedTreeEdit(t *testing.T) 
 		t.Fatalf("RedoEdit failed: err=%v label=%q", err, sc.Spec.Components[2].Label)
 	}
 }
+
+func TestValidateComposedScene(t *testing.T) {
+	// 1. Missing ratio_bar "total" binding
+	badRatioSpec := []byte(`{
+		"id": "bad-ratio",
+		"state": [{"id": "frac", "label": "Frac", "type": "number", "value": 0.25}],
+		"root": "rb1",
+		"components": [
+			{"id": "rb1", "type": "ratio_bar", "bindings": {"ratio": "$state.frac"}}
+		]
+	}`)
+	scRatio, err := ComposeInteractiveScene("bad-ratio", badRatioSpec)
+	if err != nil {
+		t.Fatalf("ComposeInteractiveScene bad-ratio: %v", err)
+	}
+	diags := ValidateComposedScene(scRatio)
+	if len(diags) == 0 || !strings.Contains(diags[0], "ratio_bar") || !strings.Contains(diags[0], "bindings.total") {
+		t.Fatalf("expected ratio_bar diagnostic with hint, got %v", diags)
+	}
+
+	// 2. Missing standard_curve points
+	badCurveSpec := []byte(`{
+		"id": "bad-curve",
+		"data": {"pts": [{"x": 1.0, "y": 2.0}]},
+		"root": "sc1",
+		"components": [
+			{"id": "sc1", "type": "standard_curve", "data_ref": "$data.pts"}
+		]
+	}`)
+	scCurve, err := ComposeInteractiveScene("bad-curve", badCurveSpec)
+	if err != nil {
+		t.Fatalf("ComposeInteractiveScene bad-curve: %v", err)
+	}
+	diags = ValidateComposedScene(scCurve)
+	if len(diags) == 0 || !strings.Contains(diags[0], "standard_curve") || !strings.Contains(diags[0], "calibration points") {
+		t.Fatalf("expected standard_curve diagnostic with hint, got %v", diags)
+	}
+
+	// 3. Missing readout binding
+	badReadoutSpec := []byte(`{
+		"id": "bad-readout",
+		"state": [{"id": "vol", "label": "Volume", "type": "quantity", "value": 10}],
+		"root": "ro1",
+		"components": [
+			{"id": "ro1", "type": "readout", "bindings": {"value": "$derived.missing_val"}}
+		]
+	}`)
+	scReadout, err := ComposeInteractiveScene("bad-readout", badReadoutSpec)
+	if err != nil {
+		t.Fatalf("ComposeInteractiveScene bad-readout: %v", err)
+	}
+	diags = ValidateComposedScene(scReadout)
+	if len(diags) == 0 || !strings.Contains(diags[0], "readout") || !strings.Contains(diags[0], "missing_val") {
+		t.Fatalf("expected readout diagnostic, got %v", diags)
+	}
+
+	// 4. Valid composed scene passes with zero diagnostics
+	validSpec := []byte(`{
+		"id": "valid-composed",
+		"inputs": [{"id": "total_vol", "label": "Total", "value": 100, "unit": "mL"}],
+		"state": [{"id": "ratio_f", "label": "Ratio", "type": "number", "value": 10}],
+		"derived": [{"id": "d_part", "label": "Part", "expr": "total_vol / ratio_f", "unit": "mL"}],
+		"data": {
+			"curve": [{"conc": 0, "signal": 0.05}, {"conc": 50, "signal": 0.55}, {"conc": 100, "signal": 1.05}],
+			"shapes": [{"id": "r1", "kind": "rect", "x": 0.1, "y": 0.1, "w": 0.5, "h": 0.5}]
+		},
+		"root": "col",
+		"components": [
+			{"id": "col", "type": "column", "children": ["rb", "sc", "ro", "cv"]},
+			{"id": "rb", "type": "ratio_bar", "bindings": {"total": "$inputs.total_vol", "ratio": "$state.ratio_f"}},
+			{"id": "sc", "type": "standard_curve", "data_ref": "$data.curve"},
+			{"id": "ro", "type": "readout", "bindings": {"value": "$derived.d_part"}},
+			{"id": "cv", "type": "canvas", "data_ref": "shapes"}
+		]
+	}`)
+	scValid, err := ComposeInteractiveScene("valid-composed", validSpec)
+	if err != nil {
+		t.Fatalf("ComposeInteractiveScene valid-composed: %v", err)
+	}
+	if diags := ValidateComposedScene(scValid); len(diags) != 0 {
+		t.Fatalf("expected 0 diagnostics for valid scene, got %v", diags)
+	}
+}
