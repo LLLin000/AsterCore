@@ -1,0 +1,322 @@
+package vizui
+
+import (
+	"fmt"
+	"math"
+
+	"github.com/LLLin000/AsterCore/asterviz"
+	"github.com/LLLin000/AsterUI/tokens"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// RenderStandardCurveProjection renders a calibration standard curve across all 4 densities.
+func RenderStandardCurveProjection(
+	tok tokens.Tokens,
+	st *SceneCardState,
+	data asterviz.StandardCurveProjectionData,
+	density asterviz.DensityLevel,
+	mobile bool,
+	opts ProjectionRenderOpts,
+) ui.Element {
+	if !asterviz.IsValidDensity(density) {
+		density = asterviz.DensityBody
+	}
+	return ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
+		switch density {
+		case asterviz.DensityMicro:
+			renderCurveMicro(tok, data)
+		case asterviz.DensityCompact:
+			renderCurveCompact(tok, data)
+		case asterviz.DensityBody:
+			renderCurveBody(tok, data, mobile)
+		case asterviz.DensityOperate:
+			renderCurveOperate(tok, st, data, mobile)
+		}
+	})
+}
+
+func renderCurveMicro(tok tokens.Tokens, data asterviz.StandardCurveProjectionData) {
+	mid, _, _ := editorialSteelColors(tok)
+	ui.Row().Style(s.Width(s.Fill), s.MinHeight(28), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+		ui.Box().Style(s.Width(32), s.Height(16)).Draw(func(p *ui.Painter, r ui.Rect) {
+			path := (&ui.Path{}).MoveTo(r.X+2, r.Y+r.H-3).LineTo(r.X+r.W-2, r.Y+3)
+			p.StrokePath(path, 1.6, mid)
+			p.Fill(ui.Rect{X: r.X + r.W*0.46, Y: r.Y + r.H*0.44, W: 4, H: 4}, toStyleColor(asterviz.EditorialWarmAmber), 2)
+		})
+		ui.Text(fmt.Sprintf("R² = %.3f", data.R2)).Style(
+			s.FontSize(float32(tok.TextMeta)),
+			s.FontFeatures("tnum"),
+			s.TextColor(tok.TextMuted),
+		)
+		ui.Spacer()
+		ui.Text(fmt.Sprintf("OD %.2f → %s", data.UnknownSignal, data.UnknownText)).Style(
+			s.FontSize(float32(tok.TextData)),
+			s.FontWeight(s.Semibold),
+			s.FontFeatures("tnum"),
+			s.TextColor(tok.Text),
+		)
+	})
+}
+
+func renderCurveCompact(tok tokens.Tokens, data asterviz.StandardCurveProjectionData) {
+	mid, _, _ := editorialSteelColors(tok)
+	amber := toStyleColor(asterviz.EditorialWarmAmber)
+	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+			ui.Text(data.Title).Style(
+				s.FontSize(float32(tok.TextBody)),
+				s.FontWeight(s.Semibold),
+				s.TextColor(tok.Text),
+			)
+			ui.Spacer()
+			ui.Text(fmt.Sprintf("R² = %.4f", data.R2)).Style(
+				s.FontSize(float32(tok.TextMeta)),
+				s.FontFeatures("tnum"),
+				s.TextColor(tok.TextMuted),
+			)
+		})
+
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
+			pts := data.Points
+			ui.Box().Style(s.Grow(1), s.MinWidth(100), s.Height(36)).Draw(func(p *ui.Painter, r ui.Rect) {
+				maxX := 1000.0
+				maxY := 1.15
+				toX := func(x float64) float32 { return r.X + 4 + float32(x/maxX)*(r.W-8) }
+				toY := func(y float64) float32 { return r.Y + r.H - 4 - float32(y/maxY)*(r.H-8) }
+				p.StrokePath((&ui.Path{}).MoveTo(toX(0), toY(data.Intercept)).LineTo(toX(maxX), toY(data.Slope*maxX+data.Intercept)), 1.5, mid)
+				for _, pt := range pts {
+					p.Fill(ui.Rect{X: toX(pt.Conc) - 2, Y: toY(pt.Signal) - 2, W: 4, H: 4}, mid, 2)
+				}
+				p.Fill(ui.Rect{X: toX(data.UnknownConc) - 3, Y: toY(data.UnknownSignal) - 3, W: 6, H: 6}, amber, 3)
+			})
+			ui.Column().Style(s.Align(s.End), s.Gap(2)).Children(func() {
+				ui.Text(data.UnknownText).Style(
+					s.FontSize(float32(tok.TextBody)),
+					s.FontWeight(s.Bold),
+					s.FontFeatures("tnum"),
+					s.TextColor(tok.Text),
+				)
+				ui.Text(fmt.Sprintf("at OD %.2f", data.UnknownSignal)).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.FontFeatures("tnum"),
+					s.TextColor(tok.TextMuted),
+				)
+			})
+		})
+	})
+}
+
+func renderCurvePlotCanvas(tok tokens.Tokens, data asterviz.StandardCurveProjectionData, plotH float32) {
+	mid, deep, _ := editorialSteelColors(tok)
+	amber := toStyleColor(asterviz.EditorialWarmAmber)
+	pts := data.Points
+
+	ui.Box().Style(
+		s.Width(s.Fill),
+		s.Height(plotH),
+		s.Radius(float32(tok.ControlRadius)),
+		s.Background(tok.Elevated),
+		s.BorderWidth(1),
+		s.BorderColor(tok.BorderSubtle),
+	).Draw(func(p *ui.Painter, r ui.Rect) {
+		padL, padR, padT, padB := float32(42), float32(16), float32(14), float32(26)
+		pw := r.W - padL - padR
+		ph := r.H - padT - padB
+		if pw <= 20 || ph <= 20 {
+			return
+		}
+		maxX := 1050.0
+		maxY := 1.15
+		toX := func(x float64) float32 { return r.X + padL + float32(x/maxX)*pw }
+		toY := func(y float64) float32 { return r.Y + padT + ph - float32(y/maxY)*ph }
+
+		// Gridlines + Y ticks
+		for _, yTick := range []float64{0.25, 0.5, 0.75, 1.0} {
+			yy := toY(yTick)
+			p.StrokePath((&ui.Path{}).MoveTo(r.X+padL, yy).LineTo(r.X+padL+pw, yy), 1, tok.BorderSubtle.Alpha(0.6))
+			ts := p.ShapeText(fmt.Sprintf("%.2f", yTick), s.FontSize(float32(tok.TextMeta)), 0)
+			p.Text(ts, r.X+padL-float32(ts.Width)-6, yy-float32(ts.Height)*0.5, tok.TextMuted)
+		}
+		// X ticks
+		for _, xTick := range []float64{0, 250, 500, 750, 1000} {
+			xx := toX(xTick)
+			ts := p.ShapeText(fmt.Sprintf("%.0f", xTick), s.FontSize(float32(tok.TextMeta)), 0)
+			p.Text(ts, xx-float32(ts.Width)*0.5, r.Y+padT+ph+5, tok.TextMuted)
+		}
+
+		// Axes
+		axPath := (&ui.Path{}).
+			MoveTo(r.X+padL, r.Y+padT).
+			LineTo(r.X+padL, r.Y+padT+ph).
+			LineTo(r.X+padL+pw, r.Y+padT+ph)
+		p.StrokePath(axPath, 1.2, tok.BorderStrong)
+
+		// OLS Regression line
+		y0 := data.Intercept
+		y1 := data.Slope*1000.0 + data.Intercept
+		p.StrokePath((&ui.Path{}).MoveTo(toX(0), toY(y0)).LineTo(toX(1000), toY(y1)), 1.8, mid)
+
+		// Dashed crosshair for Unknown sample
+		ux := toX(data.UnknownConc)
+		uy := toY(data.UnknownSignal)
+		drawDashedSegment(p, r.X+padL, uy, ux, uy, amber, 1.2)
+		drawDashedSegment(p, ux, uy, ux, r.Y+padT+ph, amber, 1.2)
+
+		// Standard scatter points
+		for _, pt := range pts {
+			cx, cy := toX(pt.Conc), toY(pt.Signal)
+			p.Fill(ui.Rect{X: cx - 3.5, Y: cy - 3.5, W: 7, H: 7}, deep, 3.5)
+		}
+
+		// Unknown highlighted marker
+		p.Fill(ui.Rect{X: ux - 4.5, Y: uy - 4.5, W: 9, H: 9}, amber, 4.5)
+		p.Border(ui.Rect{X: ux - 4.5, Y: uy - 4.5, W: 9, H: 9}, tok.Surface, 1.5, 4.5)
+	})
+}
+
+func drawDashedSegment(p *ui.Painter, x0, y0, x1, y1 float32, col s.Color, strokeW float32) {
+	dx := x1 - x0
+	dy := y1 - y0
+	dist := float32(math.Hypot(float64(dx), float64(dy)))
+	if dist <= 0 {
+		return
+	}
+	ux, uy := dx/dist, dy/dist
+	const dash, gap float32 = 4, 3
+	for pos := float32(0); pos < dist; pos += dash + gap {
+		end := pos + dash
+		if end > dist {
+			end = dist
+		}
+		seg := (&ui.Path{}).MoveTo(x0+ux*pos, y0+uy*pos).LineTo(x0+ux*end, y0+uy*end)
+		p.StrokePath(seg, strokeW, col)
+	}
+}
+
+func renderCurveBody(tok tokens.Tokens, data asterviz.StandardCurveProjectionData, mobile bool) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(mobile), s.Align(s.Center)).Children(func() {
+			ui.Text(data.Title).Style(
+				s.FontSize(float32(tok.TextBody)),
+				s.FontWeight(s.Semibold),
+				s.TextColor(tok.Text),
+			)
+			ui.Spacer()
+			ui.Text(fmt.Sprintf("%s · R² = %.4f", data.EquationText, data.R2)).Style(
+				s.FontSize(float32(tok.TextMeta)),
+				s.FontFeatures("tnum"),
+				s.TextColor(tok.TextMuted),
+			)
+		})
+		renderCurvePlotCanvas(tok, data, 152)
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+			ui.Text(fmt.Sprintf("%s vs %s", data.YLabel, data.XLabel)).Style(
+				s.FontSize(float32(tok.TextMeta)),
+				s.TextColor(tok.TextMuted),
+			)
+			ui.Spacer()
+			ui.Text(fmt.Sprintf("OD %.2f → %s", data.UnknownSignal, data.UnknownText)).Style(
+				s.FontSize(float32(tok.TextData)),
+				s.FontWeight(s.Bold),
+				s.FontFeatures("tnum"),
+				s.TextColor(tok.Text),
+			)
+		})
+	})
+}
+
+func renderCurveOperate(tok tokens.Tokens, st *SceneCardState, data asterviz.StandardCurveProjectionData, mobile bool) {
+	_, deep, _ := editorialSteelColors(tok)
+	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing12))).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+			ui.Text(data.Title).Style(
+				s.FontSize(float32(tok.TextSection)),
+				s.FontWeight(s.Bold),
+				s.TextColor(tok.Text),
+			)
+			ui.Spacer()
+			ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				ui.Text("Unknown OD562").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				renderStepperChip(tok, "Decrease Unknown OD", "-", func() {
+					if st == nil {
+						return
+					}
+					next := math.Max(data.MinSignal, math.Round((data.UnknownSignal-data.StepSignal)*100)/100)
+					st.applyStatePatch("unknown_od", next)
+				})
+				ui.Text(fmt.Sprintf("%.2f", data.UnknownSignal)).Style(
+					s.FontSize(float32(tok.TextData)),
+					s.FontWeight(s.Bold),
+					s.FontFeatures("tnum"),
+					s.TextColor(tok.Text),
+				)
+				renderStepperChip(tok, "Increase Unknown OD", "+", func() {
+					if st == nil {
+						return
+					}
+					next := math.Min(data.MaxSignal, math.Round((data.UnknownSignal+data.StepSignal)*100)/100)
+					st.applyStatePatch("unknown_od", next)
+				})
+			})
+		})
+
+		renderCurvePlotCanvas(tok, data, 164)
+
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(mobile), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
+			ui.Column().Style(s.Gap(2)).Children(func() {
+				ui.Text("Interpolated concentration").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				ui.Text(data.UnknownText).Style(
+					s.FontSize(float32(tok.TextPage)),
+					s.FontWeight(s.Bold),
+					s.FontFeatures("tnum"),
+					s.TextColor(deep),
+				)
+			})
+			ui.Spacer()
+			ui.Column().Style(s.Align(s.End), s.Gap(2)).Children(func() {
+				ui.Text(data.EquationText).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.FontFeatures("tnum"),
+					s.TextColor(tok.TextMuted),
+				)
+				ui.Text(fmt.Sprintf("R² = %.4f · 6 standards", data.R2)).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.FontFeatures("tnum"),
+					s.TextColor(tok.TextMuted),
+				)
+			})
+		})
+	})
+}
+
+// RenderCurveGalleryComparison renders all 4 densities for Family G in Gallery.
+func RenderCurveGalleryComparison(tok tokens.Tokens, st *SceneCardState, mobile bool) ui.Element {
+	pad := float32(tok.Spacing24)
+	if mobile {
+		pad = float32(tok.Spacing12)
+	}
+	renderBody := func() {
+		data := asterviz.BuildStandardCurveProjection(st.Scene)
+		renderSliceSection(tok, "Micro · Inline", "28–36 pt", func() {
+			RenderStandardCurveProjection(tok, st, data, asterviz.DensityMicro, mobile, ProjectionRenderOpts{})
+		})
+		renderSliceSection(tok, "Small · Compact", "64–96 pt", func() {
+			RenderStandardCurveProjection(tok, st, data, asterviz.DensityCompact, mobile, ProjectionRenderOpts{})
+		})
+		renderSliceSection(tok, "Medium · Body", "OLS XY curve + crosshair", func() {
+			RenderStandardCurveProjection(tok, st, data, asterviz.DensityBody, mobile, ProjectionRenderOpts{})
+		})
+		renderSliceSection(tok, "Large · Operate", "Interactive standard curve", func() {
+			RenderStandardCurveProjection(tok, st, data, asterviz.DensityOperate, mobile, ProjectionRenderOpts{})
+		})
+	}
+	return ui.Column().Style(
+		s.Width(s.Fill),
+		s.Padding(pad),
+		s.Background(tok.Canvas),
+		s.Gap(float32(tok.Spacing16)),
+	).Children(func() {
+		ui.Show(func() bool { return st.Rev.Get()%2 == 0 }, renderBody, renderBody)
+	})
+}

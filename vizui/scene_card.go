@@ -171,6 +171,22 @@ func RenderInteractiveSceneCard(tok tokens.Tokens, st *SceneCardState, onInsert 
 			sz := asterviz.NormalizeWidgetSize(st.Size.Get())
 
 			if sz == asterviz.SizeInline {
+				if len(sc.Spec.Transfers) == 0 {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+						ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+							RenderEditorialProjection(tok, st, asterviz.DensityMicro, false, ProjectionRenderOpts{})
+						})
+						expBtn := ui.ButtonBase().Style(
+							s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
+							s.Radius(float32(tok.ControlRadius)),
+							s.Background(tok.Elevated),
+						).Label("M").OnClick(func() { st.SetSize(asterviz.SizeMedium) })
+						expBtn.Children(func() {
+							ui.Text("M").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+						})
+					})
+					return
+				}
 				renderInlinePill(tok, st, sc)
 				return
 			}
@@ -181,7 +197,11 @@ func RenderInteractiveSceneCard(tok tokens.Tokens, st *SceneCardState, onInsert 
 				renderErrorBanner(tok, errMsg)
 			}
 
-				if len(sc.Nodes) > 0 {
+			if len(sc.Spec.Transfers) == 0 && sc.Spec.Root == "" && RenderEditorialProjection(tok, st, sz.ToDensity(), false, ProjectionRenderOpts{}) {
+				return
+			}
+
+			if len(sc.Nodes) > 0 {
 				RenderEditorialSceneCanvas(tok, sc, sz, sz == asterviz.SizeSmall, "", nil)
 					if len(sc.Spec.Inputs) > 0 {
 						inputsToShow := sc.Spec.Inputs
