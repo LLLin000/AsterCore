@@ -178,3 +178,36 @@ func TestRC1_QuantitativeGeometryCanvasLightAndDark(t *testing.T) {
 		t.Fatalf("expected schematic mode pill, got %v", ttSchem.Texts())
 	}
 }
+
+func TestFormatBoundValuePlainIDs(t *testing.T) {
+	sc := &asterviz.InteractiveScene{
+		Inputs: map[string]asterviz.InputDecl{
+			"in_vol": {ID: "in_vol", Value: 25, Unit: "mL"},
+		},
+		State: map[string]asterviz.StateDecl{
+			"st_conc": {ID: "st_conc", Value: 12.5, Unit: "mM"},
+		},
+		Derived: []asterviz.DerivedResult{
+			{ID: "d_u1", Value: 3.125, Formatted: "3.13 U/mL"},
+		},
+	}
+
+	if got := formatBoundValue(sc, "d_u1"); got != "3.13 U/mL" {
+		t.Fatalf("plain derived ID = %q, want %q", got, "3.13 U/mL")
+	}
+	if got := formatBoundValue(sc, "$derived.d_u1"); got != "3.13 U/mL" {
+		t.Fatalf("prefixed derived ID = %q, want %q", got, "3.13 U/mL")
+	}
+	if got := formatBoundValue(sc, "in_vol"); got != "25" {
+		t.Fatalf("plain input ID = %q, want %q", got, "25")
+	}
+	if got := formatBoundValue(sc, "$inputs.in_vol"); got != "25" {
+		t.Fatalf("prefixed input ID = %q, want %q", got, "25")
+	}
+	if got := formatBoundValue(sc, "st_conc"); got != "12.5" {
+		t.Fatalf("plain state ID = %q, want %q", got, "12.5")
+	}
+	if got := formatBoundValue(sc, "literal_text"); got != "literal_text" {
+		t.Fatalf("literal = %q, want %q", got, "literal_text")
+	}
+}

@@ -434,6 +434,9 @@ func refID(ref string) string {
 
 func resolveRef(sc *asterviz.InteractiveScene, ref string) any {
 	ref = strings.TrimSpace(ref)
+	if sc == nil || ref == "" {
+		return ref
+	}
 	switch {
 	case strings.HasPrefix(ref, "$state."):
 		id := refID(ref)
@@ -443,11 +446,33 @@ func resolveRef(sc *asterviz.InteractiveScene, ref string) any {
 		if in, ok := sc.Inputs[id]; ok {
 			return in.Value
 		}
+	case strings.HasPrefix(ref, "$inputs."), strings.HasPrefix(ref, "$input."):
+		id := refID(ref)
+		if in, ok := sc.Inputs[id]; ok {
+			return in.Value
+		}
+		if st, ok := sc.State[id]; ok {
+			return st.Value
+		}
 	case strings.HasPrefix(ref, "$derived."):
 		id := refID(ref)
 		for _, d := range sc.Derived {
 			if d.ID == id {
 				return d
+			}
+		}
+	default:
+		if !strings.HasPrefix(ref, "$") {
+			for _, d := range sc.Derived {
+				if d.ID == ref {
+					return d
+				}
+			}
+			if st, ok := sc.State[ref]; ok {
+				return st.Value
+			}
+			if in, ok := sc.Inputs[ref]; ok {
+				return in.Value
 			}
 		}
 	}
