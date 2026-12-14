@@ -207,11 +207,11 @@ func ResolveOperationTargetWells(wells []PlateWellState, ref OperationTargetRef)
 		}), nil
 	case ScopeAllOccupiedWells:
 		return pick(func(s PlateWellState) bool {
-			switch strings.ToLower(strings.TrimSpace(s.Role)) {
-			case "treatment", "control", "blank":
-				return true
+			role := strings.ToLower(strings.TrimSpace(s.Role))
+			if role == "edge_pbs" {
+				return false
 			}
-			return false
+			return role != "" || strings.TrimSpace(s.GroupID) != ""
 		}), nil
 	case ScopeSpecificGroups:
 		if len(ref.GroupIDs) == 0 {
