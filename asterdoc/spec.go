@@ -500,8 +500,15 @@ func specValidatorFor(kind string, schema int) func(map[string]any) error {
 						}
 					}
 				case "serial_dilution":
+					inMap, _ := data["inputs"].(map[string]any)
 					df, ok1 := numericValue(data["dilution_factor"])
+					if !ok1 && inMap != nil {
+						df, ok1 = numericValue(inMap["dilution_factor"])
+					}
 					steps, ok2 := numericValue(data["steps_count"])
+					if !ok2 && inMap != nil {
+						steps, ok2 = numericValue(inMap["steps_count"])
+					}
 					if !ok1 || !isFiniteNum(df) || df <= 1 {
 						return fmt.Errorf("calculator serial_dilution dilution_factor must be > 1")
 					}
@@ -514,6 +521,48 @@ func specValidatorFor(kind string, schema int) func(map[string]any) error {
 					spec, uok := unitFor(vpuUnit)
 					if sc < 1 && (verr != nil || !uok || spec.Dimension != "volume" || vpuVal <= 0) {
 						return fmt.Errorf("calculator sample_normalize needs positive sample_count or volume_per_unit")
+					}
+				case "seeding":
+					inMap, _ := data["inputs"].(map[string]any)
+					if inMap == nil {
+						inMap = data
+					}
+					if v, ok := numericValue(inMap["target_cells_per_well"]); ok && (!isFiniteNum(v) || v <= 0) {
+						return fmt.Errorf("calculator seeding target_cells_per_well must be > 0")
+					}
+					if v, ok := numericValue(inMap["volume_per_well_ul"]); ok && (!isFiniteNum(v) || v <= 0) {
+						return fmt.Errorf("calculator seeding volume_per_well_ul must be > 0")
+					}
+					if v, ok := numericValue(inMap["overage_pct"]); ok && (!isFiniteNum(v) || v < 0) {
+						return fmt.Errorf("calculator seeding overage_pct must be >= 0")
+					}
+				case "ratio_dilution":
+					inMap, _ := data["inputs"].(map[string]any)
+					if inMap == nil {
+						inMap = data
+					}
+					if v, ok := numericValue(inMap["ratio_denom"]); ok && (!isFiniteNum(v) || v <= 0) {
+						return fmt.Errorf("calculator ratio_dilution ratio_denom must be > 0")
+					}
+					if v, ok := numericValue(inMap["volume_per_target_ul"]); ok && (!isFiniteNum(v) || v <= 0) {
+						return fmt.Errorf("calculator ratio_dilution volume_per_target_ul must be > 0")
+					}
+					if v, ok := numericValue(inMap["overage_pct"]); ok && (!isFiniteNum(v) || v < 0) {
+						return fmt.Errorf("calculator ratio_dilution overage_pct must be >= 0")
+					}
+				case "standard_curve", "dose_response":
+					inMap, _ := data["inputs"].(map[string]any)
+					if inMap == nil {
+						inMap = data
+					}
+					if textValue(data, "mode") == "standard_curve" {
+						if m := strings.TrimSpace(textValue(inMap, "model")); m != "" {
+							switch m {
+							case "ols", "wls_1x", "wls_1x2", "4pl":
+							default:
+								return fmt.Errorf("calculator standard_curve unsupported model %q", m)
+							}
+						}
 					}
 				case "formula":
 					if rows, hasRows := data["rows"].([]any); hasRows && len(rows) > 0 {

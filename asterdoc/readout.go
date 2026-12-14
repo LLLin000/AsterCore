@@ -49,7 +49,7 @@ func validateReadoutFields(data map[string]any) error {
 		for _, item := range items {
 			reason, _ := item.(string)
 			switch reason {
-			case "not_detected", "below_lod", "above_uloq", "invalid", "other":
+			case "not_detected", "below_lod", "above_uloq", "no_amplification", "invalid", "other":
 			default:
 				return fmt.Errorf("field %q contains unsupported reason %q", "missing_reasons", reason)
 			}

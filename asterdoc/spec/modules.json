@@ -323,7 +323,7 @@
         {
           "name": "mode",
           "type": "enum",
-          "values": ["dilution", "group_mastermix", "serial_dilution", "sample_normalize", "formula"],
+          "values": ["dilution", "group_mastermix", "serial_dilution", "sample_normalize", "formula", "seeding", "ratio_dilution", "standard_curve", "dose_response"],
           "required": true
         },
         {"name": "stock", "type": "quantity", "description": "母液浓度或用量对象：{value: 数值, unit: UCUM单位}"},
