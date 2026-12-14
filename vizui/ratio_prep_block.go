@@ -35,6 +35,7 @@ type RatioPrepBlockState struct {
 	Rev          *ui.Signal[uint64]
 	OnChange     func()
 
+	bindingRev       *ui.Signal[uint64]
 	ratioDenomDraft  *ui.Signal[string]
 	volTargetDraft   *ui.Signal[string]
 	overageDraft     *ui.Signal[string]
@@ -62,6 +63,7 @@ func NewRatioPrepBlockState(title, stockLabel, diluentLabel string, in scimath.R
 		TotalLabel:       "工作液",
 		Input:            in,
 		Rev:              ui.NewSignal(uint64(1)),
+		bindingRev:       ui.NewSignal(uint64(1)),
 		ratioDenomDraft:  ui.NewSignal(formatFloatCleanZero(in.RatioDenom)),
 		volTargetDraft:   ui.NewSignal(formatFloatCleanZero(in.VolumePerTargetUL)),
 		overageDraft:     ui.NewSignal(formatFloatCleanZero(in.OveragePct)),
@@ -70,6 +72,12 @@ func NewRatioPrepBlockState(title, stockLabel, diluentLabel string, in scimath.R
 }
 
 func (st *RatioPrepBlockState) ensureDrafts() {
+	if st.Rev == nil {
+		st.Rev = ui.NewSignal(uint64(1))
+	}
+	if st.bindingRev == nil {
+		st.bindingRev = ui.NewSignal(uint64(1))
+	}
 	if st.ratioDenomDraft == nil {
 		st.ratioDenomDraft = ui.NewSignal(formatFloatCleanZero(st.Input.RatioDenom))
 	}
@@ -100,6 +108,7 @@ func (st *RatioPrepBlockState) SyncFromExternal(in scimath.RatioDilutionInput) {
 	if in.TargetCount > 0 {
 		st.manualCountDraft.Set(strconv.Itoa(in.TargetCount))
 	}
+	bumpRev(st.bindingRev)
 	bumpRev(st.Rev)
 }
 
@@ -182,9 +191,24 @@ func RenderRatioPrepContent(tok tokens.Tokens, st *RatioPrepBlockState, mobile b
 	if st == nil {
 		return
 	}
-	wave1Show(st.Rev, func() {
-		renderRatioPrepInner(tok, st, mobile)
-	})
+	st.ensureDrafts()
+	isCompact := func() bool {
+		if st.Rev != nil {
+			_ = st.Rev.Get()
+		}
+		d := normalizeDensityTier(st.Density)
+		return d == "micro" || d == "small"
+	}
+	ui.Show(isCompact,
+		func() {
+			wave1Show(st.Rev, func() {
+				renderRatioPrepInner(tok, st, mobile)
+			})
+		},
+		func() {
+			renderRatioPrepInner(tok, st, mobile)
+		},
+	)
 }
 
 // RenderRatioPrepBlock renders the SC-11 RatioBar + fused math equation. When
@@ -209,15 +233,14 @@ func RenderRatioPrepBlock(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile bool) {
 	st.ensureDrafts()
 	density := normalizeDensityTier(st.Density)
-	res, targetCount, _ := st.Evaluate()
 	title := strings.TrimSpace(st.Title)
 	if title == "" {
 		title = "工作液配制"
 	}
-	ratioText := fmt.Sprintf("1:%s", formatFloatCleanZero(st.Input.RatioDenom))
-	srcMode := st.effectiveSourceMode()
 
 	if density == "micro" {
+		res, _, _ := st.Evaluate()
+		ratioText := fmt.Sprintf("1:%s", formatFloatCleanZero(st.Input.RatioDenom))
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			wave1StatusBadge(tok, ratioText, "accent")
 			if !res.Valid {
@@ -245,115 +268,126 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 		return
 	}
 
-	metaRight := ""
-	if res.Valid && targetCount > 0 {
-		srcTag := "关联孔板"
-		if srcMode == "manual" {
-			srcTag = "手动孔数"
-		} else if st.TargetRef.ContainerID != "" {
-			for _, opt := range st.ContainerOptions {
-				if opt.ID == st.TargetRef.ContainerID && opt.Title != "" {
-					srcTag = opt.Title
-					break
+	wave1Show(st.Rev, func() {
+		resNow, targetCountNow, _ := st.Evaluate()
+		ratioStr := fmt.Sprintf("1:%s", formatFloatCleanZero(st.Input.RatioDenom))
+		curSrcMode := st.effectiveSourceMode()
+		metaStr := ""
+		if resNow.Valid && targetCountNow > 0 {
+			srcTag := "关联孔板"
+			if curSrcMode == "manual" {
+				srcTag = "手动孔数"
+			} else if st.TargetRef.ContainerID != "" {
+				for _, opt := range st.ContainerOptions {
+					if opt.ID == st.TargetRef.ContainerID && opt.Title != "" {
+						srcTag = opt.Title
+						break
+					}
 				}
 			}
+			metaStr = fmt.Sprintf("%s · %d 孔 · %s/孔 · %.0f%% 余量",
+				srcTag,
+				targetCountNow,
+				formatVolumeSmart(st.Input.VolumePerTargetUL),
+				st.Input.OveragePct,
+			)
 		}
-		metaRight = fmt.Sprintf("%s · %d 孔 · %s/孔 · %.0f%% 余量",
-			srcTag,
-			targetCount,
-			formatVolumeSmart(st.Input.VolumePerTargetUL),
-			st.Input.OveragePct,
-		)
-	}
 
-	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-		if !st.Embedded {
-			ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.TextColor(tok.Text))
-		}
-		wave1StatusBadge(tok, ratioText, "accent")
-		ui.Spacer()
-		if metaRight != "" {
-			ui.Text(metaRight).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
-		}
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+			if !st.Embedded {
+				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.TextColor(tok.Text))
+			}
+			wave1StatusBadge(tok, ratioStr, "accent")
+			ui.Spacer()
+			if metaStr != "" {
+				ui.Text(metaStr).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
+			}
+		})
 	})
 
 	if density != "small" && !st.ReadOnly {
-		renderCalcBindingBar(
-			tok,
-			"ratio:"+st.ID,
-			srcMode,
-			&st.TargetRef,
-			st.ContainerOptions,
-			st.GroupOptions,
-			st.manualCountDraft,
-			func(nextMode string) {
-				st.SourceMode = nextMode
-				st.manualParseErr = ""
-				if nextMode == "bound" && st.TargetRef.Scope == "" {
-					st.TargetRef.Scope = asterdoc.ScopeAllOccupiedWells
-				}
-				if nextMode == "bound" && st.TargetRef.ContainerID == "" && len(st.ContainerOptions) > 0 {
-					st.TargetRef.ContainerID = st.ContainerOptions[0].ID
-				}
-				bumpRev(st.Rev)
-				if st.OnChange != nil {
-					st.OnChange()
-				}
-			},
-			func(cid string) {
-				st.SourceMode = "bound"
-				st.TargetRef.ContainerID = cid
-				if st.TargetRef.Scope == "" {
-					st.TargetRef.Scope = asterdoc.ScopeAllOccupiedWells
-				}
-				bumpRev(st.Rev)
-				if st.OnChange != nil {
-					st.OnChange()
-				}
-			},
-			func(scope asterdoc.OperationTargetScope) {
-				st.TargetRef.Scope = scope
-				bumpRev(st.Rev)
-				if st.OnChange != nil {
-					st.OnChange()
-				}
-			},
-			func(gid string) {
-				var next []string
-				removed := false
-				for _, cur := range st.TargetRef.GroupIDs {
-					if cur == gid {
-						removed = true
-						continue
+		wave1Show(st.bindingRev, func() {
+			renderCalcBindingBar(
+				tok,
+				"ratio:"+st.ID,
+				st.effectiveSourceMode(),
+				&st.TargetRef,
+				st.ContainerOptions,
+				st.GroupOptions,
+				st.manualCountDraft,
+				func(nextMode string) {
+					st.SourceMode = nextMode
+					st.manualParseErr = ""
+					if nextMode == "bound" && st.TargetRef.Scope == "" {
+						st.TargetRef.Scope = asterdoc.ScopeAllOccupiedWells
 					}
-					next = append(next, cur)
-				}
-				if !removed {
-					next = append(next, gid)
-				}
-				st.TargetRef.GroupIDs = next
-				bumpRev(st.Rev)
-				if st.OnChange != nil {
-					st.OnChange()
-				}
-			},
-			func(raw string) {
-				n, ok := parseStrictPositiveInt(raw)
-				if !ok {
-					st.manualParseErr = "目标孔数必须为大于 0 的整数"
-					st.Input.TargetCount = 0
+					if nextMode == "bound" && st.TargetRef.ContainerID == "" && len(st.ContainerOptions) > 0 {
+						st.TargetRef.ContainerID = st.ContainerOptions[0].ID
+					}
+					bumpRev(st.bindingRev)
 					bumpRev(st.Rev)
-					return
-				}
-				st.manualParseErr = ""
-				st.Input.TargetCount = n
-				bumpRev(st.Rev)
-				if st.OnChange != nil {
-					st.OnChange()
-				}
-			},
-			st.ReadOnly,
-		)
+					if st.OnChange != nil {
+						st.OnChange()
+					}
+				},
+				func(cid string) {
+					st.SourceMode = "bound"
+					st.TargetRef.ContainerID = cid
+					if st.TargetRef.Scope == "" {
+						st.TargetRef.Scope = asterdoc.ScopeAllOccupiedWells
+					}
+					bumpRev(st.bindingRev)
+					bumpRev(st.Rev)
+					if st.OnChange != nil {
+						st.OnChange()
+					}
+				},
+				func(scope asterdoc.OperationTargetScope) {
+					st.TargetRef.Scope = scope
+					bumpRev(st.bindingRev)
+					bumpRev(st.Rev)
+					if st.OnChange != nil {
+						st.OnChange()
+					}
+				},
+				func(gid string) {
+					var next []string
+					removed := false
+					for _, cur := range st.TargetRef.GroupIDs {
+						if cur == gid {
+							removed = true
+							continue
+						}
+						next = append(next, cur)
+					}
+					if !removed {
+						next = append(next, gid)
+					}
+					st.TargetRef.GroupIDs = next
+					bumpRev(st.bindingRev)
+					bumpRev(st.Rev)
+					if st.OnChange != nil {
+						st.OnChange()
+					}
+				},
+				func(raw string) {
+					n, ok := parseStrictPositiveInt(raw)
+					if !ok {
+						st.manualParseErr = "目标孔数必须为大于 0 的整数"
+						st.Input.TargetCount = 0
+						bumpRev(st.Rev)
+						return
+					}
+					st.manualParseErr = ""
+					st.Input.TargetCount = n
+					bumpRev(st.Rev)
+					if st.OnChange != nil {
+						st.OnChange()
+					}
+				},
+				st.ReadOnly,
+			)
+		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			ui.Text("稀释比例 1 :").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
@@ -405,129 +439,134 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 		})
 	}
 
-	// Strict scientific safety gate: never render a proportional RatioBar or valid-looking
-	// output volumes when ComputeRatioDilution fails.
-	if !res.Valid {
-		ui.Row().Style(
-			s.Width(s.Fill),
-			s.Padding(float32(tok.Spacing12)),
-			s.Radius(float32(tok.ControlRadius)),
-			s.Background(tok.DangerBg),
-			s.BorderWidth(1),
-			s.BorderColor(tok.Danger.Alpha(0.35)),
-		).Children(func() {
-			ui.Text("无效配液比例：" + res.ErrorMsg).Style(
-				s.FontSize(float32(tok.TextData)),
-				s.FontWeight(s.Semibold),
-				s.TextColor(tok.DangerText),
-			)
-		})
-		return
-	}
-
-	frac := 0.0
-	if res.TotalVolumeUL > 0 {
-		frac = res.StockVolumeUL / res.TotalVolumeUL
-	}
-	stockPct := frac * 100
-	dilPct := 100 - stockPct
-	mid, _, mist := editorialSteelColors(tok)
-
-	// Proportional RatioBar track
-	ui.Box().Style(s.Width(s.Fill), s.Height(14)).Draw(func(p *ui.Painter, r ui.Rect) {
-		p.Fill(r, mist, 5)
-		p.Border(r, tok.BorderSubtle, 1, 5)
-		if frac > 0 {
-			w := float32(frac) * r.W
-			if w < 4 {
-				w = 4
+	wave1Show(st.Rev, func() {
+		rNow, tcNow, _ := st.Evaluate()
+		ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing12))).Children(func() {
+			// Strict scientific safety gate: never render a proportional RatioBar or valid-looking
+			// output volumes when ComputeRatioDilution fails.
+			if !rNow.Valid {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(float32(tok.Spacing12)),
+					s.Radius(float32(tok.ControlRadius)),
+					s.Background(tok.DangerBg),
+					s.BorderWidth(1),
+					s.BorderColor(tok.Danger.Alpha(0.35)),
+				).Children(func() {
+					ui.Text("无效配液比例：" + rNow.ErrorMsg).Style(
+						s.FontSize(float32(tok.TextData)),
+						s.FontWeight(s.Semibold),
+						s.TextColor(tok.DangerText),
+					)
+				})
+				return
 			}
-			if w > r.W {
-				w = r.W
+
+			frac := 0.0
+			if rNow.TotalVolumeUL > 0 {
+				frac = rNow.StockVolumeUL / rNow.TotalVolumeUL
 			}
-			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, mid, 5)
-		}
-	})
+			stockPct := frac * 100
+			dilPct := 100 - stockPct
+			mid, _, mist := editorialSteelColors(tok)
 
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-		ui.Text(fmt.Sprintf("%.2f%% %s", stockPct, st.StockLabel)).Style(
-			s.FontSize(float32(tok.TextMeta)),
-			s.FontFeatures("tnum"),
-			s.TextColor(mid),
-		)
-		ui.Spacer()
-		ui.Text(fmt.Sprintf("%.2f%% %s", dilPct, st.DiluentLabel)).Style(
-			s.FontSize(float32(tok.TextMeta)),
-			s.FontFeatures("tnum"),
-			s.TextColor(tok.TextMuted),
-		)
-	})
+			// Proportional RatioBar track
+			ui.Box().Style(s.Width(s.Fill), s.Height(14)).Draw(func(p *ui.Painter, r ui.Rect) {
+				p.Fill(r, mist, 5)
+				p.Border(r, tok.BorderSubtle, 1, 5)
+				if frac > 0 {
+					w := float32(frac) * r.W
+					if w < 4 {
+						w = 4
+					}
+					if w > r.W {
+						w = r.W
+					}
+					p.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, mid, 5)
+				}
+			})
 
-	stockStr := formatVolumeSmart(res.StockVolumeUL)
-	dilStr := formatVolumeSmart(res.DiluentVolumeUL)
-	totStr := formatVolumeSmart(res.TotalVolumeUL)
-
-	if mobile {
-		mathAttrs := []s.Attr{s.Width(s.Fill), s.Gap(float32(tok.Spacing8))}
-		if !st.Embedded {
-			mathAttrs = append(mathAttrs,
-				s.Padding(float32(tok.Spacing12)),
-				s.Radius(float32(tok.ControlRadius)),
-				s.Background(tok.Canvas),
-				s.BorderWidth(1),
-				s.BorderColor(tok.BorderSubtle),
-			)
-		}
-		// Vertical non-split mobile math (never leaves '=' dangling at end of row)
-		ui.Column().Style(mathAttrs...).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-				ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
-					ui.Text(stockStr).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(mid))
-					ui.Text(st.StockLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-				})
-				ui.Text("+").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
-				ui.Column().Style(s.Grow(1), s.Align(s.End), s.Gap(2)).Children(func() {
-					ui.Text(dilStr).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
-					ui.Text(st.DiluentLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-				})
-			})
-			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Baseline)).Children(func() {
-				ui.Text(st.TotalLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				ui.Text(fmt.Sprintf("%.2f%% %s", stockPct, st.StockLabel)).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.FontFeatures("tnum"),
+					s.TextColor(mid),
+				)
 				ui.Spacer()
-				ui.Text(totStr).Style(s.FontSize(float32(tok.TextPage)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
+				ui.Text(fmt.Sprintf("%.2f%% %s", dilPct, st.DiluentLabel)).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.FontFeatures("tnum"),
+					s.TextColor(tok.TextMuted),
+				)
 			})
-		})
-	} else {
-		// Desktop horizontal fused equation: Stock + Diluent = Working solution
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing16))).Children(func() {
-			term := func(val, label string, col s.Color) {
-				ui.Column().Style(s.Gap(2)).Children(func() {
-					ui.Text(val).Style(s.FontSize(float32(tok.TextPage)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(col))
-					ui.Text(label).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+
+			stockStr := formatVolumeSmart(rNow.StockVolumeUL)
+			dilStr := formatVolumeSmart(rNow.DiluentVolumeUL)
+			totStr := formatVolumeSmart(rNow.TotalVolumeUL)
+
+			if mobile {
+				mathAttrs := []s.Attr{s.Width(s.Fill), s.Gap(float32(tok.Spacing8))}
+				if !st.Embedded {
+					mathAttrs = append(mathAttrs,
+						s.Padding(float32(tok.Spacing12)),
+						s.Radius(float32(tok.ControlRadius)),
+						s.Background(tok.Canvas),
+						s.BorderWidth(1),
+						s.BorderColor(tok.BorderSubtle),
+					)
+				}
+				// Vertical non-split mobile math (never leaves '=' dangling at end of row)
+				ui.Column().Style(mathAttrs...).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+							ui.Text(stockStr).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(mid))
+							ui.Text(st.StockLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+						})
+						ui.Text("+").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
+						ui.Column().Style(s.Grow(1), s.Align(s.End), s.Gap(2)).Children(func() {
+							ui.Text(dilStr).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
+							ui.Text(st.DiluentLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+						})
+					})
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Baseline)).Children(func() {
+						ui.Text(st.TotalLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+						ui.Spacer()
+						ui.Text(totStr).Style(s.FontSize(float32(tok.TextPage)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
+					})
+				})
+			} else {
+				// Desktop horizontal fused equation: Stock + Diluent = Working solution
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing16))).Children(func() {
+					term := func(val, label string, col s.Color) {
+						ui.Column().Style(s.Gap(2)).Children(func() {
+							ui.Text(val).Style(s.FontSize(float32(tok.TextPage)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(col))
+							ui.Text(label).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+						})
+					}
+					term(stockStr, st.StockLabel, mid)
+					ui.Text("+").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
+					term(dilStr, st.DiluentLabel, tok.Text)
+					ui.Text("=").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
+					term(totStr, st.TotalLabel, tok.Text)
 				})
 			}
-			term(stockStr, st.StockLabel, mid)
-			ui.Text("+").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
-			term(dilStr, st.DiluentLabel, tok.Text)
-			ui.Text("=").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
-			term(totStr, st.TotalLabel, tok.Text)
+
+			if normalizeDensityTier(st.Density) == "large" {
+				ui.Text(fmt.Sprintf("V_母液 = V_总 / %s · V_总 = %d × %s × (1 + %.0f%%)",
+					formatFloatCleanZero(st.Input.RatioDenom),
+					tcNow,
+					formatVolumeSmart(st.Input.VolumePerTargetUL),
+					st.Input.OveragePct,
+				)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
+			}
+
+			if rNow.MicroPipetteWarn {
+				ui.Text(fmt.Sprintf("微量移液提醒：母液取用量 %s 较小，建议二次稀释或增大配置余量", stockStr)).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.TextColor(tok.WarningText),
+				)
+			}
 		})
-	}
-
-	if density == "large" {
-		ui.Text(fmt.Sprintf("V_母液 = V_总 / %s · V_总 = %d × %s × (1 + %.0f%%)",
-			formatFloatCleanZero(st.Input.RatioDenom),
-			targetCount,
-			formatVolumeSmart(st.Input.VolumePerTargetUL),
-			st.Input.OveragePct,
-		)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
-	}
-
-	if res.MicroPipetteWarn {
-		ui.Text(fmt.Sprintf("微量移液提醒：母液取用量 %s 较小，建议二次稀释或增大配置余量", stockStr)).Style(
-			s.FontSize(float32(tok.TextMeta)),
-			s.TextColor(tok.WarningText),
-		)
-	}
+	})
 }

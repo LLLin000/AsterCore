@@ -436,3 +436,102 @@ func TestWave1Production_ExportScreenshots(t *testing.T) {
 		})
 	})
 }
+
+func TestWave1Step21_InputsRetainFocusAcrossClearAndType(t *testing.T) {
+	tok := tokens.LightTokens()
+
+	seedSt := NewCellSeedingBlockState("细胞计数与接种",
+		scimath.CellCountInput{SquareCounts: []int{75, 76, 74, 75}, DilutionFactor: 1},
+		scimath.CellSeedingInput{TargetCellsPerWell: 5000, VolumePerWellUL: 100, TargetWellCount: 18, OveragePct: 10},
+	)
+	seedSt.ID = "focus-s1"
+	seedSt.SourceMode = "manual"
+
+	ttSeed := ui.NewTesterWith(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing12))).Children(func() {
+			RenderCellSeedingContent(tok, seedSt, false)
+		})
+	}, 900, 460, ui.TesterOptions{})
+	ttSeed.Frame()
+
+	dilLbl, ok := ttSeed.Find("稀释倍数")
+	if !ok {
+		t.Fatalf("missing 稀释倍数 label")
+	}
+	var dilBox ui.Rect
+	for _, info := range ttSeed.AccessAll() {
+		if info.Offscreen || info.Role != ui.RoleTextField {
+			continue
+		}
+		b := info.Bounds
+		if b.X > dilLbl.X && b.Y >= dilLbl.Y-16 && b.Y <= dilLbl.Y+dilLbl.H+16 {
+			dilBox = b
+			break
+		}
+	}
+	if dilBox.W <= 0 {
+		t.Fatalf("failed to find dilution_factor input box")
+	}
+	ttSeed.ClickAt(ui.Point{X: dilBox.X + dilBox.W*0.5, Y: dilBox.Y + dilBox.H*0.5})
+	ttSeed.Frame()
+	ttSeed.KeyPress(ui.Ctrl, ui.KeyA)
+	ttSeed.KeyPress(0, ui.KeyBackspace)
+	ttSeed.Frame()
+	if !ttSeed.HasText("稀释倍数必须大于 0") {
+		t.Fatalf("expected transient invalid error after clearing dilution_factor, got %v", ttSeed.Texts())
+	}
+	ttSeed.Type("2")
+	ttSeed.Frame()
+	if seedSt.CountInput.DilutionFactor != 2 {
+		t.Fatalf("expected DilutionFactor=2 after typing with preserved focus, got %v (texts=%v)",
+			seedSt.CountInput.DilutionFactor, ttSeed.Texts())
+	}
+	if !ttSeed.HasText("66.0 µL 细胞悬液") {
+		t.Fatalf("expected live seeding output 66.0 uL after typing 2, got %v", ttSeed.Texts())
+	}
+
+	ratioSt := NewRatioPrepBlockState("工作液配制", "母液", "缓冲液",
+		scimath.RatioDilutionInput{RatioDenom: 10, VolumePerTargetUL: 100, TargetCount: 21, OveragePct: 10},
+	)
+	ratioSt.ID = "focus-r1"
+	ratioSt.SourceMode = "manual"
+
+	ttRatio := ui.NewTesterWith(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing12))).Children(func() {
+			RenderRatioPrepContent(tok, ratioSt, false)
+		})
+	}, 900, 420, ui.TesterOptions{})
+	ttRatio.Frame()
+
+	rLbl, ok := ttRatio.Find("稀释比例 1 :")
+	if !ok {
+		t.Fatalf("missing 稀释比例 1 : label")
+	}
+	var ratioBox ui.Rect
+	for _, info := range ttRatio.AccessAll() {
+		if info.Offscreen || info.Role != ui.RoleTextField {
+			continue
+		}
+		b := info.Bounds
+		if b.X > rLbl.X && b.Y >= rLbl.Y-16 && b.Y <= rLbl.Y+rLbl.H+16 {
+			ratioBox = b
+			break
+		}
+	}
+	if ratioBox.W <= 0 {
+		t.Fatalf("failed to find ratio-denom input box")
+	}
+	ttRatio.ClickAt(ui.Point{X: ratioBox.X + ratioBox.W*0.5, Y: ratioBox.Y + ratioBox.H*0.5})
+	ttRatio.Frame()
+	ttRatio.KeyPress(ui.Ctrl, ui.KeyA)
+	ttRatio.KeyPress(0, ui.KeyBackspace)
+	ttRatio.Frame()
+	ttRatio.Type("50")
+	ttRatio.Frame()
+	if ratioSt.Input.RatioDenom != 50 {
+		t.Fatalf("expected RatioDenom=50 after clearing and typing, got %v", ratioSt.Input.RatioDenom)
+	}
+	if !ttRatio.HasText("46.2 µL") || !ttRatio.HasText("2.264 mL") {
+		t.Fatalf("expected 46.2 uL / 2.264 mL for 1:50, got %v", ttRatio.Texts())
+	}
+}
