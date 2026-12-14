@@ -23,7 +23,7 @@ func TestBuiltinCapabilityCatalogAndJSON(t *testing.T) {
 		t.Fatal("CapabilityCatalogJSON produced invalid JSON")
 	}
 
-	for _, name := range []string{"manuscript", "canvas", "overlay", "ratio_bar", "vessel", "calculator", "group_table"} {
+	for _, name := range []string{"manuscript", "canvas", "overlay", "ratio_bar", "vessel", "calculator", "group_table", "plate_heatmap", "serial_dilution", "standard_curve", "dose_response", "data_table"} {
 		b, err := ComponentSchemaJSON(name)
 		if err != nil {
 			t.Fatalf("ComponentSchemaJSON(%q): %v", name, err)
@@ -186,5 +186,25 @@ func TestUpdateComponentAndParentOf(t *testing.T) {
 	}
 	if sc.Spec.Components[1].Label != "Alpha" {
 		t.Fatalf("expected label restored to Alpha after undo, got %q", sc.Spec.Components[1].Label)
+	}
+}
+
+func TestWave2CatalogEntries(t *testing.T) {
+	cat := BuiltinCapabilityCatalog()
+	byName := map[string]ComponentCapability{}
+	for _, c := range cat.Components {
+		byName[c.Name] = c
+	}
+	for _, name := range []string{"plate_heatmap", "serial_dilution", "standard_curve", "dose_response", "data_table"} {
+		if !validComponentTypeSet[name] {
+			t.Fatalf("validComponentTypes missing %q", name)
+		}
+		c, ok := byName[name]
+		if !ok {
+			t.Fatalf("catalog missing component %q", name)
+		}
+		if len(c.RequiredProps) == 0 || len(c.OptionalProps) == 0 || len(c.Bindings) == 0 || len(c.Example) == 0 {
+			t.Fatalf("wave2 component %q incomplete: %+v", name, c)
+		}
 	}
 }

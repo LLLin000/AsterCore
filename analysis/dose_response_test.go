@@ -1,0 +1,112 @@
+package analysis
+
+import (
+	"math"
+	"testing"
+)
+
+func drApprox(t *testing.T, name string, got, want, tol float64) {
+	t.Helper()
+	if math.Abs(got-want) > tol {
+		t.Fatalf("%s got %v want %v tol %v", name, got, want, tol)
+	}
+}
+
+func TestDoseResponseIC50RecoveryAndSummary(t *testing.T) {
+	gen := func(d float64) float64 { return 5 + (105-5)/(1+math.Pow(d/3, 1.2)) }
+	var pts []DosePoint
+	for _, d := range []float64{0.1, 0.3, 1, 3, 10, 30, 100} {
+		pts = append(pts,
+			DosePoint{Dose: d, Response: gen(d), Group: "drug", Replicate: 1},
+			DosePoint{Dose: d, Response: gen(d), Group: "drug", Replicate: 2})
+	}
+	// Excluded / other-group noise must not affect summary.
+	pts = append(pts, DosePoint{Dose: 3, Response: 9999, Group: "drug", Excluded: true})
+	pts = append(pts, DosePoint{Dose: 3, Response: 0, Group: "other"})
+	r := AnalyzeDoseResponse(pts, "drug")
+	if !r.Converged || r.IC50 == nil {
+		t.Fatalf("not converged %+v", r)
+	}
+	drApprox(t, "IC50", *r.IC50, 3, 1e-2)
+	drApprox(t, "Top", r.Top, 105, 1e-1)
+	drApprox(t, "Bottom", r.Bottom, 5, 1e-1)
+	if len(r.Summary) != 7 {
+		t.Fatalf("summary len %d", len(r.Summary))
+	}
+	for _, s := range r.Summary {
+		if s.N != 2 || s.FittedResponse == nil {
+			t.Fatalf("summary %+v", s)
+		}
+		drApprox(t, "fitted", *s.FittedResponse, gen(s.Dose), 1e-1)
+	}
+}
+
+func TestDoseResponseFlatAndInsufficientNeverFabricate(t *testing.T) {
+	var flat []DosePoint
+	for _, d := range []float64{0.1, 1, 10, 100} {
+		flat = append(flat, DosePoint{Dose: d, Response: 50, Group: "g"})
+	}
+	r := AnalyzeDoseResponse(flat, "g")
+	if r.Converged || r.IC50 != nil || r.ConvergenceError == "" {
+		t.Fatalf("flat must not fabricate: %+v", r)
+	}
+	if len(r.Summary) != 4 {
+		t.Fatalf("flat summary still aggregated: %+v", r.Summary)
+	}
+	// Only 3 distinct positive doses, however dynamic.
+	gen := func(d float64) float64 { return 5 + 100/(1+math.Pow(d/3, 1.2)) }
+	var few []DosePoint
+	for _, d := range []float64{0.1, 3, 100} {
+		few = append(few, DosePoint{Dose: d, Response: gen(d), Group: "g"})
+	}
+	r2 := AnalyzeDoseResponse(few, "g")
+	if r2.Converged || r2.IC50 != nil || r2.ConvergenceError == "" {
+		t.Fatalf("insufficient %+v", r2)
+	}
+}
+
+func TestDoseResponseSummaryExactSDSEM(t *testing.T) {
+	pts := []DosePoint{
+		{Dose: 1, Response: 10, Group: "g"}, {Dose: 1, Response: 20, Group: "g"}, {Dose: 1, Response: 30, Group: "g"},
+		{Dose: 1, Response: 999, Group: "g", Excluded: true},
+		{Dose: math.NaN(), Response: 1, Group: "g"},
+	}
+	r := AnalyzeDoseResponse(pts, "g")
+	if len(r.Summary) != 1 {
+		t.Fatalf("summary %+v", r.Summary)
+	}
+	s := r.Summary[0]
+	if s.N != 3 {
+		t.Fatalf("N %d", s.N)
+	}
+	drApprox(t, "mean", s.Mean, 20, 1e-12)
+	drApprox(t, "sd", s.SD, 10, 1e-12)
+	drApprox(t, "sem", s.SEM, 10/math.Sqrt(3), 1e-12)
+}
+
+func TestAggregateTimeSeriesExactAndSorted(t *testing.T) {
+	pts := []TimeSeriesPoint{
+		{Group: "B", Time: 0, TimeUnit: "min", Value: 1},
+		{Group: "A", Time: 10, TimeUnit: "min", Value: 6},
+		{Group: "A", Time: 10, TimeUnit: "min", Value: 2},
+		{Group: "A", Time: 10, TimeUnit: "min", Value: 4},
+		{Group: "A", Time: 0, TimeUnit: "min", Value: 5},
+		{Group: "A", Time: 10, TimeUnit: "min", Value: 999, Excluded: true},
+		{Group: "A", Time: 10, TimeUnit: "min", Value: math.Inf(1)},
+	}
+	out := AggregateTimeSeries(pts)
+	if len(out) != 3 {
+		t.Fatalf("out %+v", out)
+	}
+	if out[0].Group != "A" || out[0].Time != 0 || out[1].Group != "A" || out[1].Time != 10 || out[2].Group != "B" {
+		t.Fatalf("order %+v", out)
+	}
+	if out[1].N != 3 {
+		t.Fatalf("N %+v", out[1])
+	}
+	drApprox(t, "mean", out[1].Mean, 4, 1e-12)
+	drApprox(t, "sd", out[1].SD, 2, 1e-12)
+	drApprox(t, "sem", out[1].SEM, 2/math.Sqrt(3), 1e-12)
+	drApprox(t, "singleton sd", out[0].SD, 0, 1e-12)
+	drApprox(t, "singleton sem", out[0].SEM, 0, 1e-12)
+}

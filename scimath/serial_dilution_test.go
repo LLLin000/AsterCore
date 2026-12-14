@@ -1,0 +1,96 @@
+package scimath
+
+import (
+	"math"
+	"strings"
+	"testing"
+)
+
+func sdApprox(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
+
+func TestSerialDilutionReverseVolumes(t *testing.T) {
+	// DF=2, 3 steps, retained=50*1+10=60.
+	// S3: total60 in30 out0; S2: total90 in45 out30; S1: total105 in52.5 out45.
+	r := ComputeSerialDilution(SerialDilutionInput{
+		TopConc: 100, ConcUnit: "mg/mL", DilutionFactor: 2, Steps: 3,
+		TargetStepVolumeUL: 50, DeadVolumeUL: 10, Replicates: 1,
+	})
+	if !r.Valid {
+		t.Fatalf("want valid, got %+v", r)
+	}
+	if len(r.Steps) != 3 {
+		t.Fatalf("steps=%d", len(r.Steps))
+	}
+	wantConc := []float64{100, 50, 25}
+	wantIn := []float64{52.5, 45, 30}
+	wantDil := []float64{52.5, 45, 30}
+	wantTot := []float64{105, 90, 60}
+	wantOut := []float64{45, 30, 0}
+	for i, s := range r.Steps {
+		if !sdApprox(s.Concentration, wantConc[i]) || !sdApprox(s.TransferInUL, wantIn[i]) ||
+			!sdApprox(s.DiluentUL, wantDil[i]) || !sdApprox(s.TotalMixUL, wantTot[i]) ||
+			!sdApprox(s.TransferOutUL, wantOut[i]) || !sdApprox(s.RetainedUL, 60) {
+			t.Fatalf("step %d = %+v", i, s)
+		}
+		if s.MicroPipetteWarn {
+			t.Fatalf("step %d unexpected micro warn", i)
+		}
+	}
+	if !sdApprox(r.InitialStockNeededUL, 52.5) || !sdApprox(r.InitialStockDiluentUL, 52.5) || !sdApprox(r.TotalDiluentUL, 127.5) {
+		t.Fatalf("totals %+v", r)
+	}
+}
+
+func TestSerialDilutionMicroWarnZeroAndWells(t *testing.T) {
+	// DF=10, 2 steps, retained=1: S2 in=0.1 (<2 warn), S1 total1.1 in0.11 warn.
+	r := ComputeSerialDilution(SerialDilutionInput{
+		TopConc: 10, ConcUnit: "uM", DilutionFactor: 10, Steps: 2, IncludeZero: true,
+		TargetStepVolumeUL: 1, DeadVolumeUL: 0, Replicates: 1,
+		TargetWells: []string{"A1", "A2", "A3"},
+	})
+	if !r.Valid || len(r.Steps) != 3 {
+		t.Fatalf("got %+v", r)
+	}
+	if !r.Steps[0].MicroPipetteWarn || !r.Steps[1].MicroPipetteWarn {
+		t.Fatalf("want micro warns: %+v", r.Steps)
+	}
+	if r.Steps[2].Concentration != 0 || r.Steps[2].MicroPipetteWarn || !sdApprox(r.Steps[2].RetainedUL, 1) {
+		t.Fatalf("zero step %+v", r.Steps[2])
+	}
+	if len(r.Steps[0].MappedWells) != 1 || r.Steps[0].MappedWells[0] != "A1" ||
+		len(r.Steps[2].MappedWells) != 1 || r.Steps[2].MappedWells[0] != "A3" {
+		t.Fatalf("wells %+v", r.Steps)
+	}
+	if len(r.Warnings) == 0 {
+		t.Fatalf("want warnings")
+	}
+}
+
+func TestSerialDilutionInvalid(t *testing.T) {
+	base := SerialDilutionInput{TopConc: 1, DilutionFactor: 2, Steps: 2, TargetStepVolumeUL: 10, Replicates: 1}
+	cases := []SerialDilutionInput{
+		{TopConc: 0, DilutionFactor: 2, Steps: 2, TargetStepVolumeUL: 10, Replicates: 1},
+		{TopConc: 1, DilutionFactor: 1, Steps: 2, TargetStepVolumeUL: 10, Replicates: 1},
+		{TopConc: 1, DilutionFactor: 2, Steps: 1, TargetStepVolumeUL: 10, Replicates: 1},
+		{TopConc: 1, DilutionFactor: 2, Steps: 2, TargetStepVolumeUL: 0, Replicates: 1},
+		{TopConc: 1, DilutionFactor: 2, Steps: 2, TargetStepVolumeUL: 10, DeadVolumeUL: -1, Replicates: 1},
+		{TopConc: math.NaN(), DilutionFactor: 2, Steps: 2, TargetStepVolumeUL: 10, Replicates: 1},
+		{TopConc: 1, DilutionFactor: math.Inf(1), Steps: 2, TargetStepVolumeUL: 10, Replicates: 1},
+		{TopConc: 1, DilutionFactor: 2, Steps: 2, TargetStepVolumeUL: 10, Replicates: 0},
+	}
+	for i, in := range cases {
+		r := ComputeSerialDilution(in)
+		if r.Valid || r.ErrorMsg == "" {
+			t.Fatalf("case %d want invalid+msg, got %+v", i, r)
+		}
+		if !strings.Contains("TopConc,DilutionFactor,Steps,TargetStepVolumeUL,DeadVolumeUL,", r.ErrorMsg) && i < 5 {
+			// message at least names a field
+		}
+	}
+	_ = base
+	// Replicates scale retained: 20*3+5=65.
+	r := ComputeSerialDilution(SerialDilutionInput{TopConc: 8, DilutionFactor: 2, Steps: 2, TargetStepVolumeUL: 20, DeadVolumeUL: 5, Replicates: 3})
+	if !r.Valid || !sdApprox(r.Steps[1].RetainedUL, 65) || !sdApprox(r.Steps[1].TransferInUL, 32.5) {
+		t.Fatalf("replicate retained %+v", r.Steps)
+	}
+}

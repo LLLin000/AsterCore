@@ -1,0 +1,131 @@
+package analysis
+
+import (
+	"math"
+	"testing"
+)
+
+func scApprox(t *testing.T, name string, got, want, tol float64) {
+	t.Helper()
+	if math.Abs(got-want) > tol {
+		t.Fatalf("%s: got %v want %v (tol %v)", name, got, want, tol)
+	}
+}
+
+func TestStandardCurveOLSExactAndWLSWeights(t *testing.T) {
+	// Exact line y=2+3x.
+	pts := []StandardPoint{{0, 2, false}, {1, 5, false}, {2, 8, false}, {4, 14, false}}
+	fit := FitStandardCurve(pts, StandardCurveOLS)
+	if !fit.Converged {
+		t.Fatalf("not converged: %+v", fit)
+	}
+	scApprox(t, "slope", fit.Slope, 3, 1e-9)
+	scApprox(t, "intercept", fit.Intercept, 2, 1e-9)
+	scApprox(t, "R2", fit.R2, 1, 1e-9)
+	scApprox(t, "RMSE", fit.RMSE, 0, 1e-9)
+	if len(fit.Residuals) != 4 || len(fit.BackCalculated) != 4 {
+		t.Fatalf("align %+v", fit)
+	}
+	// Hand weights: points (1,1),(2,2),(3,4).
+	hand := []StandardPoint{{1, 1, false}, {2, 2, false}, {3, 4, false}}
+	ols := FitStandardCurve(hand, StandardCurveOLS)
+	scApprox(t, "ols slope", ols.Slope, 1.5, 1e-9)
+	scApprox(t, "ols intercept", ols.Intercept, -2.0/3.0, 1e-9)
+	w1 := FitStandardCurve(hand, StandardCurveWLS1X)
+	scApprox(t, "wls1/x slope", w1.Slope, 17.0/12.0, 1e-9)
+	scApprox(t, "wls1/x intercept", w1.Intercept, -0.5, 1e-9)
+	w2 := FitStandardCurve(hand, StandardCurveWLS1X2)
+	scApprox(t, "wls1/x2 slope", w2.Slope, 35.0/26.0, 1e-9)
+	// Zero/negative x excluded from weighted fit, not a crash.
+	withZero := append([]StandardPoint{{0, 99, false}}, hand...)
+	wz := FitStandardCurve(withZero, StandardCurveWLS1X)
+	if !wz.Converged {
+		t.Fatalf("wls zero guard %+v", wz)
+	}
+	scApprox(t, "wls zero-excluded slope", wz.Slope, 17.0/12.0, 1e-9)
+}
+
+func TestStandardCurve4PLRecovery(t *testing.T) {
+	gen := func(x float64) float64 {
+		return 10 + (110-10)/(1+math.Pow(x/5, 1.5))
+	}
+	var pts []StandardPoint
+	for _, x := range []float64{0.1, 0.5, 1, 5, 10, 50} {
+		pts = append(pts, StandardPoint{Concentration: x, Signal: gen(x)})
+	}
+	fit := FitStandardCurve(pts, StandardCurve4PL)
+	if !fit.Converged {
+		t.Fatalf("4PL not converged: %+v", fit)
+	}
+	scApprox(t, "EC50", fit.EC50, 5, 1e-3)
+	scApprox(t, "Hill", fit.HillSlope, 1.5, 1e-3)
+	scApprox(t, "Top", fit.Top, 110, 1e-2)
+	scApprox(t, "Bottom", fit.Bottom, 10, 1e-2)
+	scApprox(t, "LLOQ", fit.LLOQ, 0.1, 1e-9)
+	scApprox(t, "ULOQ", fit.ULOQ, 50, 1e-9)
+	// Unknown at true conc 2, DF=4.
+	unk := BackCalculateUnknowns(fit, []UnknownSampleInput{{SampleID: "u", Signal: gen(2), DilutionFactor: 4}})
+	if len(unk) != 1 || unk[0].UndilutedConc == nil {
+		t.Fatalf("unk %+v", unk)
+	}
+	scApprox(t, "undiluted", *unk[0].UndilutedConc, 2, 1e-3)
+	scApprox(t, "stock", *unk[0].StockConc, 8, 1e-2)
+	if unk[0].RangeFlag != "ok" {
+		t.Fatalf("flag %q", unk[0].RangeFlag)
+	}
+	// Beyond asymptotes (Top=110, Bottom=10).
+	bad := BackCalculateUnknowns(fit, []UnknownSampleInput{
+		{SampleID: "hi", Signal: 1000, DilutionFactor: 1},
+		{SampleID: "lo", Signal: -5, DilutionFactor: 1},
+	})
+	if bad[0].RangeFlag != "out_of_domain" || bad[0].UndilutedConc != nil ||
+		bad[1].RangeFlag != "out_of_domain" || bad[1].UndilutedConc != nil {
+		t.Fatalf("asymptote flags %+v", bad)
+	}
+}
+
+func TestStandardCurveUnknownFlagsLinear(t *testing.T) {
+	pts := []StandardPoint{{1, 5, false}, {2, 8, false}, {4, 14, false}} // y=2+3x, LLOQ1 ULOQ4
+	fit := FitStandardCurve(pts, StandardCurveOLS)
+	out := BackCalculateUnknowns(fit, []UnknownSampleInput{
+		{SampleID: "low", Signal: 3.5, DilutionFactor: 2}, // conc 0.5 < LLOQ
+		{SampleID: "high", Signal: 32, DilutionFactor: 0}, // conc 10 > ULOQ, DF0->1
+		{SampleID: "ok", Signal: 8, DilutionFactor: 3},    // conc 2
+		{SampleID: "negdf", Signal: 8, DilutionFactor: -1},
+	})
+	if out[0].RangeFlag != "<LLOQ" || out[1].RangeFlag != ">ULOQ" || out[2].RangeFlag != "ok" {
+		t.Fatalf("flags %+v", out)
+	}
+	scApprox(t, "low stock", *out[0].StockConc, 1.0, 1e-9)
+	if out[1].DilutionFactor != 1 {
+		t.Fatalf("DF0 default got %v", out[1].DilutionFactor)
+	}
+	scApprox(t, "ok stock", *out[2].StockConc, 6, 1e-9)
+	if out[3].RangeFlag != "out_of_domain" || out[3].UndilutedConc != nil {
+		t.Fatalf("negdf %+v", out[3])
+	}
+	// Not-converged fit propagates.
+	bad := BackCalculateUnknowns(StandardCurveFitResult{}, []UnknownSampleInput{{SampleID: "x", Signal: 1}})
+	if bad[0].RangeFlag != "not_converged" {
+		t.Fatalf("not_converged %+v", bad)
+	}
+}
+
+func TestStandardCurveDegenerate(t *testing.T) {
+	if f := FitStandardCurve([]StandardPoint{{1, 2, false}}, StandardCurveOLS); f.Converged || f.ErrorMsg == "" {
+		t.Fatalf("single point %+v", f)
+	}
+	if f := FitStandardCurve([]StandardPoint{{1, 5, false}, {2, 5, false}, {3, 5, false}}, StandardCurveOLS); f.Converged || f.ErrorMsg == "" {
+		t.Fatalf("constant %+v", f)
+	}
+	if f := FitStandardCurve([]StandardPoint{{1, 1, false}, {2, 2, false}, {4, 3, false}}, StandardCurve4PL); f.Converged || f.ErrorMsg == "" {
+		t.Fatalf("4PL <4 distinct %+v", f)
+	}
+	if f := FitStandardCurve([]StandardPoint{{1, 1, false}}, "bogus"); f.Converged || f.ErrorMsg == "" {
+		t.Fatalf("bogus %+v", f)
+	}
+	// All excluded.
+	if f := FitStandardCurve([]StandardPoint{{1, 1, true}, {2, 2, true}}, StandardCurveOLS); f.Converged {
+		t.Fatalf("excluded %+v", f)
+	}
+}
