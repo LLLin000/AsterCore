@@ -32,6 +32,22 @@ type PlateWellState struct {
 	Pinned  bool
 }
 
+// PlateOperationDef declares an explicit scientific operation targeting a container.
+type PlateOperationDef struct {
+	OperationID   string
+	ContainerID   string
+	DefaultScope  OperationTargetScope
+	SeededWells   []string
+	ExcludedWells []string
+	GroupIDs      []string
+}
+
+// PlateOperationContext binds containers and operations inside a single document.
+type PlateOperationContext struct {
+	Containers map[string][]PlateWellState
+	Operations map[string]PlateOperationDef
+}
+
 func parseWell(w string) (row, col int, ok bool) {
 	w = strings.ToUpper(strings.TrimSpace(w))
 	if len(w) < 2 {
@@ -66,6 +82,99 @@ func sortWells(ws []string) {
 		}
 		return ws[i] < ws[j]
 	})
+}
+
+func subtractWells(ws []string, excluded []string) []string {
+	if len(excluded) == 0 {
+		return ws
+	}
+	ex := map[string]bool{}
+	for _, w := range excluded {
+		if nw := normWell(w); nw != "" {
+			ex[nw] = true
+		}
+	}
+	out := make([]string, 0, len(ws))
+	for _, w := range ws {
+		if !ex[normWell(w)] {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// ResolveOperationTargetInContext resolves an operation-scoped target against explicit
+// container and operation registries rather than guessing solely from well roles.
+func ResolveOperationTargetInContext(ctx PlateOperationContext, ref OperationTargetRef) ([]string, error) {
+	var op PlateOperationDef
+	hasOp := false
+	if strings.TrimSpace(ref.OperationID) != "" && len(ctx.Operations) > 0 {
+		var ok bool
+		op, ok = ctx.Operations[ref.OperationID]
+		if !ok {
+			return nil, fmt.Errorf("unknown operation %q", ref.OperationID)
+		}
+		hasOp = true
+	}
+	containerID := strings.TrimSpace(ref.ContainerID)
+	if containerID == "" && hasOp {
+		containerID = strings.TrimSpace(op.ContainerID)
+	}
+	if containerID == "" {
+		return nil, fmt.Errorf("container id is required")
+	}
+	if hasOp && op.ContainerID != "" && ref.ContainerID != "" && op.ContainerID != ref.ContainerID {
+		return nil, fmt.Errorf("operation %q targets container %q, not %q", ref.OperationID, op.ContainerID, ref.ContainerID)
+	}
+	wells, ok := ctx.Containers[containerID]
+	if !ok {
+		return nil, fmt.Errorf("unknown container %q", containerID)
+	}
+	effective := ref
+	if effective.Scope == "" && hasOp {
+		effective.Scope = op.DefaultScope
+	}
+	if len(effective.GroupIDs) == 0 && hasOp && len(op.GroupIDs) > 0 {
+		effective.GroupIDs = append([]string(nil), op.GroupIDs...)
+	}
+	if effective.Scope == ScopeCellSeededWells && hasOp && len(op.SeededWells) > 0 {
+		existing := map[string]PlateWellState{}
+		for _, s := range wells {
+			if w := normWell(s.Well); w != "" {
+				existing[w] = s
+			}
+		}
+		seen := map[string]bool{}
+		var out []string
+		for _, raw := range op.SeededWells {
+			w := normWell(raw)
+			if _, _, pok := parseWell(w); !pok {
+				return nil, fmt.Errorf("operation %q has invalid seeded well %q", ref.OperationID, raw)
+			}
+			st, exists := existing[w]
+			if !exists {
+				return nil, fmt.Errorf("operation %q seeded well %s not found in container %s", ref.OperationID, w, containerID)
+			}
+			role := strings.ToLower(strings.TrimSpace(st.Role))
+			if role == "blank" || role == "edge_pbs" {
+				return nil, fmt.Errorf("operation %q seeded well %s has non-cell role %q", ref.OperationID, w, st.Role)
+			}
+			if !seen[w] {
+				seen[w] = true
+				out = append(out, w)
+			}
+		}
+		sortWells(out)
+		return subtractWells(out, op.ExcludedWells), nil
+	}
+	resolved, err := ResolveOperationTargetWells(wells, effective)
+	if err != nil {
+		return nil, err
+	}
+	if hasOp {
+		resolved = subtractWells(resolved, op.ExcludedWells)
+	}
+	return resolved, nil
 }
 
 // ResolveOperationTargetWells resolves an operation-scoped target to wells.
@@ -144,23 +253,39 @@ func ResolveOperationTargetWells(wells []PlateWellState, ref OperationTargetRef)
 }
 
 type ProtectedPlateSpec struct {
-	Format      int
-	Groups      []PlateLayoutGroupSpec
-	Direction   PlateLayoutDirection
-	EdgeBlank   bool
-	PinnedWells []PlateWellState
+	Format        int
+	Groups        []PlateLayoutGroupSpec
+	Direction     PlateLayoutDirection
+	EdgeBlank     bool
+	PinnedWells   []PlateWellState
+	PreviousWells []PlateWellState
+}
+
+// WellMove records a well whose group or role changed between PreviousWells and the new layout.
+type WellMove struct {
+	Well      string
+	FromGroup string
+	ToGroup   string
+	FromRole  string
+	ToRole    string
 }
 
 type LayoutDiffPreview struct {
-	HasConflict     bool
-	PreservedPinned []PlateWellState
-	AutoAssigned    map[string][]string
-	UnplacedByGroup map[string]int
-	Summary         string
+	HasConflict       bool
+	PreservedPinned   []PlateWellState
+	AutoAssigned      map[string][]string
+	UnplacedByGroup   map[string]int
+	OverPinnedByGroup map[string]int
+	Added             []PlateWellState
+	Removed           []PlateWellState
+	Moved             []WellMove
+	Preserved         []PlateWellState
+	Summary           string
 }
 
-// ComputeProtectedPlateLayout fills only non-pinned usable wells; pinned wells
-// keep their exact coordinates and are never overwritten.
+// ComputeProtectedPlateLayout fills only non-pinned usable wells for the remaining
+// group quota (planned - already pinned in that group); pinned wells keep their
+// exact coordinates, groups, and roles and are never double-allocated.
 func ComputeProtectedPlateLayout(spec ProtectedPlateSpec) (PlateLayoutPlateResult, LayoutDiffPreview) {
 	format := spec.Format
 	geom, ok := geometryForPlate(format, "", 0, 0)
@@ -183,8 +308,9 @@ func ComputeProtectedPlateLayout(spec ProtectedPlateSpec) (PlateLayoutPlateResul
 	usable := orderedUsableWells(geom, dir, edgeSet)
 
 	preview := LayoutDiffPreview{
-		AutoAssigned:    map[string][]string{},
-		UnplacedByGroup: map[string]int{},
+		AutoAssigned:      map[string][]string{},
+		UnplacedByGroup:   map[string]int{},
+		OverPinnedByGroup: map[string]int{},
 	}
 	res := PlateLayoutPlateResult{
 		PlateIndex: 1,
@@ -195,7 +321,10 @@ func ComputeProtectedPlateLayout(spec ProtectedPlateSpec) (PlateLayoutPlateResul
 		Roles:      map[string]string{},
 	}
 	pinned := map[string]bool{}
+	pinnedByGroup := map[string]int{}
+	finalWells := map[string]PlateWellState{}
 	var invalidPinned []string
+	var duplicatePinned []string
 	for _, p := range spec.PinnedWells {
 		w := normWell(p.Well)
 		r, c, pok := parseWell(w)
@@ -204,6 +333,7 @@ func ComputeProtectedPlateLayout(spec ProtectedPlateSpec) (PlateLayoutPlateResul
 			continue
 		}
 		if pinned[w] {
+			duplicatePinned = append(duplicatePinned, w)
 			continue
 		}
 		pinned[w] = true
@@ -211,7 +341,9 @@ func ComputeProtectedPlateLayout(spec ProtectedPlateSpec) (PlateLayoutPlateResul
 		cp.Well = w
 		cp.Pinned = true
 		preview.PreservedPinned = append(preview.PreservedPinned, cp)
+		finalWells[w] = cp
 		if cp.GroupID != "" {
+			pinnedByGroup[cp.GroupID]++
 			res.Groups[cp.GroupID] = append(res.Groups[cp.GroupID], w)
 		}
 		if role := strings.TrimSpace(cp.Role); role != "" {
@@ -227,11 +359,18 @@ func ComputeProtectedPlateLayout(spec ProtectedPlateSpec) (PlateLayoutPlateResul
 	}
 	cursor := 0
 	for _, g := range spec.Groups {
-		rep := g.Replicates
-		if rep < 1 {
-			rep = 1
+		planned := g.Replicates
+		if planned < 1 {
+			planned = 1
 		}
-		for i := 0; i < rep; i++ {
+		already := pinnedByGroup[g.ID]
+		if already > planned {
+			preview.OverPinnedByGroup[g.ID] = already - planned
+			preview.HasConflict = true
+			continue
+		}
+		need := planned - already
+		for i := 0; i < need; i++ {
 			if cursor >= len(remaining) {
 				preview.UnplacedByGroup[g.ID]++
 				continue
@@ -243,8 +382,60 @@ func ComputeProtectedPlateLayout(spec ProtectedPlateSpec) (PlateLayoutPlateResul
 			if g.Role != "" {
 				res.Roles[w] = g.Role
 			}
+			finalWells[w] = PlateWellState{
+				Well:    w,
+				GroupID: g.ID,
+				Role:    g.Role,
+				Pinned:  false,
+			}
 		}
 	}
+	// True before/after diff against PreviousWells (if supplied).
+	prevMap := map[string]PlateWellState{}
+	for _, pw := range spec.PreviousWells {
+		w := normWell(pw.Well)
+		if w == "" {
+			continue
+		}
+		pw.Well = w
+		prevMap[w] = pw
+	}
+	allWellKeys := make([]string, 0, len(finalWells)+len(prevMap))
+	seenKey := map[string]bool{}
+	for w := range finalWells {
+		seenKey[w] = true
+		allWellKeys = append(allWellKeys, w)
+	}
+	for w := range prevMap {
+		if !seenKey[w] {
+			seenKey[w] = true
+			allWellKeys = append(allWellKeys, w)
+		}
+	}
+	sortWells(allWellKeys)
+	for _, w := range allWellKeys {
+		cur, inCur := finalWells[w]
+		prev, inPrev := prevMap[w]
+		switch {
+		case inCur && !inPrev:
+			preview.Added = append(preview.Added, cur)
+		case !inCur && inPrev:
+			preview.Removed = append(preview.Removed, prev)
+		case inCur && inPrev:
+			if cur.GroupID != prev.GroupID || strings.TrimSpace(cur.Role) != strings.TrimSpace(prev.Role) {
+				preview.Moved = append(preview.Moved, WellMove{
+					Well:      w,
+					FromGroup: prev.GroupID,
+					ToGroup:   cur.GroupID,
+					FromRole:  prev.Role,
+					ToRole:    cur.Role,
+				})
+			} else {
+				preview.Preserved = append(preview.Preserved, cur)
+			}
+		}
+	}
+
 	// Counts by final role/assignment.
 	assigned := map[string]bool{}
 	for _, ws := range res.Groups {
@@ -262,7 +453,7 @@ func ComputeProtectedPlateLayout(spec ProtectedPlateSpec) (PlateLayoutPlateResul
 			res.SampleWells++
 		}
 	}
-	if len(invalidPinned) > 0 {
+	if len(invalidPinned) > 0 || len(duplicatePinned) > 0 || len(preview.OverPinnedByGroup) > 0 {
 		preview.HasConflict = true
 	}
 	unplacedTotal := 0
@@ -275,7 +466,21 @@ func ComputeProtectedPlateLayout(spec ProtectedPlateSpec) (PlateLayoutPlateResul
 	if len(invalidPinned) > 0 {
 		fmt.Fprintf(&b, "; invalid pinned wells ignored: %s", strings.Join(invalidPinned, ","))
 	}
-	if preview.HasConflict && unplacedTotal > 0 {
+	if len(duplicatePinned) > 0 {
+		fmt.Fprintf(&b, "; duplicate pinned wells ignored: %s", strings.Join(duplicatePinned, ","))
+	}
+	if len(preview.OverPinnedByGroup) > 0 {
+		keys := make([]string, 0, len(preview.OverPinnedByGroup))
+		for k := range preview.OverPinnedByGroup {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		fmt.Fprintf(&b, "; over-pinned groups:")
+		for _, k := range keys {
+			fmt.Fprintf(&b, " %s=+%d", k, preview.OverPinnedByGroup[k])
+		}
+	}
+	if unplacedTotal > 0 {
 		fmt.Fprintf(&b, "; %d planned wells unplaced (capacity exceeded), pinned wells untouched:", unplacedTotal)
 		keys := make([]string, 0, len(preview.UnplacedByGroup))
 		for k := range preview.UnplacedByGroup {
@@ -286,7 +491,10 @@ func ComputeProtectedPlateLayout(spec ProtectedPlateSpec) (PlateLayoutPlateResul
 			fmt.Fprintf(&b, " %s=%d", k, preview.UnplacedByGroup[k])
 		}
 	} else if !preview.HasConflict {
-		fmt.Fprintf(&b, "; all %d group wells placed in %d auto-assigned wells", cursor, cursor)
+		fmt.Fprintf(&b, "; auto-assigned %d additional wells", cursor)
+	}
+	if len(spec.PreviousWells) > 0 {
+		fmt.Fprintf(&b, " (diff: +%d -%d ~%d =%d)", len(preview.Added), len(preview.Removed), len(preview.Moved), len(preview.Preserved))
 	}
 	preview.Summary = b.String()
 	return res, preview

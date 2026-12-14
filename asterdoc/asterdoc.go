@@ -42,9 +42,10 @@ type Plate struct {
 	Samples    map[string]string              `yaml:"samples,omitempty" json:"samples,omitempty"`
 	Replicates map[string]int                 `yaml:"replicates,omitempty" json:"replicates,omitempty"`
 	Roles         map[string]string              `yaml:"roles,omitempty" json:"roles,omitempty"`
-	Factors       map[string]map[string]string   `yaml:"factors,omitempty" json:"factors,omitempty"`
-	Layers        map[string]map[string]string   `yaml:"layers,omitempty" json:"layers,omitempty"`
-	ExcludedWells []string                       `yaml:"excluded_wells,omitempty" json:"excluded_wells,omitempty"`
+	Factors       map[string]map[string]string `yaml:"factors,omitempty" json:"factors,omitempty"`
+	Layers        map[string]map[string]string `yaml:"layers,omitempty" json:"layers,omitempty"`
+	ExcludedWells []string                     `yaml:"excluded_wells,omitempty" json:"excluded_wells,omitempty"`
+	PinnedWells   []string                     `yaml:"pinned_wells,omitempty" json:"pinned_wells,omitempty"`
 }
 
 // Document is a parsed AsterML source. Source is always the canonical text;

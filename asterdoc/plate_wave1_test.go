@@ -101,3 +101,125 @@ func TestW1Golden_DeterministicSuite(t *testing.T) {
 		}
 	}
 }
+
+func TestProtectedPlateLayout_NoDoubleAllocationForPinnedGroupWells(t *testing.T) {
+	// Scenario: Ctrl plans 6 wells (bio_n=2 * tech=3), DrugA plans 6, DrugB plans 6 (18 total).
+	// User already pinned 2 Ctrl wells (B2, B3) and 3 Blank wells (H10..H12).
+	// Protected Auto-Fill MUST assign only 4 more Ctrl wells (total Ctrl = 6, NOT 8).
+	pins := []PlateWellState{
+		{Well: "B2", GroupID: "ctrl", Role: "control", Pinned: true},
+		{Well: "B3", GroupID: "ctrl", Role: "control", Pinned: true},
+		{Well: "H10", GroupID: "blank", Role: "blank", Pinned: true},
+		{Well: "H11", GroupID: "blank", Role: "blank", Pinned: true},
+		{Well: "H12", GroupID: "blank", Role: "blank", Pinned: true},
+	}
+	prev := []PlateWellState{
+		{Well: "B2", GroupID: "ctrl", Role: "control", Pinned: true},
+		{Well: "B3", GroupID: "ctrl", Role: "control", Pinned: true},
+		{Well: "C2", GroupID: "old_grp", Role: "treatment", Pinned: false},
+		{Well: "D2", GroupID: "drug_a", Role: "treatment", Pinned: false},
+		{Well: "H10", GroupID: "blank", Role: "blank", Pinned: true},
+		{Well: "H11", GroupID: "blank", Role: "blank", Pinned: true},
+		{Well: "H12", GroupID: "blank", Role: "blank", Pinned: true},
+	}
+	groups := []PlateLayoutGroupSpec{
+		{ID: "ctrl", Role: "control", Replicates: 6},
+		{ID: "drug_a", Role: "treatment", Replicates: 6},
+		{ID: "drug_b", Role: "treatment", Replicates: 6},
+	}
+	res, diff := ComputeProtectedPlateLayout(ProtectedPlateSpec{
+		Format:        96,
+		Groups:        groups,
+		Direction:     LayoutRowMajor,
+		EdgeBlank:     true,
+		PinnedWells:   pins,
+		PreviousWells: prev,
+	})
+	if diff.HasConflict {
+		t.Fatalf("unexpected conflict: %+v", diff)
+	}
+	if got := len(res.Groups["ctrl"]); got != 6 {
+		t.Fatalf("ctrl total wells = %d (%v), want 6 (2 pinned + 4 auto)", got, res.Groups["ctrl"])
+	}
+	if got := len(diff.AutoAssigned["ctrl"]); got != 4 {
+		t.Fatalf("ctrl auto-assigned = %d, want 4", got)
+	}
+	if res.SampleWells != 18 || res.BlankWells != 3 {
+		t.Fatalf("sample=%d blank=%d, want 18 sample and 3 blank", res.SampleWells, res.BlankWells)
+	}
+	if len(diff.Added) == 0 || len(diff.Moved) == 0 || len(diff.Preserved) != 5 {
+		t.Fatalf("expected non-empty Added/Moved and 5 Preserved in diff, got added=%d removed=%d moved=%d preserved=%d",
+			len(diff.Added), len(diff.Removed), len(diff.Moved), len(diff.Preserved))
+	}
+
+	// Over-pinned group: 4 pinned wells for a group needing 3 -> auto-assign 0 and report conflict.
+	overPins := []PlateWellState{
+		{Well: "B2", GroupID: "ctrl", Role: "control", Pinned: true},
+		{Well: "B3", GroupID: "ctrl", Role: "control", Pinned: true},
+		{Well: "B4", GroupID: "ctrl", Role: "control", Pinned: true},
+		{Well: "B5", GroupID: "ctrl", Role: "control", Pinned: true},
+	}
+	_, overDiff := ComputeProtectedPlateLayout(ProtectedPlateSpec{
+		Format:      96,
+		Groups:      []PlateLayoutGroupSpec{{ID: "ctrl", Role: "control", Replicates: 3}},
+		PinnedWells: overPins,
+	})
+	if !overDiff.HasConflict || overDiff.OverPinnedByGroup["ctrl"] != 1 || len(overDiff.AutoAssigned["ctrl"]) != 0 {
+		t.Fatalf("expected OverPinnedByGroup=1 and 0 auto-assigned, got %+v", overDiff)
+	}
+}
+
+func TestResolveOperationTargetInContext_AndParametricMatrix(t *testing.T) {
+	ctx := PlateOperationContext{
+		Containers: map[string][]PlateWellState{
+			"plate-main": {
+				{Well: "B2", GroupID: "ctrl", Role: "control"},
+				{Well: "B3", GroupID: "ctrl", Role: "control"},
+				{Well: "B4", GroupID: "drug1", Role: "treatment"},
+				{Well: "B5", GroupID: "drug1", Role: "treatment"},
+				{Well: "H11", GroupID: "blank", Role: "blank"},
+			},
+		},
+		Operations: map[string]PlateOperationDef{
+			"seed-op": {
+				OperationID:   "seed-op",
+				ContainerID:   "plate-main",
+				DefaultScope:  ScopeCellSeededWells,
+				SeededWells:   []string{"B2", "B3", "B4"},
+				ExcludedWells: []string{"B3"},
+			},
+		},
+	}
+	// Unknown container / operation rejected
+	if _, err := ResolveOperationTargetInContext(ctx, OperationTargetRef{ContainerID: "missing", Scope: ScopeCellSeededWells}); err == nil {
+		t.Fatalf("expected error for unknown container")
+	}
+	if _, err := ResolveOperationTargetInContext(ctx, OperationTargetRef{ContainerID: "plate-main", OperationID: "missing-op", Scope: ScopeCellSeededWells}); err == nil {
+		t.Fatalf("expected error for unknown operation")
+	}
+	// Valid operation resolves explicit SeededWells minus ExcludedWells -> B2, B4 (not B5!)
+	got, err := ResolveOperationTargetInContext(ctx, OperationTargetRef{ContainerID: "plate-main", OperationID: "seed-op"})
+	if err != nil || len(got) != 2 || got[0] != "B2" || got[1] != "B4" {
+		t.Fatalf("expected [B2 B4], got %v, err=%v", got, err)
+	}
+	// Parametric layout sweep across 2..5 groups, bio_n 1..3, tech 1..3
+	for numGroups := 2; numGroups <= 5; numGroups++ {
+		for bioN := 1; bioN <= 3; bioN++ {
+			for tech := 1; tech <= 3; tech++ {
+				var gSpecs []PlateLayoutGroupSpec
+				for i := 0; i < numGroups; i++ {
+					role := "treatment"
+					if i == 0 {
+						role = "control"
+					}
+					gSpecs = append(gSpecs, PlateLayoutGroupSpec{ID: fmt.Sprintf("g%d", i+1), Role: role, Replicates: bioN * tech})
+				}
+				layout, diff := ComputeProtectedPlateLayout(ProtectedPlateSpec{Format: 96, Groups: gSpecs, EdgeBlank: true})
+				want := numGroups * bioN * tech
+				if diff.HasConflict || layout.SampleWells != want {
+					t.Fatalf("sweep (%d,%d,%d) sample=%d want=%d conflict=%v", numGroups, bioN, tech, layout.SampleWells, want, diff.HasConflict)
+				}
+			}
+		}
+	}
+}
