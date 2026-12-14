@@ -1,0 +1,320 @@
+package vizui
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/LLLin000/AsterCore/scimath"
+	"github.com/LLLin000/AsterUI/tokens"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+type SerialDilutionStepSpec struct {
+	Index            int
+	Label            string
+	Concentration    float64
+	TransferUL       float64
+	DiluentUL        float64
+	RetainedUL       float64
+	MicroPipetteWarn bool
+	MappedWells      []string
+}
+
+// alias field names used in spec prose: TransferInUL == TransferUL
+func (s SerialDilutionStepSpec) TransferInUL() float64 { return s.TransferUL }
+
+type SerialDilutionBlockState struct {
+	Title          string
+	TopConc        float64
+	ConcUnit       string
+	DilutionFactor float64
+	StepCount      int
+	StepVolumeUL   float64
+	DeadVolumeUL   float64
+	IncludeZero    bool
+	Density        string
+	Steps          []SerialDilutionStepSpec
+	ValidationErr  string
+	ReadOnly       bool
+	Rev            *ui.Signal[uint64]
+	OnChange       func()
+
+	topDraft    *ui.Signal[string]
+	factorDraft *ui.Signal[string]
+	stepsDraft  *ui.Signal[string]
+	volDraft    *ui.Signal[string]
+	deadDraft   *ui.Signal[string]
+	unitDraft   *ui.Signal[string]
+}
+
+const serialMicroWarnUL = 2.0
+
+// ComputeSerialDilutionSteps delegates directly to the authoritative scimath reverse
+// ladder solver (scimath.ComputeSerialDilution) so design & UI never diverge.
+func ComputeSerialDilutionSteps(topConc, factor float64, stepCount int, stepVolUL, deadVolUL float64, includeZero bool) ([]SerialDilutionStepSpec, string) {
+	if stepCount < 2 || stepCount > 12 {
+		return nil, "步数须为 2–12"
+	}
+	res := scimath.ComputeSerialDilution(scimath.SerialDilutionInput{
+		TopConc:            topConc,
+		DilutionFactor:     factor,
+		Steps:              stepCount,
+		IncludeZero:        includeZero,
+		TargetStepVolumeUL: stepVolUL,
+		DeadVolumeUL:       deadVolUL,
+		Replicates:         1,
+	})
+	if !res.Valid {
+		return nil, res.ErrorMsg
+	}
+	steps := make([]SerialDilutionStepSpec, 0, len(res.Steps))
+	for _, st := range res.Steps {
+		steps = append(steps, SerialDilutionStepSpec{
+			Index:            st.Index,
+			Label:            st.Label,
+			Concentration:    st.Concentration,
+			TransferUL:       st.TransferInUL,
+			DiluentUL:        st.DiluentUL,
+			RetainedUL:       st.RetainedUL,
+			MicroPipetteWarn: st.MicroPipetteWarn,
+			MappedWells:      append([]string(nil), st.MappedWells...),
+		})
+	}
+	return steps, ""
+}
+
+func NewSerialDilutionBlockState(title string, topConc, factor float64, stepCount int, stepVolUL float64) *SerialDilutionBlockState {
+	if strings.TrimSpace(title) == "" {
+		title = "系列稀释"
+	}
+	st := &SerialDilutionBlockState{
+		Title: title, TopConc: topConc, ConcUnit: "ng/mL", DilutionFactor: factor,
+		StepCount: stepCount, StepVolumeUL: stepVolUL, Density: "body",
+		Rev: ui.NewSignal(uint64(1)),
+	}
+	st.ensureDrafts()
+	st.Recompute()
+	return st
+}
+
+func (st *SerialDilutionBlockState) ensureDrafts() {
+	if st.Rev == nil {
+		st.Rev = ui.NewSignal(uint64(1))
+	}
+	if st.topDraft == nil {
+		st.topDraft = ui.NewSignal(formatFloatCleanZero(st.TopConc))
+	}
+	if st.factorDraft == nil {
+		st.factorDraft = ui.NewSignal(formatFloatCleanZero(st.DilutionFactor))
+	}
+	if st.stepsDraft == nil {
+		st.stepsDraft = ui.NewSignal(strconv.Itoa(st.StepCount))
+	}
+	if st.volDraft == nil {
+		st.volDraft = ui.NewSignal(formatFloatCleanZero(st.StepVolumeUL))
+	}
+	if st.deadDraft == nil {
+		st.deadDraft = ui.NewSignal(formatFloatCleanZero(st.DeadVolumeUL))
+	}
+	if st.unitDraft == nil {
+		u := st.ConcUnit
+		if u == "" {
+			u = "ng/mL"
+		}
+		st.unitDraft = ui.NewSignal(u)
+	}
+}
+
+func (st *SerialDilutionBlockState) Recompute() {
+	steps, errStr := ComputeSerialDilutionSteps(st.TopConc, st.DilutionFactor, st.StepCount, st.StepVolumeUL, st.DeadVolumeUL, st.IncludeZero)
+	st.Steps = steps
+	st.ValidationErr = errStr
+}
+
+func (st *SerialDilutionBlockState) HasMicroWarn() bool {
+	for _, s := range st.Steps {
+		if s.MicroPipetteWarn {
+			return true
+		}
+	}
+	return false
+}
+
+func (st *SerialDilutionBlockState) notify() {
+	st.Recompute()
+	bumpRev(st.Rev)
+	if st.OnChange != nil {
+		st.OnChange()
+	}
+}
+
+func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, mobile bool) ui.Element {
+	if st == nil {
+		return ui.Column()
+	}
+	st.ensureDrafts()
+	if st.Density == "" {
+		st.Density = "body"
+	}
+	density := normalizeDensityTier(st.Density)
+	// normalizeDensityTier may map to other names; treat micro/compact as compact density visually
+	compact := density == "micro" || density == "compact" || st.Density == "micro" || st.Density == "compact"
+
+	return ui.Column().Key("w2-serial-dilution").Style(
+		s.Width(s.Fill), s.Radius(float32(tok.PanelRadius)), s.Background(tok.Surface),
+		s.BorderWidth(1), s.BorderColor(tok.BorderSubtle),
+		s.Padding(float32(tok.Spacing16)), s.Gap(float32(tok.Spacing12)),
+	).Children(func() {
+		wave1Show(st.Rev, func() {
+			title := st.Title
+			if title == "" {
+				title = "系列稀释"
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.TextColor(tok.Text))
+				ui.Spacer()
+				if st.DilutionFactor > 0 {
+					ui.Text(fmt.Sprintf("1:%s", formatFloatCleanZero(st.DilutionFactor))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+				}
+				if st.HasMicroWarn() {
+					wave1StatusBadge(tok, "< 2 µL", "warning")
+				}
+			})
+
+			if st.ValidationErr != "" {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.DangerBg), s.BorderWidth(1), s.BorderColor(tok.Danger)).Children(func() {
+					ui.Text(st.ValidationErr).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.DangerText))
+				})
+			}
+			if st.HasMicroWarn() {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.WarningBg), s.BorderWidth(1), s.BorderColor(tok.Warning)).Children(func() {
+					ui.Text("微体积警报 (< 2 µL)").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Bold), s.TextColor(tok.WarningText))
+					ui.Text("移液体积过小，误差显著放大，请改用中间稀释。").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.WarningText))
+				})
+			}
+
+			if !st.ReadOnly {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+					field := func(label string, sig *ui.Signal[string], apply func(string)) {
+						ui.Text(label).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
+						wave1CompactInput("w2-serial:"+label, sig, "", float32(tok.Spacing48)+float32(tok.Spacing24), tok, func(v string) {
+							apply(v)
+							st.notify()
+						})
+					}
+					field("起始浓度", st.topDraft, func(v string) {
+						if f, e := strconv.ParseFloat(strings.TrimSpace(v), 64); e == nil {
+							st.TopConc = f
+						}
+					})
+					field("稀释倍数", st.factorDraft, func(v string) {
+						if f, e := strconv.ParseFloat(strings.TrimSpace(v), 64); e == nil {
+							st.DilutionFactor = f
+						}
+					})
+					field("步数", st.stepsDraft, func(v string) {
+						if n, e := strconv.Atoi(strings.TrimSpace(v)); e == nil {
+							st.StepCount = n
+						}
+					})
+					field("每步 µL", st.volDraft, func(v string) {
+						if f, e := strconv.ParseFloat(strings.TrimSpace(v), 64); e == nil {
+							st.StepVolumeUL = f
+						}
+					})
+					field("死体积 µL", st.deadDraft, func(v string) {
+						if f, e := strconv.ParseFloat(strings.TrimSpace(v), 64); e == nil {
+							st.DeadVolumeUL = f
+						}
+					})
+					// density pills
+					for _, d := range []string{"micro", "compact", "body", "operate"} {
+						lbl := d
+						wave1PillKey(tok, "w2-serial:density:"+d, lbl, st.Density == d, func() {
+							dd := d
+							st.Density = dd
+							bumpRev(st.Rev)
+							if st.OnChange != nil {
+								st.OnChange()
+							}
+						})
+					}
+					wave1PillKey(tok, "w2-serial:include-zero", "含空白", st.IncludeZero, func() {
+						st.IncludeZero = !st.IncludeZero
+						st.notify()
+					})
+				})
+			}
+
+			// Ladder
+			top := st.TopConc
+			if len(st.Steps) == 0 {
+				ui.Text("暂无梯度").Style(s.FontSize(float32(tok.TextBody)), s.TextColor(tok.TextMuted))
+			}
+			for idx, step := range st.Steps {
+				stp := step
+				_ = idx
+				frac := 0.0
+				if top > 0 && stp.Concentration > 0 {
+					frac = stp.Concentration / top
+				}
+				barFrac := frac
+				if barFrac < 0.04 && stp.Concentration > 0 {
+					barFrac = 0.04
+				}
+				if stp.Label == "Blank" {
+					barFrac = 0.02
+				}
+				ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(mobile), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+						ui.Text(stp.Label).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.Width(float32(tok.Spacing48)), s.SingleLine(true))
+						concText := formatFloatCleanZero(stp.Concentration) + " " + st.ConcUnit
+						if stp.Label == "Blank" {
+							concText = "0 " + st.ConcUnit
+						}
+						ui.Text(concText).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.MinWidth(float32(tok.Spacing48)*2), s.SingleLine(true))
+						if !compact {
+							ui.Text(fmt.Sprintf("移入 %s µL", formatFloatCleanZero(stp.TransferUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+							ui.Text(fmt.Sprintf("稀释液 %s µL", formatFloatCleanZero(stp.DiluentUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+							ui.Text(fmt.Sprintf("保留 %s µL", formatFloatCleanZero(stp.RetainedUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+						}
+						if len(stp.MappedWells) > 0 {
+							ui.Text(strings.Join(stp.MappedWells, ",")).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+						}
+						ui.Spacer()
+						if stp.MicroPipetteWarn {
+							wave1StatusBadge(tok, "< 2 µL", "warning")
+						}
+					})
+					// proportional bar
+					ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing12)), s.Radius(float32(tok.PillRadius)), s.Background(tok.Elevated), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle)).Draw(func(p *ui.Painter, r ui.Rect) {
+						w := r.W * float32(barFrac)
+						if w < float32(tok.Spacing4) && barFrac > 0 {
+							w = float32(tok.Spacing4)
+						}
+						col := tok.Accent.Alpha(0.75)
+						if stp.MicroPipetteWarn {
+							col = tok.Warning
+						}
+						if stp.Label == "Blank" {
+							col = tok.NeutralText.Alpha(0.4)
+						}
+						p.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, col, float32(tok.ControlRadius))
+					})
+					if idx < len(st.Steps)-1 {
+						ui.Text(fmt.Sprintf("↓ 转入 %s µL 至下一梯度", formatFloatCleanZero(stp.TransferUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+					}
+				})
+				if idx < len(st.Steps)-1 {
+					ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing4)*0.25), s.Background(tok.HairlineDivider))
+				}
+			}
+			if st.DeadVolumeUL > 0 && len(st.Steps) > 0 {
+				extra := st.DeadVolumeUL
+				ui.Text(fmt.Sprintf("死体积 %s µL · 总配制约 %s µL", formatFloatCleanZero(extra), formatFloatCleanZero(float64(len(st.Steps))*st.StepVolumeUL+extra))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
+			}
+		})
+	})
+}

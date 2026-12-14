@@ -1,0 +1,437 @@
+package vizui
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+
+	"github.com/LLLin000/AsterUI/tokens"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+type StandardCurveModelKind string
+
+const (
+	StandardCurveOLS    StandardCurveModelKind = "ols"
+	StandardCurveWLS1X  StandardCurveModelKind = "wls_1_x"
+	StandardCurveWLS1X2 StandardCurveModelKind = "wls_1_x2"
+	StandardCurve4PL    StandardCurveModelKind = "4pl"
+)
+
+type StandardPointSpec struct {
+	Label    string
+	X        float64
+	Y        float64
+	Included bool
+	Excluded bool
+}
+
+type UnknownReadoutSpec struct {
+	Label  string
+	Signal float64
+	Conc   *float64
+	Flag   string
+}
+
+type StandardCurveBlockState struct {
+	Title          string
+	Metric         string
+	Unit           string
+	Model          string
+	Converged      bool
+	ConvergenceErr string
+	R2             float64
+	RMSE           float64
+	LLOQ           float64
+	ULOQ           float64
+	EquationText   string
+	Points         []StandardPointSpec
+	Unknowns       []UnknownReadoutSpec
+	ReadOnly       bool
+	Rev            *ui.Signal[uint64]
+	OnModelChange  func(string)
+	OnTogglePoint  func(idx int)
+}
+
+func (st *StandardCurveBlockState) ensure() {
+	if st.Rev == nil {
+		st.Rev = ui.NewSignal(uint64(1))
+	}
+	if st.Model == "" {
+		st.Model = "ols"
+	}
+}
+
+func (pt StandardPointSpec) isIncluded() bool { return pt.Included && !pt.Excluded }
+
+func standardUnknownFlag(u UnknownReadoutSpec, lloq, uloq float64) string {
+	if u.Flag != "" {
+		return u.Flag
+	}
+	if u.Conc == nil {
+		return "超出量程"
+	}
+	if lloq > 0 && *u.Conc < lloq {
+		return "<LLOQ"
+	}
+	if uloq > 0 && *u.Conc > uloq {
+		return ">ULOQ"
+	}
+	return ""
+}
+
+func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mobile bool) ui.Element {
+	if st == nil {
+		return ui.Column()
+	}
+	st.ensure()
+	mid, deep, _ := editorialSteelColors(tok)
+
+	// bounds from included/all points + unknowns conc
+	minX, maxX, minY, maxY := math.Inf(1), math.Inf(-1), math.Inf(1), math.Inf(-1)
+	for _, p := range st.Points {
+		minX = math.Min(minX, p.X)
+		maxX = math.Max(maxX, p.X)
+		minY = math.Min(minY, p.Y)
+		maxY = math.Max(maxY, p.Y)
+	}
+	for _, u := range st.Unknowns {
+		if u.Conc != nil {
+			minX = math.Min(minX, *u.Conc)
+			maxX = math.Max(maxX, *u.Conc)
+		}
+		minY = math.Min(minY, u.Signal)
+		maxY = math.Max(maxY, u.Signal)
+	}
+	if math.IsInf(minX, 1) {
+		minX, maxX, minY, maxY = 0, 1, 0, 1
+	}
+	if maxX <= minX {
+		maxX = minX + 1
+	}
+	if maxY <= minY {
+		maxY = minY + 1
+	}
+	padX := (maxX - minX) * 0.08
+	padY := (maxY - minY) * 0.12
+	minX -= padX
+	maxX += padX
+	minY -= padY
+	maxY += padY
+	if minY < 0 && minY > -padY { /* keep */
+	}
+
+	// OLS fit for curve/residuals (display approx for all models)
+	var sx, sy float64
+	n := 0
+	for _, p := range st.Points {
+		if p.isIncluded() {
+			sx += p.X
+			sy += p.Y
+			n++
+		}
+	}
+	slope, intercept := 0.0, 0.0
+	if n >= 2 {
+		mx, my := sx/float64(n), sy/float64(n)
+		var num, den float64
+		for _, p := range st.Points {
+			if !p.isIncluded() {
+				continue
+			}
+			num += (p.X - mx) * (p.Y - my)
+			den += (p.X - mx) * (p.X - mx)
+		}
+		if den != 0 {
+			slope = num / den
+		}
+		intercept = my - slope*mx
+	}
+
+	return ui.Column().Key("w2-standard-curve").Style(
+		s.Width(s.Fill), s.Radius(float32(tok.PanelRadius)), s.Background(tok.Surface),
+		s.BorderWidth(1), s.BorderColor(tok.BorderSubtle),
+		s.Padding(float32(tok.Spacing16)), s.Gap(float32(tok.Spacing12)),
+	).Children(func() {
+		wave1Show(st.Rev, func() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				title := st.Title
+				if title == "" {
+					title = "标准曲线"
+				}
+				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.TextColor(tok.Text))
+				if st.Metric != "" {
+					ui.Text(st.Metric).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
+				}
+				ui.Spacer()
+				if st.Converged {
+					wave1StatusBadge(tok, "已收敛", "success")
+				} else {
+					wave1StatusBadge(tok, "未收敛", "danger")
+				}
+			})
+
+			if !st.Converged {
+				msg := "模型未收敛"
+				if st.ConvergenceErr != "" {
+					msg += " · " + st.ConvergenceErr
+				}
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.DangerBg), s.BorderWidth(1), s.BorderColor(tok.Danger)).Children(func() {
+					ui.Text(msg).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Bold), s.TextColor(tok.DangerText))
+				})
+			}
+
+			// Model pills
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				for _, m := range []struct{ id, label string }{{"ols", "OLS"}, {"wls_1_x", "1/x"}, {"wls_1_x2", "1/x²"}, {"4pl", "4PL"}} {
+					mm := m
+					wave1PillKey(tok, "w2-std:model:"+mm.id, mm.label, st.Model == mm.id, func() {
+						if st.ReadOnly {
+							return
+						}
+						st.Model = mm.id
+						if st.OnModelChange != nil {
+							st.OnModelChange(mm.id)
+						}
+						bumpRev(st.Rev)
+					})
+				}
+				ui.Spacer()
+				eq := st.EquationText
+				if eq == "" && n >= 2 {
+					eq = fmt.Sprintf("y = %s·x + %s", formatFloatCleanZero(slope), formatFloatCleanZero(intercept))
+				}
+				if eq != "" {
+					ui.Text(eq).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.SingleLine(true))
+				}
+			})
+
+			// Stats strip
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
+				ui.Text(fmt.Sprintf("R² = %.4f", st.R2)).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.FontWeight(s.Semibold), s.TextColor(tok.Text), s.SingleLine(true))
+				ui.Text(fmt.Sprintf("RMSE = %s", formatFloatCleanZero(st.RMSE))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+				rangeTxt := fmt.Sprintf("[%s – %s]", formatFloatCleanZero(st.LLOQ), formatFloatCleanZero(st.ULOQ))
+				if st.Unit != "" {
+					rangeTxt += " " + st.Unit
+				}
+				ui.Text(rangeTxt).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.AccentText), s.SingleLine(true))
+				ui.Text(fmt.Sprintf("LLOQ %s · ULOQ %s", formatFloatCleanZero(st.LLOQ), formatFloatCleanZero(st.ULOQ))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+			})
+			ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing4)*0.25), s.Background(tok.HairlineDivider))
+
+			// Scatter canvas
+			plotH := float32(tok.Spacing48) * 3
+			if mobile {
+				plotH = float32(tok.Spacing48)*2 + float32(tok.Spacing24)
+			}
+			ui.Box().Style(s.Width(s.Fill), s.Height(plotH), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Elevated), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle)).Draw(func(p *ui.Painter, r ui.Rect) {
+				padL := float32(tok.Spacing48)
+				padR := float32(tok.Spacing16)
+				padT := float32(tok.Spacing12)
+				padB := float32(tok.Spacing24)
+				pw := r.W - padL - padR
+				ph := r.H - padT - padB
+				if pw <= 20 || ph <= 20 {
+					return
+				}
+				toX := func(x float64) float32 { return r.X + padL + float32((x-minX)/(maxX-minX))*pw }
+				toY := func(y float64) float32 { return r.Y + padT + ph - float32((y-minY)/(maxY-minY))*ph }
+				// gridlines
+				for k := 0; k <= 4; k++ {
+					yt := minY + (maxY-minY)*float64(k)/4
+					yy := toY(yt)
+					p.StrokePath((&ui.Path{}).MoveTo(r.X+padL, yy).LineTo(r.X+padL+pw, yy), 1, tok.BorderSubtle.Alpha(0.6))
+					ts := p.ShapeText(formatAxisTick(yt), s.FontSize(float32(tok.TextMeta)), 0)
+					p.Text(ts, r.X+padL-float32(ts.Width)-float32(tok.Spacing4), yy-float32(ts.Height)*0.5, tok.TextMuted)
+				}
+				// LLOQ/ULOQ bands (x)
+				if st.LLOQ > minX && st.LLOQ < maxX {
+					xx := toX(st.LLOQ)
+					p.StrokePath((&ui.Path{}).MoveTo(xx, r.Y+padT).LineTo(xx, r.Y+padT+ph), 1.2, tok.Warning)
+				}
+				if st.ULOQ > minX && st.ULOQ < maxX {
+					xx := toX(st.ULOQ)
+					p.StrokePath((&ui.Path{}).MoveTo(xx, r.Y+padT).LineTo(xx, r.Y+padT+ph), 1.2, tok.Danger)
+				}
+				// axes
+				p.StrokePath((&ui.Path{}).MoveTo(r.X+padL, r.Y+padT).LineTo(r.X+padL, r.Y+padT+ph).LineTo(r.X+padL+pw, r.Y+padT+ph), 1.2, tok.BorderStrong)
+				// fit line
+				if n >= 2 {
+					p.StrokePath((&ui.Path{}).MoveTo(toX(minX), toY(slope*minX+intercept)).LineTo(toX(maxX), toY(slope*maxX+intercept)), 1.8, mid)
+				}
+				// points
+				for _, pt := range st.Points {
+					pp := pt
+					cx, cy := toX(pp.X), toY(pp.Y)
+					rad := float32(tok.Spacing4)
+					if pp.isIncluded() {
+						p.Fill(ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, deep, rad)
+					} else {
+						p.Border(ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, tok.TextMuted, 1.2, rad)
+						p.StrokePath((&ui.Path{}).MoveTo(cx-rad, cy-rad).LineTo(cx+rad, cy+rad), 1.2, tok.TextMuted)
+					}
+				}
+				// unknowns
+				for _, u := range st.Unknowns {
+					if u.Conc == nil {
+						continue
+					}
+					ux, uy := toX(*u.Conc), toY(u.Signal)
+					flag := standardUnknownFlag(u, st.LLOQ, st.ULOQ)
+					col := tok.Warning
+					if flag == "" {
+						col = tok.Accent
+					}
+					if flag == ">ULOQ" {
+						col = tok.Danger
+					}
+					rad := float32(tok.Spacing8) * 0.75
+					p.Fill(ui.Rect{X: ux - rad, Y: uy - rad, W: rad * 2, H: rad * 2}, col, rad)
+					p.Border(ui.Rect{X: ux - rad, Y: uy - rad, W: rad * 2, H: rad * 2}, tok.Surface, 1.5, rad)
+				}
+				// x tick labels
+				for k := 0; k <= 4; k++ {
+					xt := minX + (maxX-minX)*float64(k)/4
+					xx := toX(xt)
+					ts := p.ShapeText(formatAxisTick(xt), s.FontSize(float32(tok.TextMeta)), 0)
+					p.Text(ts, xx-float32(ts.Width)*0.5, r.Y+padT+ph+float32(tok.Spacing4), tok.TextMuted)
+				}
+			})
+
+			// Residual strip
+			ui.Text("残差").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+			ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing24)+float32(tok.Spacing8)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Canvas), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle)).Draw(func(p *ui.Painter, r ui.Rect) {
+				padL := float32(tok.Spacing48)
+				padR := float32(tok.Spacing16)
+				pw := r.W - padL - padR
+				if pw <= 20 || n < 2 {
+					midY := r.Y + r.H*0.5
+					p.StrokePath((&ui.Path{}).MoveTo(r.X+padL, midY).LineTo(r.X+padL+pw, midY), 1, tok.BorderStrong)
+					return
+				}
+				var maxRes float64
+				res := map[int]float64{}
+				for i, pt := range st.Points {
+					if !pt.isIncluded() {
+						continue
+					}
+					res[i] = pt.Y - (slope*pt.X + intercept)
+					if math.Abs(res[i]) > maxRes {
+						maxRes = math.Abs(res[i])
+					}
+				}
+				if maxRes == 0 {
+					maxRes = 1
+				}
+				midY := r.Y + r.H*0.5
+				p.StrokePath((&ui.Path{}).MoveTo(r.X+padL, midY).LineTo(r.X+padL+pw, midY), 1, tok.BorderStrong)
+				toX := func(x float64) float32 { return r.X + padL + float32((x-minX)/(maxX-minX))*pw }
+				for i, pt := range st.Points {
+					if !pt.isIncluded() {
+						continue
+					}
+					rv := res[i]
+					cx := toX(pt.X)
+					cy := midY - float32(rv/maxRes)*(r.H*0.5-float32(tok.Spacing4))
+					// stem
+					p.StrokePath((&ui.Path{}).MoveTo(cx, midY).LineTo(cx, cy), 1.2, mid)
+					p.Fill(ui.Rect{X: cx - float32(tok.Spacing4)*0.75, Y: cy - float32(tok.Spacing4)*0.75, W: float32(tok.Spacing4) * 1.5, H: float32(tok.Spacing4) * 1.5}, deep, float32(tok.Spacing4)*0.75)
+				}
+			})
+
+			// Points toggle list
+			if len(st.Points) > 0 {
+				ui.Text("标准点").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted))
+				// sorted indices for stable display
+				idxs := make([]int, len(st.Points))
+				for i := range idxs {
+					idxs[i] = i
+				}
+				sort.Slice(idxs, func(a, b int) bool { return st.Points[idxs[a]].X < st.Points[idxs[b]].X })
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+					for _, idx := range idxs {
+						i := idx
+						pt := st.Points[i]
+						lbl := pt.Label
+						if lbl == "" {
+							lbl = formatFloatCleanZero(pt.X)
+						}
+						lbl += fmt.Sprintf(" (%s,%s)", formatFloatCleanZero(pt.X), formatFloatCleanZero(pt.Y))
+						if pt.isIncluded() {
+							wave1PillKey(tok, fmt.Sprintf("w2-std:point:%d", i), lbl, true, func() { toggleStdPoint(st, i) })
+						} else {
+							wave1PillKey(tok, fmt.Sprintf("w2-std:point:%d", i), lbl+" excluded", false, func() { toggleStdPoint(st, i) })
+						}
+					}
+				})
+			}
+
+			// Unknowns table
+			if len(st.Unknowns) > 0 {
+				ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing4)*0.25), s.Background(tok.HairlineDivider))
+				ui.Text("未知样本反算").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted))
+				for _, u := range st.Unknowns {
+					uu := u
+					flag := standardUnknownFlag(uu, st.LLOQ, st.ULOQ)
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+						lbl := uu.Label
+						if lbl == "" {
+							lbl = "Unknown"
+						}
+						ui.Text(lbl).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text), s.MinWidth(float32(tok.Spacing48)*2), s.SingleLine(true))
+						ui.Text(fmt.Sprintf("信号 %s", formatFloatCleanZero(uu.Signal))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+						if uu.Conc != nil {
+							ct := formatFloatCleanZero(*uu.Conc)
+							if st.Unit != "" {
+								ct += " " + st.Unit
+							}
+							ui.Text(ct).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.FontWeight(s.Bold), s.TextColor(tok.Text), s.SingleLine(true))
+						} else {
+							ui.Text("—").Style(s.FontSize(float32(tok.TextData)), s.TextColor(tok.TextMuted))
+						}
+						ui.Spacer()
+						switch flag {
+						case "<LLOQ":
+							wave1StatusBadge(tok, "<LLOQ", "warning")
+						case ">ULOQ":
+							wave1StatusBadge(tok, ">ULOQ", "danger")
+						case "超出量程":
+							wave1StatusBadge(tok, "超出量程", "danger")
+						case "":
+							wave1StatusBadge(tok, "量程内", "success")
+						default:
+							wave1StatusBadge(tok, flag, "warning")
+						}
+					})
+					if flag == "<LLOQ" {
+						ui.Text("<LLOQ · 低于定量下限，外推不可信").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.WarningText))
+					}
+					if flag == ">ULOQ" {
+						ui.Text(">ULOQ · 高于定量上限，外推不可信").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.DangerText))
+					}
+				}
+			}
+			_ = strings.TrimSpace
+		})
+	})
+}
+
+func toggleStdPoint(st *StandardCurveBlockState, idx int) {
+	if st == nil || idx < 0 || idx >= len(st.Points) || st.ReadOnly {
+		return
+	}
+	pt := &st.Points[idx]
+	if pt.isIncluded() {
+		pt.Included = false
+		pt.Excluded = true
+	} else {
+		pt.Included = true
+		pt.Excluded = false
+	}
+	if st.OnTogglePoint != nil {
+		st.OnTogglePoint(idx)
+	}
+	bumpRev(st.Rev)
+}

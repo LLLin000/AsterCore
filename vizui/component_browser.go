@@ -29,6 +29,24 @@ func DefaultWave1BrowserItems() []ComponentBrowserItem {
 	}
 }
 
+// DefaultWave2BrowserItems returns Wave 2 insertable components (SC-13/24/25/26/28).
+func DefaultWave2BrowserItems() []ComponentBrowserItem {
+	return []ComponentBrowserItem{
+		{Kind: "plate_heatmap", Title: "四状态孔板热图", Subtitle: "读数热度 · 分组排布 · 缺失/溢出/排除", Category: "数据呈现"},
+		{Kind: "serial_dilution", Title: "系列稀释梯度", Subtitle: "移液梯度条 · 微体积警报", Category: "计算配制"},
+		{Kind: "standard_curve", Title: "标准曲线", Subtitle: "拟合模型 · 定量范围 · 未知反算", Category: "数据呈现"},
+		{Kind: "dose_response", Title: "剂量反应 / 动力学", Subtitle: "多臂误差棒 · IC50 汇总与收敛守卫", Category: "数据呈现"},
+		{Kind: "data_table", Title: "数据表", Subtitle: "结构化读数表 · 状态标记", Category: "数据呈现"},
+	}
+}
+
+// DefaultAllBrowserItems returns Wave 1 + Wave 2 items.
+func DefaultAllBrowserItems() []ComponentBrowserItem {
+	out := DefaultWave1BrowserItems()
+	out = append(out, DefaultWave2BrowserItems()...)
+	return out
+}
+
 // ComponentBrowserState controls filtering and live insertion of components.
 type ComponentBrowserState struct {
 	Items    []ComponentBrowserItem
@@ -40,6 +58,22 @@ type ComponentBrowserState struct {
 func NewComponentBrowserState(onInsert func(kind string)) *ComponentBrowserState {
 	return &ComponentBrowserState{
 		Items:    DefaultWave1BrowserItems(),
+		Query:    ui.NewSignal(""),
+		OnInsert: onInsert,
+	}
+}
+
+func NewWave2ComponentBrowserState(onInsert func(kind string)) *ComponentBrowserState {
+	return &ComponentBrowserState{
+		Items:    DefaultWave2BrowserItems(),
+		Query:    ui.NewSignal(""),
+		OnInsert: onInsert,
+	}
+}
+
+func NewAllComponentBrowserState(onInsert func(kind string)) *ComponentBrowserState {
+	return &ComponentBrowserState{
+		Items:    DefaultAllBrowserItems(),
 		Query:    ui.NewSignal(""),
 		OnInsert: onInsert,
 	}
@@ -98,7 +132,7 @@ func RenderComponentBrowser(tok tokens.Tokens, st *ComponentBrowserState, mobile
 					if mobile {
 						cardW = 166
 					}
-					btn := ui.ButtonBase().Key("w1-cb-item:" + it.Kind).Label("插入 " + it.Title).Style(
+					btn := ui.ButtonBase().Key("w1-cb-item:"+it.Kind).Label("插入 "+it.Title).Style(
 						s.Width(cardW),
 						s.MinHeight(112),
 						s.Padding(float32(tok.Spacing12)),
@@ -171,6 +205,10 @@ func renderComponentThumb(tok tokens.Tokens, kind string) {
 			p.Fill(ui.Rect{X: r.X + 8, Y: r.Y + 7, W: r.W*0.42 - 8, H: r.H - 14}, mist, 4)
 			p.Fill(ui.Rect{X: midX + 4, Y: r.Y + 7, W: r.W*0.42 - 8, H: r.H - 14}, tok.AccentSoftBg, 4)
 			p.Line(midX-2, r.Y+r.H*0.5, midX+4, r.Y+r.H*0.5, 1.5, tok.Accent)
+		case "plate_heatmap":
+			p.Fill(ui.Rect{X: r.X + 8, Y: r.Y + 7, W: r.W * 0.3, H: r.H - 14}, mist, 4)
+			p.Fill(ui.Rect{X: r.X + 8 + r.W*0.32, Y: r.Y + 7, W: r.W * 0.3, H: r.H - 14}, tok.AccentSoftBg, 4)
+			p.Fill(ui.Rect{X: r.X + 8 + r.W*0.64, Y: r.Y + 7, W: r.W * 0.3, H: r.H - 14}, mid, 4)
 		case "ratio_dilution":
 			track := ui.Rect{X: r.X + 10, Y: r.Y + 14, W: r.W - 20, H: 10}
 			p.Fill(track, mist, 4)
