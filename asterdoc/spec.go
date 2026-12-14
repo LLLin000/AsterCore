@@ -558,7 +558,7 @@ func specValidatorFor(kind string, schema int) func(map[string]any) error {
 					if textValue(data, "mode") == "standard_curve" {
 						if m := strings.TrimSpace(textValue(inMap, "model")); m != "" {
 							switch m {
-							case "ols", "wls_1x", "wls_1x2", "4pl":
+							case "ols", "wls_1_x", "wls_1_x2", "wls_1x", "wls_1x2", "4pl":
 							default:
 								return fmt.Errorf("calculator standard_curve unsupported model %q", m)
 							}
