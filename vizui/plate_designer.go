@@ -697,37 +697,7 @@ func renderPlateInner(tok tokens.Tokens, st *PlateDesignerState, mobile bool) {
 		}
 
 		// Opt-in Auto-Fill Diff Preview callout
-		if st.PendingDiff != nil {
-			diff := st.PendingDiff
-			bg, bd := tok.AccentSoftBg, tok.Accent.Alpha(0.35)
-			if diff.HasConflict {
-				bg, bd = tok.WarningBg, tok.Warning.Alpha(0.45)
-			}
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Wrap(true),
-				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
-				s.Radius(float32(tok.ControlRadius)),
-				s.Background(bg),
-				s.BorderWidth(1),
-				s.BorderColor(bd),
-				s.Align(s.Center),
-				s.Gap(float32(tok.Spacing8)),
-			).Children(func() {
-				autoTotal := 0
-				for _, ws := range diff.AutoAssigned {
-					autoTotal += len(ws)
-				}
-				msg := fmt.Sprintf("排布预览：保留 %d 个锁定孔 · 新增 %d 个自动排布孔 · 变更 %d 孔",
-					len(diff.PreservedPinned), autoTotal, len(diff.Moved))
-				if diff.HasConflict {
-					msg += " · 存在容量或超额锁定冲突（锁定孔保持不动）"
-				}
-				ui.Text(msg).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.Text), s.Grow(1))
-				wave1Pill(tok, "确认应用", true, st.ApplyAutoFill)
-				wave1Pill(tok, "取消", false, st.CancelAutoFill)
-			})
-		}
+		RenderPlateDiffBanner(tok, st.PendingDiff, st.ApplyAutoFill, st.CancelAutoFill)
 
 		// Quiet well inspector footer
 		if st.HoveredWell != "" || pinned > 0 {
@@ -751,6 +721,64 @@ func renderPlateInner(tok tokens.Tokens, st *PlateDesignerState, mobile bool) {
 				insp = fmt.Sprintf("已锁定 %d 孔 · 自动排布仅填充剩余空闲孔位", pinned)
 			}
 			ui.Text(insp).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+		}
+	})
+}
+
+// RenderPlateDiffBanner renders a production LayoutDiffPreview banner showing
+// preserved pins, additions, moves, removals, and conflict badges with Confirm/Cancel controls.
+func RenderPlateDiffBanner(tok tokens.Tokens, diff *asterdoc.LayoutDiffPreview, onApply, onCancel func()) {
+	if diff == nil {
+		return
+	}
+	bg, bd := tok.AccentSoftBg, tok.Accent.Alpha(0.35)
+	if diff.HasConflict {
+		bg, bd = tok.WarningBg, tok.Warning.Alpha(0.45)
+	}
+	addedCnt := len(diff.Added)
+	if addedCnt == 0 {
+		for _, ws := range diff.AutoAssigned {
+			addedCnt += len(ws)
+		}
+	}
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+		s.Radius(float32(tok.ControlRadius)),
+		s.Background(bg),
+		s.BorderWidth(1),
+		s.BorderColor(bd),
+		s.Gap(float32(tok.Spacing8)),
+	).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+			summary := fmt.Sprintf("排布差异预览：保留锁定 %d · 新增 %d · 移动 %d · 移除 %d",
+				len(diff.PreservedPinned), addedCnt, len(diff.Moved), len(diff.Removed))
+			ui.Text(summary).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.Grow(1))
+			if onApply != nil {
+				wave1PillKey(tok, "plate-diff-apply", "确认应用", true, onApply)
+			}
+			if onCancel != nil {
+				wave1PillKey(tok, "plate-diff-cancel", "取消", false, onCancel)
+			}
+		})
+		if diff.HasConflict {
+			var conflicts []string
+			for gid, over := range diff.OverPinnedByGroup {
+				if over > 0 {
+					conflicts = append(conflicts, fmt.Sprintf("%s 超额锁定 +%d", gid, over))
+				}
+			}
+			for gid, unplaced := range diff.UnplacedByGroup {
+				if unplaced > 0 {
+					conflicts = append(conflicts, fmt.Sprintf("%s 未排入 %d", gid, unplaced))
+				}
+			}
+			sort.Strings(conflicts)
+			detail := "存在容量或锁定冲突（锁定孔保持不动）"
+			if len(conflicts) > 0 {
+				detail += "：" + strings.Join(conflicts, " · ")
+			}
+			ui.Text(detail).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.WarningText))
 		}
 	})
 }

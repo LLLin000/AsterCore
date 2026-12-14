@@ -3,12 +3,28 @@ package vizui
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
+	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+// ContainerBindingOption describes a selectable container/plate target for bound calculators.
+type ContainerBindingOption struct {
+	ID        string
+	Title     string
+	WellCount int
+}
+
+// GroupBindingOption describes a selectable experimental group for ScopeSpecificGroups.
+type GroupBindingOption struct {
+	ID   string
+	Name string
+	Role string
+}
 
 func wave1Show(rev *ui.Signal[uint64], body func()) {
 	if rev == nil {
@@ -25,6 +41,10 @@ func bumpRev(rev *ui.Signal[uint64]) {
 }
 
 func wave1Pill(tok tokens.Tokens, label string, active bool, onClick func()) {
+	wave1PillKey(tok, "", label, active, onClick)
+}
+
+func wave1PillKey(tok tokens.Tokens, key, label string, active bool, onClick func()) {
 	bg := tok.Elevated
 	bd := tok.BorderSubtle
 	fg := tok.Text
@@ -33,7 +53,11 @@ func wave1Pill(tok tokens.Tokens, label string, active bool, onClick func()) {
 		bd = tok.Accent
 		fg = tok.Accent
 	}
-	btn := ui.ButtonBase().Label(label).Style(
+	btn := ui.ButtonBase().Label(label)
+	if key != "" {
+		btn.Key(key)
+	}
+	btn.Style(
 		s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
 		s.Radius(float32(tok.ControlRadius)),
 		s.Background(bg),
@@ -102,6 +126,219 @@ func wave1GroupSwatch(tok tokens.Tokens, role string, colorIdx int) s.Color {
 	return pal[idx]
 }
 
+// RenderPairedReplicateDots renders paired biological-unit clusters of technical-replicate dots,
+// shared across AsterCore/vizui and AsterLab/mygo-run experimental group rows.
+func RenderPairedReplicateDots(tok tokens.Tokens, indN, techR int, col s.Color) {
+	if indN <= 0 && techR <= 0 {
+		return
+	}
+	if indN <= 0 {
+		indN = 1
+	}
+	if techR <= 0 {
+		techR = 1
+	}
+	showBio := indN
+	if showBio > 6 {
+		showBio = 6
+	}
+	showTech := techR
+	if showTech > 4 {
+		showTech = 4
+	}
+	w := float32(showBio*(showTech*7+4) - 4)
+	if w < 12 {
+		w = 12
+	}
+	ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4)), s.NoShrink(true)).Children(func() {
+		ui.Box().Style(s.Width(w), s.Height(float32(tok.Spacing12)), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+			x := r.X + 1
+			cy := r.Y + r.H*0.5
+			for b := 0; b < showBio; b++ {
+				for t := 0; t < showTech; t++ {
+					p.Fill(ui.Rect{X: x, Y: cy - 2.5, W: 5, H: 5}, col, 2.5)
+					x += 7
+				}
+				x += 4
+			}
+		})
+		if indN > 6 || techR > 4 {
+			ui.Text(fmt.Sprintf("%d×%d", indN, techR)).Style(
+				s.FontSize(float32(tok.TextMeta)),
+				s.FontFeatures("tnum"),
+				s.TextColor(tok.TextMuted),
+				s.SingleLine(true),
+			)
+		}
+	})
+}
+
+func normalizeDensityTier(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "micro", "small", "medium", "large":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "medium"
+	}
+}
+
+func normalizeCalcSourceMode(raw string, hasExplicitRef bool, manualCount int) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "manual":
+		return "manual"
+	case "bound":
+		return "bound"
+	}
+	if !hasExplicitRef && manualCount > 0 {
+		return "manual"
+	}
+	return "bound"
+}
+
+func wave1CompactInput(key string, sig *ui.Signal[string], ph string, width float32, tok tokens.Tokens, onValid func(string)) {
+	ti := ui.TextInputBase(sig).Placeholder(ph)
+	if key != "" {
+		ti.Key(key)
+	}
+	attrs := []s.Attr{
+		s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
+		s.Radius(float32(tok.ControlRadius)),
+		s.Background(tok.Surface),
+		s.BorderWidth(1),
+		s.BorderColor(tok.BorderSubtle),
+		s.FontSize(float32(tok.TextData)),
+		s.FontFeatures("tnum"),
+		s.TextColor(tok.Text),
+	}
+	if width > 0 {
+		attrs = append(attrs, s.Width(width), s.NoShrink(true))
+	} else {
+		attrs = append(attrs, s.MinWidth(84), s.Grow(1))
+	}
+	ti.Style(attrs...).OnChange(func() {
+		if onValid != nil {
+			onValid(sig.Peek())
+		}
+	})
+}
+
+// renderCalcBindingBar renders the interactive SourceMode ("关联容器" vs "独立手动"),
+// Container selector, OperationTargetScope selector, Group chips, and Manual count input.
+func renderCalcBindingBar(
+	tok tokens.Tokens,
+	prefix string,
+	sourceMode string,
+	targetRef *asterdoc.OperationTargetRef,
+	containers []ContainerBindingOption,
+	groups []GroupBindingOption,
+	manualDraft *ui.Signal[string],
+	onModeChange func(mode string),
+	onSelectContainer func(id string),
+	onSelectScope func(scope asterdoc.OperationTargetScope),
+	onToggleGroup func(gid string),
+	onManualCount func(raw string),
+	readOnly bool,
+) {
+	if readOnly {
+		return
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+			ui.Text("计算来源").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+			wave1PillKey(tok, prefix+":src-bound", "关联容器", sourceMode != "manual", func() {
+				if onModeChange != nil {
+					onModeChange("bound")
+				}
+			})
+			wave1PillKey(tok, prefix+":src-manual", "独立手动", sourceMode == "manual", func() {
+				if onModeChange != nil {
+					onModeChange("manual")
+				}
+			})
+
+			if sourceMode == "manual" {
+				ui.Text("目标孔数").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				if manualDraft != nil {
+					wave1CompactInput(prefix+":manual-wells", manualDraft, "12", 56, tok, onManualCount)
+				}
+			} else {
+				for _, opt := range containers {
+					opt := opt
+					lbl := opt.Title
+					if lbl == "" {
+						lbl = opt.ID
+					}
+					if opt.WellCount > 0 {
+						lbl = fmt.Sprintf("%s (%d孔)", lbl, opt.WellCount)
+					}
+					active := targetRef != nil && targetRef.ContainerID == opt.ID
+					wave1PillKey(tok, prefix+":plate:"+opt.ID, lbl, active, func() {
+						if onSelectContainer != nil {
+							onSelectContainer(opt.ID)
+						}
+					})
+				}
+			}
+		})
+
+		if sourceMode != "manual" && targetRef != nil {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				ui.Text("目标作用域").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				scopes := []struct {
+					scope asterdoc.OperationTargetScope
+					label string
+				}{
+					{asterdoc.ScopeCellSeededWells, "含细胞孔"},
+					{asterdoc.ScopeAllOccupiedWells, "全部占用孔"},
+					{asterdoc.ScopeSpecificGroups, "指定组别"},
+					{asterdoc.ScopeExplicitSelection, "手动孔位"},
+				}
+				for _, sc := range scopes {
+					sc := sc
+					wave1PillKey(tok, prefix+":scope:"+string(sc.scope), sc.label, targetRef.Scope == sc.scope, func() {
+						if onSelectScope != nil {
+							onSelectScope(sc.scope)
+						}
+					})
+				}
+			})
+			if targetRef.Scope == asterdoc.ScopeSpecificGroups && len(groups) > 0 {
+				selected := map[string]bool{}
+				for _, g := range targetRef.GroupIDs {
+					selected[g] = true
+				}
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+					ui.Text("已选组别").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+					for _, g := range groups {
+						g := g
+						lbl := g.Name
+						if lbl == "" {
+							lbl = g.ID
+						}
+						wave1PillKey(tok, prefix+":grp:"+g.ID, lbl, selected[g.ID], func() {
+							if onToggleGroup != nil {
+								onToggleGroup(g.ID)
+							}
+						})
+					}
+				})
+			}
+		}
+	})
+}
+
+func parseStrictPositiveInt(raw string) (int, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, false
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v <= 0 {
+		return 0, false
+	}
+	return v, true
+}
+
 // formatVolumeSmart formats µL cleanly into µL or mL with fixed precision suitable for bench pipetting.
 func formatVolumeSmart(volUL float64) string {
 	if math.IsNaN(volUL) || math.IsInf(volUL, 0) {
@@ -145,19 +382,19 @@ func formatIntComma(n int) string {
 	if neg {
 		n = -n
 	}
-	s := fmt.Sprintf("%d", n)
-	if len(s) <= 3 {
+	str := fmt.Sprintf("%d", n)
+	if len(str) <= 3 {
 		if neg {
-			return "-" + s
+			return "-" + str
 		}
-		return s
+		return str
 	}
 	var parts []string
-	for len(s) > 3 {
-		parts = append([]string{s[len(s)-3:]}, parts...)
-		s = s[:len(s)-3]
+	for len(str) > 3 {
+		parts = append([]string{str[len(str)-3:]}, parts...)
+		str = str[:len(str)-3]
 	}
-	parts = append([]string{s}, parts...)
+	parts = append([]string{str}, parts...)
 	out := strings.Join(parts, ",")
 	if neg {
 		return "-" + out

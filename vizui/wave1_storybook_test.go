@@ -237,6 +237,132 @@ func TestWave1Production_ParametricNonGolden_DirectPlate_And_Browser(t *testing.
 	}
 }
 
+func TestWave1Step21_SharedPrimitives_Binding_Density_And_StrictValidation(t *testing.T) {
+	tok := tokens.LightTokens()
+
+	// 1. CompactPlateCanvas + RenderPairedReplicateDots + RenderPlateDiffBanner
+	spec := CompactPlateSpec{
+		Rows: 8, Cols: 12,
+		WellGroup: map[string]string{"B2": "ctrl", "B3": "ctrl", "H10": "blank"},
+		WellRole:  map[string]string{"B2": "control", "B3": "control", "H10": "blank"},
+		Pinned:    map[string]bool{"B2": true, "H10": true},
+		GroupOrder:  []string{"ctrl", "blank"},
+		GroupLabels: map[string]string{"ctrl": "Control", "blank": "Blank"},
+	}
+	diff := &asterdoc.LayoutDiffPreview{
+		PreservedPinned: []asterdoc.PlateWellState{{Well: "B2"}, {Well: "H10"}},
+		Added:           []asterdoc.PlateWellState{{Well: "B4"}},
+		OverPinnedByGroup: map[string]int{},
+		UnplacedByGroup:   map[string]int{},
+	}
+	ttShared := ui.NewTesterWith(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing12)), s.Gap(float32(tok.Spacing8))).Children(func() {
+			RenderCompactPlateCanvas(tok, spec)
+			RenderPairedReplicateDots(tok, 8, 5, tok.Accent)
+			RenderPlateDiffBanner(tok, diff, func() {}, func() {})
+		})
+	}, 420, 420, ui.TesterOptions{})
+	ttShared.Frame()
+	if !ttShared.HasText("Control 2") || !ttShared.HasText("已锁定 2 孔") || !ttShared.HasText("8×5") || !ttShared.HasText("保留锁定 2") {
+		t.Fatalf("shared primitives render mismatch: %v", ttShared.Texts())
+	}
+
+	// 2. Multi-plate strict container binding, manual mode & embedded 4-tier density
+	opCtx := asterdoc.PlateOperationContext{
+		Containers: map[string][]asterdoc.PlateWellState{
+			"plate-a": {
+				{Well: "B2", GroupID: "ctrl", Role: "control"},
+				{Well: "B3", GroupID: "ctrl", Role: "control"},
+				{Well: "H12", GroupID: "blank", Role: "blank"},
+			},
+			"plate-b": {
+				{Well: "C2", GroupID: "t1", Role: "treatment"},
+				{Well: "C3", GroupID: "t1", Role: "treatment"},
+				{Well: "C4", GroupID: "t1", Role: "treatment"},
+				{Well: "C5", GroupID: "t1", Role: "treatment"},
+				{Well: "C6", GroupID: "t1", Role: "treatment"},
+				{Well: "C7", GroupID: "t1", Role: "treatment"},
+			},
+		},
+	}
+	ratioSt := NewRatioPrepBlockState("工作液配制", "母液", "缓冲液",
+		scimath.RatioDilutionInput{RatioDenom: 10, VolumePerTargetUL: 100, OveragePct: 10},
+	)
+	ratioSt.ID = "calc-r1"
+	ratioSt.Embedded = true
+	ratioSt.SourceMode = "bound"
+	ratioSt.TargetRef = asterdoc.OperationTargetRef{Scope: asterdoc.ScopeAllOccupiedWells} // intentionally missing ContainerID!
+	ratioSt.OpContext = &opCtx
+	ratioSt.ContainerOptions = []ContainerBindingOption{
+		{ID: "plate-a", Title: "Plate A", WellCount: 3},
+		{ID: "plate-b", Title: "Plate B", WellCount: 6},
+	}
+
+	ttBind := ui.NewTesterWith(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing12))).Children(func() {
+			RenderRatioPrepContent(tok, ratioSt, false)
+		})
+	}, 900, 360, ui.TesterOptions{})
+	ttBind.Frame()
+	// Missing ContainerID MUST fail loudly with diagnostic error and hide bogus 1-well result
+	if !ttBind.HasText("未绑定目标孔板") {
+		t.Fatalf("expected unbound plate diagnostic error, got %v", ttBind.Texts())
+	}
+	// Embedded must NOT render duplicate top title
+	if ttBind.HasText("工作液配制") {
+		t.Fatalf("Embedded=true must suppress duplicate top title, got %v", ttBind.Texts())
+	}
+
+	// Click Plate B container selector pill -> switches to 6 wells -> total 660 uL (1:10 -> 66.0 uL)
+	if err := ttBind.Click("Plate B (6孔)"); err != nil {
+		t.Fatalf("click Plate B selector: %v", err)
+	}
+	ttBind.Frame()
+	if !ttBind.HasText("66.0 µL") || !ttBind.HasText("660.0 µL") {
+		t.Fatalf("expected Plate B 6-well volumes (66.0 uL / 660.0 uL), got %v", ttBind.Texts())
+	}
+
+	// Switch to standalone manual mode
+	if err := ttBind.Click("独立手动"); err != nil {
+		t.Fatalf("click manual mode: %v", err)
+	}
+	ttBind.Frame()
+	if !ttBind.HasText("目标孔数") {
+		t.Fatalf("expected manual well count input in manual mode, got %v", ttBind.Texts())
+	}
+
+	// Switch to micro density
+	ratioSt.SourceMode = "bound"
+	ratioSt.TargetRef.ContainerID = "plate-a"
+	ratioSt.Density = "micro"
+	bumpRev(ratioSt.Rev)
+	ttBind.Frame()
+	if !ttBind.HasText("33.0 µL + 297.0 µL = 330.0 µL") {
+		t.Fatalf("expected micro density 1-line equation for plate-a (3 wells), got %v", ttBind.Texts())
+	}
+
+	// 3. CellSeeding strict invalid input rejection (non-integer square & dilution <= 0)
+	seedSt := NewCellSeedingBlockState("细胞计数与接种",
+		scimath.CellCountInput{SquareCounts: []int{75, 76, 74, 75}, DilutionFactor: 2},
+		scimath.CellSeedingInput{TargetCellsPerWell: 5000, VolumePerWellUL: 100, OveragePct: 10},
+	)
+	seedSt.ID = "calc-s1"
+	seedSt.Embedded = true
+	seedSt.SourceMode = "bound"
+	seedSt.TargetRef = asterdoc.OperationTargetRef{ContainerID: "plate-a", Scope: asterdoc.ScopeCellSeededWells}
+	seedSt.OpContext = &opCtx
+	seedSt.SetSquareCounts([]int{75, 76}, nil, 0) // dilution <= 0 MUST fail loudly!
+	ttSeed := ui.NewTesterWith(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing12))).Children(func() {
+			RenderCellSeedingContent(tok, seedSt, false)
+		})
+	}, 900, 420, ui.TesterOptions{})
+	ttSeed.Frame()
+	if !ttSeed.HasText("稀释倍数必须大于 0") {
+		t.Fatalf("expected explicit error for dilution_factor<=0, got %v", ttSeed.Texts())
+	}
+}
+
 func TestWave1Production_ExportScreenshots(t *testing.T) {
 	outDir := os.Getenv("ASTERVIZ_EXPORT_DIR")
 	if outDir == "" {

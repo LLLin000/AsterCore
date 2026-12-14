@@ -227,7 +227,7 @@ func renderGroupsBody(tok tokens.Tokens, st *GroupsEditorState, compact bool) {
 					)
 					// Paired-dot replicate glyph: BioN clusters of TechReplicates dots
 					if !strings.EqualFold(g.Role, "blank") {
-						renderPairedReplicateDots(tok, col, bio, tech)
+						RenderPairedReplicateDots(tok, bio, tech, col)
 					}
 					ui.Text(fmt.Sprintf("%d 孔", wells)).Style(
 						s.FontSize(float32(tok.TextData)),
@@ -280,32 +280,6 @@ func renderGroupsBody(tok tokens.Tokens, st *GroupsEditorState, compact bool) {
 			kpiCell("空白对照孔", blank)
 		}
 		kpiCell("总检测孔", total)
-	})
-}
-
-func renderPairedReplicateDots(tok tokens.Tokens, col s.Color, bioN, tech int) {
-	showBio := bioN
-	if showBio > 6 {
-		showBio = 6
-	}
-	showTech := tech
-	if showTech > 4 {
-		showTech = 4
-	}
-	w := float32(showBio*(showTech*7+4) - 4)
-	if w < 12 {
-		w = 12
-	}
-	ui.Box().Style(s.Width(w), s.Height(12), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
-		x := r.X + 1
-		cy := r.Y + r.H*0.5
-		for b := 0; b < showBio; b++ {
-			for t := 0; t < showTech; t++ {
-				p.Fill(ui.Rect{X: x, Y: cy - 2.5, W: 5, H: 5}, col, 2.5)
-				x += 7
-			}
-			x += 4
-		}
 	})
 }
 
