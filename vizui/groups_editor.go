@@ -127,6 +127,19 @@ func (st *GroupsEditorState) AdjustGroup(idx, dBio, dTech int) {
 	st.notify()
 }
 
+// AdjustBlankWells adjusts technical blank well count without exposing biological unit n.
+func (st *GroupsEditorState) AdjustBlankWells(idx, delta int) {
+	if st == nil || st.ReadOnly || idx < 0 || idx >= len(st.Groups) {
+		return
+	}
+	g := &st.Groups[idx]
+	cur := g.PlannedWells()
+	next := w1MaxInt(1, cur+delta)
+	g.BioN = 1
+	g.TechReplicates = next
+	st.notify()
+}
+
 func (st *GroupsEditorState) RemoveGroup(idx int) {
 	if st == nil || st.ReadOnly || idx < 0 || idx >= len(st.Groups) || len(st.Groups) <= 1 {
 		return
@@ -248,10 +261,15 @@ func renderGroupsBody(tok tokens.Tokens, st *GroupsEditorState, compact bool) {
 					ui.Text(sub).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 					ui.Spacer()
 					if !st.ReadOnly && !compact {
-						wave1Pill(tok, fmt.Sprintf("单位:%d -", bio), false, func() { st.AdjustGroup(idx, -1, 0) })
-						wave1Pill(tok, "+1", false, func() { st.AdjustGroup(idx, 1, 0) })
-						wave1Pill(tok, fmt.Sprintf("复孔:%d -", tech), false, func() { st.AdjustGroup(idx, 0, -1) })
-						wave1Pill(tok, "+1", false, func() { st.AdjustGroup(idx, 0, 1) })
+						if strings.EqualFold(g.Role, "blank") {
+							wave1Pill(tok, fmt.Sprintf("空白孔:%d -", wells), false, func() { st.AdjustBlankWells(idx, -1) })
+							wave1Pill(tok, "+1", false, func() { st.AdjustBlankWells(idx, 1) })
+						} else {
+							wave1Pill(tok, fmt.Sprintf("单位:%d -", bio), false, func() { st.AdjustGroup(idx, -1, 0) })
+							wave1Pill(tok, "+1", false, func() { st.AdjustGroup(idx, 1, 0) })
+							wave1Pill(tok, fmt.Sprintf("复孔:%d -", tech), false, func() { st.AdjustGroup(idx, 0, -1) })
+							wave1Pill(tok, "+1", false, func() { st.AdjustGroup(idx, 0, 1) })
+						}
 						if len(st.Groups) > 1 {
 							wave1Pill(tok, "删除", false, func() { st.RemoveGroup(idx) })
 						}

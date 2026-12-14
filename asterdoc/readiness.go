@@ -242,6 +242,7 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 	type groupRecord struct {
 		id         string
 		name       string
+		role       string
 		indN       int
 		techRep    int
 		hasTechRep bool
@@ -270,7 +271,7 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 			if indN > maxIndN {
 				maxIndN = indN
 			}
-			rec := groupRecord{id: m.ID, name: textValue(m.Data, "name"), indN: indN, techRep: int(techF), hasTechRep: hasTech, moduleID: m.ID}
+			rec := groupRecord{id: m.ID, name: textValue(m.Data, "name"), role: role, indN: indN, techRep: int(techF), hasTechRep: hasTech, moduleID: m.ID}
 			if m.ID != "" {
 				declaredGroups[m.ID] = rec
 			}
@@ -299,7 +300,7 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 				if indN > maxIndN {
 					maxIndN = indN
 				}
-				rec := groupRecord{id: gid, name: gname, indN: indN, techRep: int(techF), hasTechRep: hasTech, rowIndex: rIdx, moduleID: m.ID}
+				rec := groupRecord{id: gid, name: gname, role: role, indN: indN, techRep: int(techF), hasTechRep: hasTech, rowIndex: rIdx, moduleID: m.ID}
 				if gid != "" {
 					declaredGroups[gid] = rec
 				}
@@ -761,7 +762,7 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 					})
 				}
 
-				if rec.indN > 0 && len(unitOrder) > 0 && len(unitOrder) != rec.indN {
+				if !strings.EqualFold(rec.role, "blank") && rec.indN > 0 && len(unitOrder) > 0 && len(unitOrder) != rec.indN {
 					add(ScientificDiagnostic{
 						Code:        "SCI-UNIT-02",
 						TargetID:    pl.id,
@@ -810,7 +811,7 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 				})
 			}
 
-			if len(crossOccurrences) >= 2 && rec.indN > 0 {
+			if !strings.EqualFold(rec.role, "blank") && len(crossOccurrences) >= 2 && rec.indN > 0 {
 				allExplicit := true
 				combined := map[string]bool{}
 				overlapCount := 0

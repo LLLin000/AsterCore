@@ -20,12 +20,19 @@ const (
 
 // Cell is an immutable input value. A nil Value is never interpreted as zero.
 type Cell struct {
-	Group     string
-	SampleID  string
-	Gene      string
-	Replicate int
-	Value     *float64
-	Status    CellStatus
+	PlateID       string
+	SampleLinkage string
+	Group         string
+	SampleID      string
+	Gene          string
+	Replicate     int
+	Value         *float64
+	Status        CellStatus
+}
+
+// CCK8Options configures cross-plate statistical aggregation behavior.
+type CCK8Options struct {
+	SampleLinkage string // "" | "shared_units" | "independent_units"
 }
 
 type Provenance struct {
@@ -47,17 +54,46 @@ type CCK8Group struct {
 type CCK8Result struct {
 	Provenance
 	ControlGroup string
+	PlateIDs     []string
 	Groups       []CCK8Group
 }
 
 // AnalyzeCCK8 computes sample SD (n-1) and each group's mean/control-mean.
 // Missing, invalid, undetected, and non-finite cells are excluded from statistics.
+// When observations span 2+ distinct PlateIDs without confirmed SampleLinkage
+// ("shared_units" or "independent_units"), AnalyzeCCK8 rejects unconfirmed cross-plate pooling.
 func AnalyzeCCK8(cells []Cell, controlGroup string, source Provenance) (CCK8Result, error) {
+	return AnalyzeCCK8WithOptions(cells, controlGroup, source)
+}
+
+// AnalyzeCCK8WithOptions computes CCK8 statistics with explicit cross-plate linkage options.
+func AnalyzeCCK8WithOptions(cells []Cell, controlGroup string, source Provenance, opts ...CCK8Options) (CCK8Result, error) {
 	if source.BatchID == "" || source.EventID == "" {
 		return CCK8Result{}, errors.New("source batch and event IDs are required")
 	}
 	if controlGroup == "" {
 		return CCK8Result{}, errors.New("control group is required")
+	}
+	linkage := ""
+	if len(opts) > 0 {
+		linkage = opts[0].SampleLinkage
+	}
+	plateSet := map[string]bool{}
+	var plateIDs []string
+	cellLinkageExplicit := true
+	for _, c := range cells {
+		if c.PlateID != "" {
+			if !plateSet[c.PlateID] {
+				plateSet[c.PlateID] = true
+				plateIDs = append(plateIDs, c.PlateID)
+			}
+			if c.SampleLinkage != "shared_units" && c.SampleLinkage != "independent_units" {
+				cellLinkageExplicit = false
+			}
+		}
+	}
+	if len(plateIDs) >= 2 && linkage != "shared_units" && linkage != "independent_units" && !cellLinkageExplicit {
+		return CCK8Result{}, errors.New("跨板样本身份未确认，禁止自动合并跨板统计")
 	}
 	type accum struct {
 		values                       []float64
@@ -95,7 +131,7 @@ func AnalyzeCCK8(cells []Cell, controlGroup string, source Provenance) (CCK8Resu
 	if controlMean == 0 {
 		return CCK8Result{}, errors.New("control mean is zero")
 	}
-	result := CCK8Result{Provenance: source, ControlGroup: controlGroup}
+	result := CCK8Result{Provenance: source, ControlGroup: controlGroup, PlateIDs: plateIDs}
 	for group, a := range groups {
 		if len(a.values) == 0 {
 			return CCK8Result{}, fmt.Errorf("group %q has no valid measurements", group)

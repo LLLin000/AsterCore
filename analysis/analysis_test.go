@@ -69,4 +69,15 @@ func TestAnalyzeRejectsUnusableInputs(t *testing.T) {
 	if _, err := AnalyzeQPCR(nil, "G", "R", "cal", Provenance{}); err == nil {
 		t.Fatal("expected missing calibrator rejection")
 	}
+	multiPlate := []Cell{
+		{PlateID: "p1", Group: "control", Value: ptr(1.0), Status: Raw},
+		{PlateID: "p2", Group: "treated", Value: ptr(0.5), Status: Raw},
+	}
+	if _, err := AnalyzeCCK8(multiPlate, "control", Provenance{BatchID: "b1", EventID: "e1"}); err == nil {
+		t.Fatal("expected unconfirmed cross-plate pooling rejection")
+	}
+	got, err := AnalyzeCCK8WithOptions(multiPlate, "control", Provenance{BatchID: "b1", EventID: "e1"}, CCK8Options{SampleLinkage: "independent_units"})
+	if err != nil || len(got.PlateIDs) != 2 {
+		t.Fatalf("expected explicit cross-plate linkage to succeed, got=%+v err=%v", got, err)
+	}
 }
