@@ -3,6 +3,7 @@ package asterdoc
 import (
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/LLLin000/AsterCore/scimath"
@@ -224,6 +225,192 @@ func TestResolveOperationTargetInContext_AndParametricMatrix(t *testing.T) {
 					t.Fatalf("sweep (%d,%d,%d) sample=%d want=%d conflict=%v", numGroups, bioN, tech, layout.SampleWells, want, diff.HasConflict)
 				}
 			}
+		}
+	}
+}
+
+func TestDiagnosePlateSampleUnitIdentityAndCrossPlateLinkage(t *testing.T) {
+	// Reproduce exact w1_step3_design.asterml broken sample-identity mapping:
+	// Control is declared 2x3, yet Plate 1 saved g-1 (2 wells), g-1-1 (3 wells), g-1-2 (1 well),
+	// and Plate 2 Drug A (2x3) saved raw Group ID g-2 across 6 wells.
+	brokenSrc := `---
+title: Broken Sample Identity Reproduction
+---
+
+` + "```asterlab" + `
+kind: group_table
+id: blk-grp
+schema: 1
+rows:
+  - id: g-1
+    name: Control
+    role: control
+    independent_n: 2
+    technical_repeats: 3
+  - id: g-2
+    name: Drug A
+    role: treatment
+    independent_n: 2
+    technical_repeats: 3
+` + "```" + `
+
+` + "```asterlab" + `
+kind: plate
+id: blk-plate
+schema: 1
+format: 96
+groups:
+  g-1: [B2, B3, B4, B5, B6, B7]
+samples:
+  B2: g-1
+  B3: g-1
+  B4: g-1-1
+  B5: g-1-1
+  B6: g-1-1
+  B7: g-1-2
+replicates:
+  B2: 1
+  B3: 2
+  B4: 1
+  B5: 2
+  B6: 3
+  B7: 1
+pinned_wells: [B2, B3]
+` + "```" + `
+
+` + "```asterlab" + `
+kind: plate
+id: blk-plate-2
+schema: 1
+format: 96
+groups:
+  g-2: [B2, B3, B4, B5, B6, B7]
+samples:
+  B2: g-2
+  B3: g-2
+  B4: g-2
+  B5: g-2
+  B6: g-2
+  B7: g-2
+replicates:
+  B2: 1
+  B3: 2
+  B4: 3
+  B5: 4
+  B6: 5
+  B7: 6
+` + "```" + `
+`
+	brokenDoc, err := Parse(brokenSrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diags := DiagnoseDocument(brokenDoc, nil)
+	hasCode := func(code string) bool {
+		for _, d := range diags {
+			if d.Code == code {
+				return true
+			}
+		}
+		return false
+	}
+	for _, want := range []string{"SCI-UNIT-01", "SCI-UNIT-02", "SCI-UNIT-03"} {
+		if !hasCode(want) {
+			t.Fatalf("expected diagnostic %s for broken w1_step3 sample identity, got %+v", want, diags)
+		}
+	}
+
+	// Clean multi-plate design with shared biological units and explicit sample_linkage produces 0 SCI-UNIT-* diagnostics.
+	cleanSrc := `---
+title: Clean Two-Plate Repeated Measurement
+---
+
+` + "```asterlab" + `
+kind: group_table
+id: blk-grp
+schema: 1
+rows:
+  - id: g-1
+    name: Control
+    role: control
+    independent_n: 2
+    technical_repeats: 3
+  - id: g-2
+    name: Drug A
+    role: treatment
+    independent_n: 2
+    technical_repeats: 3
+` + "```" + `
+
+` + "```asterlab" + `
+kind: plate
+id: blk-plate
+schema: 1
+format: 96
+sample_linkage: shared_units
+groups:
+  g-1: [B2, B3, B4, B5, B6, B7]
+  g-2: [B8, B9, B10, B11, C2, C3]
+samples:
+  B2: g-1-1
+  B3: g-1-1
+  B4: g-1-1
+  B5: g-1-2
+  B6: g-1-2
+  B7: g-1-2
+  B8: g-2-1
+  B9: g-2-1
+  B10: g-2-1
+  B11: g-2-2
+  C2: g-2-2
+  C3: g-2-2
+replicates:
+  B2: 1
+  B3: 2
+  B4: 3
+  B5: 1
+  B6: 2
+  B7: 3
+  B8: 1
+  B9: 2
+  B10: 3
+  B11: 1
+  C2: 2
+  C3: 3
+pinned_wells: [B2, B3]
+` + "```" + `
+
+` + "```asterlab" + `
+kind: plate
+id: blk-plate-2
+schema: 1
+format: 96
+sample_linkage: shared_units
+groups:
+  g-2: [B2, B3, B4, B5, B6, B7]
+samples:
+  B2: g-2-1
+  B3: g-2-1
+  B4: g-2-1
+  B5: g-2-2
+  B6: g-2-2
+  B7: g-2-2
+replicates:
+  B2: 1
+  B3: 2
+  B4: 3
+  B5: 1
+  B6: 2
+  B7: 3
+` + "```" + `
+`
+	cleanDoc, err := Parse(cleanSrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range DiagnoseDocument(cleanDoc, nil) {
+		if strings.HasPrefix(d.Code, "SCI-UNIT-") {
+			t.Fatalf("unexpected sample-unit diagnostic on clean 2-plate design: %+v", d)
 		}
 	}
 }

@@ -3,6 +3,7 @@ package asterdoc
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -557,6 +558,306 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 			})
 		}
 	}
+
+	// SCI-UNIT-01..04: Scientific experimental unit & technical replicate identity checks across plates.
+	diagnosePlateSampleUnits := func() {
+		uniqueGroups := map[string]groupRecord{}
+		var groupOrder []string
+		for _, rec := range declaredGroups {
+			if rec.id == "" {
+				continue
+			}
+			if _, ok := uniqueGroups[rec.id]; !ok {
+				uniqueGroups[rec.id] = rec
+				groupOrder = append(groupOrder, rec.id)
+			}
+		}
+		sort.Strings(groupOrder)
+		if len(groupOrder) == 0 {
+			return
+		}
+
+		type plateUnitParsed struct {
+			id            string
+			title         string
+			topology      string
+			sampleLinkage string
+			hasSamples    bool
+			wellsByGroup  map[string][]string
+			samples       map[string]string
+			replicates    map[string]int
+			factorSig     map[string]string
+		}
+		var plates []plateUnitParsed
+		for _, m := range flat {
+			if m.Kind != "plate" {
+				continue
+			}
+			topo := firstNonEmpty(textValue(m.Data, "topology"), "plate")
+			linkage := strings.TrimSpace(textValue(m.Data, "sample_linkage"))
+			samplesMap := map[string]string{}
+			repsMap := map[string]int{}
+			wellsByG := map[string][]string{}
+			factorDims := map[string]map[string]string{}
+
+			if m.Plate != nil {
+				if strings.TrimSpace(m.Plate.Topology) != "" {
+					topo = strings.TrimSpace(m.Plate.Topology)
+				}
+				if strings.TrimSpace(m.Plate.SampleLinkage) != "" {
+					linkage = strings.TrimSpace(m.Plate.SampleLinkage)
+				}
+				for w, s := range m.Plate.Samples {
+					samplesMap[strings.ToUpper(strings.TrimSpace(w))] = strings.TrimSpace(s)
+				}
+				for w, r := range m.Plate.Replicates {
+					repsMap[strings.ToUpper(strings.TrimSpace(w))] = r
+				}
+				for gid, ws := range m.Plate.Groups {
+					for _, w := range ws {
+						if uw := strings.ToUpper(strings.TrimSpace(w)); uw != "" {
+							wellsByG[gid] = append(wellsByG[gid], uw)
+						}
+					}
+					sort.Strings(wellsByG[gid])
+				}
+				for dim, wm := range m.Plate.Factors {
+					factorDims[dim] = wm
+				}
+			}
+			if rawS, ok := m.Data["samples"].(map[string]any); ok {
+				for w, sv := range rawS {
+					if ss, ok := sv.(string); ok && strings.TrimSpace(ss) != "" {
+						samplesMap[strings.ToUpper(strings.TrimSpace(w))] = strings.TrimSpace(ss)
+					}
+				}
+			}
+			if rawR, ok := m.Data["replicates"].(map[string]any); ok {
+				for w, rv := range rawR {
+					if rn, ok := numericValue(rv); ok && int(rn) > 0 {
+						repsMap[strings.ToUpper(strings.TrimSpace(w))] = int(rn)
+					}
+				}
+			}
+			if len(wellsByG) == 0 {
+				if rawG, ok := m.Data["groups"].(map[string]any); ok {
+					for gid, gv := range rawG {
+						if arr, ok := gv.([]any); ok {
+							for _, rawW := range arr {
+								if ws, ok := rawW.(string); ok && strings.TrimSpace(ws) != "" {
+									wellsByG[gid] = append(wellsByG[gid], strings.ToUpper(strings.TrimSpace(ws)))
+								}
+							}
+							sort.Strings(wellsByG[gid])
+						}
+					}
+				}
+			}
+			if len(factorDims) == 0 {
+				if rawF, ok := m.Data["factors"].(map[string]any); ok {
+					for dim, dv := range rawF {
+						if wm, ok := dv.(map[string]any); ok {
+							factorDims[dim] = map[string]string{}
+							for w, val := range wm {
+								factorDims[dim][strings.ToUpper(strings.TrimSpace(w))] = strings.TrimSpace(fmt.Sprint(val))
+							}
+						}
+					}
+				}
+			}
+
+			var dimNames []string
+			for d := range factorDims {
+				dimNames = append(dimNames, d)
+			}
+			sort.Strings(dimNames)
+			fSig := map[string]string{}
+			for _, ws := range wellsByG {
+				for _, w := range ws {
+					if len(dimNames) == 0 {
+						continue
+					}
+					var parts []string
+					for _, d := range dimNames {
+						if v := strings.TrimSpace(factorDims[d][w]); v != "" {
+							parts = append(parts, d+"="+v)
+						}
+					}
+					fSig[w] = strings.Join(parts, "|")
+				}
+			}
+
+			plates = append(plates, plateUnitParsed{
+				id:            m.ID,
+				title:         firstNonEmpty(textValue(m.Data, "title"), m.ID),
+				topology:      topo,
+				sampleLinkage: linkage,
+				hasSamples:    len(samplesMap) > 0,
+				wellsByGroup:  wellsByG,
+				samples:       samplesMap,
+				replicates:    repsMap,
+				factorSig:     fSig,
+			})
+		}
+
+		for _, gid := range groupOrder {
+			rec := uniqueGroups[gid]
+			type plateOccurrence struct {
+				plateID string
+				linkage string
+				samples map[string]bool
+			}
+			var crossOccurrences []plateOccurrence
+
+			for _, pl := range plates {
+				ws := pl.wellsByGroup[gid]
+				if len(ws) == 0 && rec.name != "" {
+					ws = pl.wellsByGroup[rec.name]
+				}
+				if len(ws) == 0 || !pl.hasSamples {
+					continue
+				}
+
+				unitWells := map[string][]string{}
+				unitRepsSeen := map[string]map[string]int{}
+				var unitOrder []string
+				var groupIDFallbackWells []string
+				var missingSampleWells []string
+
+				for _, w := range ws {
+					sid := strings.TrimSpace(pl.samples[w])
+					if sid == "" {
+						missingSampleWells = append(missingSampleWells, w)
+						continue
+					}
+					if (rec.indN > 1 || rec.techRep > 1) && (sid == gid || (rec.name != "" && strings.EqualFold(sid, rec.name))) {
+						groupIDFallbackWells = append(groupIDFallbackWells, w)
+					}
+					if _, exists := unitWells[sid]; !exists {
+						unitOrder = append(unitOrder, sid)
+					}
+					unitWells[sid] = append(unitWells[sid], w)
+					repKey := pl.factorSig[w] + "\x00" + strconv.Itoa(pl.replicates[w])
+					if pl.replicates[w] > 0 {
+						if unitRepsSeen[sid] == nil {
+							unitRepsSeen[sid] = map[string]int{}
+						}
+						unitRepsSeen[sid][repKey]++
+					}
+				}
+				sort.Strings(unitOrder)
+
+				if len(groupIDFallbackWells) > 0 || len(missingSampleWells) > 0 {
+					badWells := append(append([]string(nil), groupIDFallbackWells...), missingSampleWells...)
+					add(ScientificDiagnostic{
+						Code:        "SCI-UNIT-01",
+						TargetID:    pl.id,
+						FieldPath:   fmt.Sprintf("plate.%s.samples", pl.id),
+						Severity:    SeverityNeedsConfirmation,
+						Summary:     fmt.Sprintf("容器「%s」中分组「%s」存在以分组名冒充样本 ID 或缺少独立单位身份的孔位 (%s)", pl.title, firstNonEmpty(rec.name, gid), strings.Join(badWells, ",")),
+						Evidence:    fmt.Sprintf("expected_units=%d×%d · ambiguous_wells=%v", rec.indN, rec.techRep, badWells),
+						AffectedIDs: []string{pl.id, gid},
+						NextAction:  "为每个物理孔位分配独立的生物重复 sample_id（如 " + gid + "-1, " + gid + "-2），勿直接将 Group ID 当作 Sample ID",
+					})
+				}
+
+				if rec.indN > 0 && len(unitOrder) > 0 && len(unitOrder) != rec.indN {
+					add(ScientificDiagnostic{
+						Code:        "SCI-UNIT-02",
+						TargetID:    pl.id,
+						FieldPath:   fmt.Sprintf("plate.%s.samples", pl.id),
+						Severity:    SeverityNeedsConfirmation,
+						Summary:     fmt.Sprintf("容器「%s」中分组「%s」实际独立样本单位数 (%d: %s) 与分组声明 independent_n=%d 不一致", pl.title, firstNonEmpty(rec.name, gid), len(unitOrder), strings.Join(unitOrder, ","), rec.indN),
+						Evidence:    fmt.Sprintf("declared independent_n=%d · observed_units=%v", rec.indN, unitOrder),
+						AffectedIDs: []string{pl.id, gid},
+						NextAction:  "核对样本身份分配或修正实验分组表中的独立实验单位数（避免统计误用伪重复）",
+					})
+				}
+
+				if rec.techRep > 0 {
+					for _, sid := range unitOrder {
+						wsForUnit := unitWells[sid]
+						dupRep := false
+						for _, cnt := range unitRepsSeen[sid] {
+							if cnt > 1 {
+								dupRep = true
+								break
+							}
+						}
+						if len(wsForUnit) != rec.techRep || dupRep {
+							add(ScientificDiagnostic{
+								Code:        "SCI-UNIT-03",
+								TargetID:    pl.id,
+								FieldPath:   fmt.Sprintf("plate.%s.replicates", pl.id),
+								Severity:    SeverityNeedsConfirmation,
+								Summary:     fmt.Sprintf("容器「%s」中样本 %s（分组 %s）技术复孔结构异常：实有 %d 孔（预期 %d 个技术复孔）", pl.title, sid, firstNonEmpty(rec.name, gid), len(wsForUnit), rec.techRep),
+								Evidence:    fmt.Sprintf("sample=%s wells=%v expected_tech=%d dup_rep=%v", sid, wsForUnit, rec.techRep, dupRep),
+								AffectedIDs: []string{pl.id, gid, sid},
+								NextAction:  "核对该样本的技术复孔归属或复孔编号，确保同一生物单位的复孔数一致",
+							})
+						}
+					}
+				}
+
+				unitSet := map[string]bool{}
+				for _, sid := range unitOrder {
+					unitSet[sid] = true
+				}
+				crossOccurrences = append(crossOccurrences, plateOccurrence{
+					plateID: pl.id,
+					linkage: pl.sampleLinkage,
+					samples: unitSet,
+				})
+			}
+
+			if len(crossOccurrences) >= 2 && rec.indN > 0 {
+				allExplicit := true
+				combined := map[string]bool{}
+				overlapCount := 0
+				for i, occ := range crossOccurrences {
+					if occ.linkage != "shared_units" && occ.linkage != "independent_units" {
+						allExplicit = false
+					}
+					for sid := range occ.samples {
+						if combined[sid] && i > 0 {
+							overlapCount++
+						}
+						combined[sid] = true
+					}
+				}
+				if !allExplicit {
+					var pids []string
+					for _, occ := range crossOccurrences {
+						pids = append(pids, occ.plateID)
+					}
+					if overlapCount == 0 && len(combined) > rec.indN {
+						add(ScientificDiagnostic{
+							Code:        "SCI-UNIT-04",
+							TargetID:    gid,
+							FieldPath:   fmt.Sprintf("group_table.%s", gid),
+							Severity:    SeverityNeedsConfirmation,
+							Summary:     fmt.Sprintf("分组「%s」跨越 %d 块容器 (%s) 且合计出现 %d 个不重复样本 ID，超过声明的 independent_n=%d", firstNonEmpty(rec.name, gid), len(crossOccurrences), strings.Join(pids, ","), len(combined), rec.indN),
+							Evidence:    fmt.Sprintf("cross_plate_units=%d independent_n=%d plates=%v", len(combined), rec.indN, pids),
+							AffectedIDs: append([]string{gid}, pids...),
+							NextAction:  "明确跨容器是重复测定同一批独立单位（sample_linkage: shared_units）还是新增独立实验单位（sample_linkage: independent_units）",
+						})
+					} else if overlapCount > 0 {
+						add(ScientificDiagnostic{
+							Code:        "SCI-UNIT-04",
+							TargetID:    gid,
+							FieldPath:   fmt.Sprintf("group_table.%s", gid),
+							Severity:    SeverityAdvisory,
+							Summary:     fmt.Sprintf("分组「%s」跨多块容器 (%s) 共享样本 ID，建议在孔板上显式声明 sample_linkage: shared_units", firstNonEmpty(rec.name, gid), strings.Join(pids, ",")),
+							Evidence:    fmt.Sprintf("shared_samples_overlap=%d plates=%v", overlapCount, pids),
+							AffectedIDs: append([]string{gid}, pids...),
+							NextAction:  "为多孔板协同测定设置 sample_linkage: shared_units 以避免统计汇总误加倍",
+						})
+					}
+				}
+			}
+		}
+	}
+	diagnosePlateSampleUnits()
 
 	// SCI-03: Calculator physical impossibility (Blocking) & dilution-mode hint (Advisory).
 	for _, m := range flat {

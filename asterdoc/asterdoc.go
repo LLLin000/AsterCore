@@ -36,9 +36,10 @@ type Plate struct {
 	Topology   string              `yaml:"topology,omitempty" json:"topology,omitempty"`
 	Rows       int                 `yaml:"rows,omitempty" json:"rows,omitempty"`
 	Columns    int                 `yaml:"columns,omitempty" json:"columns,omitempty"`
-	Assay      string              `yaml:"assay,omitempty" json:"assay,omitempty"`
-	Timepoint  string              `yaml:"timepoint,omitempty" json:"timepoint,omitempty"`
-	Groups     map[string][]string            `yaml:"groups" json:"groups"`
+	Assay         string                       `yaml:"assay,omitempty" json:"assay,omitempty"`
+	Timepoint     string                       `yaml:"timepoint,omitempty" json:"timepoint,omitempty"`
+	SampleLinkage string                       `yaml:"sample_linkage,omitempty" json:"sample_linkage,omitempty"` // "" | "shared_units" | "independent_units"
+	Groups        map[string][]string          `yaml:"groups" json:"groups"`
 	Samples    map[string]string              `yaml:"samples,omitempty" json:"samples,omitempty"`
 	Replicates map[string]int                 `yaml:"replicates,omitempty" json:"replicates,omitempty"`
 	Roles         map[string]string              `yaml:"roles,omitempty" json:"roles,omitempty"`
