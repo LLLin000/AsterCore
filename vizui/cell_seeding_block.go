@@ -2,6 +2,7 @@ package vizui
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -155,7 +156,18 @@ func formatFloatClean(v float64) string {
 }
 
 func formatFloatCleanZero(v float64) string {
-	return strconv.FormatFloat(v, 'f', -1, 64)
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return "—"
+	}
+	if math.Abs(v) < 1e-12 {
+		return "0"
+	}
+	if math.Abs(v) >= 1 {
+		s := strconv.FormatFloat(v, 'f', 4, 64)
+		s = strings.TrimRight(s, "0")
+		return strings.TrimRight(s, ".")
+	}
+	return strconv.FormatFloat(v, 'g', 4, 64)
 }
 
 func formatPositiveIntOrBlank(v int) string {
