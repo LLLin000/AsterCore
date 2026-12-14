@@ -108,7 +108,7 @@ func subtractWells(ws []string, excluded []string) []string {
 func ResolveOperationTargetInContext(ctx PlateOperationContext, ref OperationTargetRef) ([]string, error) {
 	var op PlateOperationDef
 	hasOp := false
-	if strings.TrimSpace(ref.OperationID) != "" && len(ctx.Operations) > 0 {
+	if strings.TrimSpace(ref.OperationID) != "" {
 		var ok bool
 		op, ok = ctx.Operations[ref.OperationID]
 		if !ok {

@@ -36,19 +36,21 @@ type CellSeedingBlockState struct {
 	OnChange     func()
 
 	// Stable text drafts & live parse diagnostics
-	bindingRev     *ui.Signal[uint64]
-	squareDraft    *ui.Signal[string]
-	deadDraft      *ui.Signal[string]
-	dilutDraft     *ui.Signal[string]
-	targetCellsDr  *ui.Signal[string]
-	volPerWellDr   *ui.Signal[string]
-	overageDr      *ui.Signal[string]
-	manualCountDr  *ui.Signal[string]
-	countParseErr  string
-	deadParseErr   string
-	dilutParseErr  string
-	paramParseErr  string
-	manualParseErr string
+	bindingRev         *ui.Signal[uint64]
+	squareDraft        *ui.Signal[string]
+	deadDraft          *ui.Signal[string]
+	dilutDraft         *ui.Signal[string]
+	targetCellsDr      *ui.Signal[string]
+	volPerWellDr       *ui.Signal[string]
+	overageDr          *ui.Signal[string]
+	manualCountDr      *ui.Signal[string]
+	explicitWellsDraft *ui.Signal[string]
+	countParseErr      string
+	deadParseErr       string
+	dilutParseErr      string
+	paramParseErr      string
+	manualParseErr     string
+	explicitParseErr   string
 }
 
 func NewCellSeedingBlockState(title string, countIn scimath.CellCountInput, seedIn scimath.CellSeedingInput) *CellSeedingBlockState {
@@ -56,19 +58,20 @@ func NewCellSeedingBlockState(title string, countIn scimath.CellCountInput, seed
 		title = "细胞计数与接种"
 	}
 	return &CellSeedingBlockState{
-		Title:         title,
-		Density:       "medium",
-		CountInput:    countIn,
-		SeedingInput:  seedIn,
-		Rev:           ui.NewSignal(uint64(1)),
-		bindingRev:    ui.NewSignal(uint64(1)),
-		squareDraft:   ui.NewSignal(formatIntSlice(countIn.SquareCounts)),
-		deadDraft:     ui.NewSignal(formatIntSlice(countIn.DeadCounts)),
-		dilutDraft:    ui.NewSignal(formatFloatClean(countIn.DilutionFactor)),
-		targetCellsDr: ui.NewSignal(formatFloatClean(seedIn.TargetCellsPerWell)),
-		volPerWellDr:  ui.NewSignal(formatFloatClean(seedIn.VolumePerWellUL)),
-		overageDr:     ui.NewSignal(formatFloatCleanZero(seedIn.OveragePct)),
-		manualCountDr: ui.NewSignal(formatPositiveIntOrBlank(seedIn.TargetWellCount)),
+		Title:              title,
+		Density:            "medium",
+		CountInput:         countIn,
+		SeedingInput:       seedIn,
+		Rev:                ui.NewSignal(uint64(1)),
+		bindingRev:         ui.NewSignal(uint64(1)),
+		squareDraft:        ui.NewSignal(formatIntSlice(countIn.SquareCounts)),
+		deadDraft:          ui.NewSignal(formatIntSlice(countIn.DeadCounts)),
+		dilutDraft:         ui.NewSignal(formatFloatClean(countIn.DilutionFactor)),
+		targetCellsDr:      ui.NewSignal(formatFloatClean(seedIn.TargetCellsPerWell)),
+		volPerWellDr:       ui.NewSignal(formatFloatClean(seedIn.VolumePerWellUL)),
+		overageDr:          ui.NewSignal(formatFloatCleanZero(seedIn.OveragePct)),
+		manualCountDr:      ui.NewSignal(formatPositiveIntOrBlank(seedIn.TargetWellCount)),
+		explicitWellsDraft: ui.NewSignal(""),
 	}
 }
 
@@ -100,6 +103,9 @@ func (st *CellSeedingBlockState) ensureDrafts() {
 	if st.manualCountDr == nil {
 		st.manualCountDr = ui.NewSignal(formatPositiveIntOrBlank(st.SeedingInput.TargetWellCount))
 	}
+	if st.explicitWellsDraft == nil {
+		st.explicitWellsDraft = ui.NewSignal(formatWellCSV(st.TargetRef.ExplicitWells))
+	}
 }
 
 // SyncFromExternal refreshes drafts when external edits (e.g. Undo/Redo or YAML load) update inputs.
@@ -114,6 +120,7 @@ func (st *CellSeedingBlockState) SyncFromExternal(countIn scimath.CellCountInput
 	st.dilutParseErr = ""
 	st.paramParseErr = ""
 	st.manualParseErr = ""
+	st.explicitParseErr = ""
 	st.ensureDrafts()
 	st.squareDraft.Set(formatIntSlice(countIn.SquareCounts))
 	st.deadDraft.Set(formatIntSlice(countIn.DeadCounts))
@@ -124,6 +131,7 @@ func (st *CellSeedingBlockState) SyncFromExternal(countIn scimath.CellCountInput
 	if seedIn.TargetWellCount > 0 {
 		st.manualCountDr.Set(strconv.Itoa(seedIn.TargetWellCount))
 	}
+	st.explicitWellsDraft.Set(formatWellCSV(st.TargetRef.ExplicitWells))
 	bumpRev(st.bindingRev)
 	bumpRev(st.Rev)
 }
@@ -182,7 +190,7 @@ func (st *CellSeedingBlockState) effectiveSourceMode() string {
 }
 
 func (st *CellSeedingBlockState) validationError() string {
-	for _, msg := range []string{st.ValidationErr, st.manualParseErr, st.countParseErr, st.deadParseErr, st.dilutParseErr, st.paramParseErr} {
+	for _, msg := range []string{st.ValidationErr, st.manualParseErr, st.explicitParseErr, st.countParseErr, st.deadParseErr, st.dilutParseErr, st.paramParseErr} {
 		if strings.TrimSpace(msg) != "" {
 			return msg
 		}
@@ -237,7 +245,7 @@ func (st *CellSeedingBlockState) Evaluate() (scimath.CellCountResult, scimath.Ce
 	}
 
 	if vErr := st.validationError(); vErr != "" {
-		if targetErr == "" {
+		if targetErr == "" || st.explicitParseErr != "" || st.manualParseErr != "" {
 			targetErr = vErr
 		}
 		return scimath.CellCountResult{}, scimath.CellSeedingResult{
@@ -462,9 +470,11 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 				st.ContainerOptions,
 				st.GroupOptions,
 				st.manualCountDr,
+				st.explicitWellsDraft,
 				func(nextMode string) {
 					st.SourceMode = nextMode
 					st.manualParseErr = ""
+					st.explicitParseErr = ""
 					if nextMode == "bound" && st.TargetRef.Scope == "" {
 						st.TargetRef.Scope = asterdoc.ScopeCellSeededWells
 					}
@@ -491,6 +501,9 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 				},
 				func(scope asterdoc.OperationTargetScope) {
 					st.TargetRef.Scope = scope
+					if scope != asterdoc.ScopeExplicitSelection {
+						st.explicitParseErr = ""
+					}
 					bumpRev(st.bindingRev)
 					bumpRev(st.Rev)
 					if st.OnChange != nil {
@@ -512,6 +525,21 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 					}
 					st.TargetRef.GroupIDs = next
 					bumpRev(st.bindingRev)
+					bumpRev(st.Rev)
+					if st.OnChange != nil {
+						st.OnChange()
+					}
+				},
+				func(raw string) {
+					ws, ok := parseWellCSV(raw)
+					if !ok {
+						st.explicitParseErr = "目标孔位格式无效（例如 B2, B3, C4）"
+						st.TargetRef.ExplicitWells = nil
+						bumpRev(st.Rev)
+						return
+					}
+					st.explicitParseErr = ""
+					st.TargetRef.ExplicitWells = ws
 					bumpRev(st.Rev)
 					if st.OnChange != nil {
 						st.OnChange()

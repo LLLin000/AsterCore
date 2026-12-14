@@ -534,4 +534,76 @@ func TestWave1Step21_InputsRetainFocusAcrossClearAndType(t *testing.T) {
 	if !ttRatio.HasText("46.2 µL") || !ttRatio.HasText("2.264 mL") {
 		t.Fatalf("expected 46.2 uL / 2.264 mL for 1:50, got %v", ttRatio.Texts())
 	}
+
+	// Explicit well selection UI editing ("手动孔位" -> "B2, B3, C4" + malformed rejection)
+	opCtx := asterdoc.PlateOperationContext{
+		Containers: map[string][]asterdoc.PlateWellState{
+			"plate-a": {
+				{Well: "B2", GroupID: "c", Role: "control"},
+				{Well: "B3", GroupID: "c", Role: "control"},
+				{Well: "C4", GroupID: "t", Role: "treatment"},
+				{Well: "C5", GroupID: "t", Role: "treatment"},
+			},
+		},
+	}
+	expCalls := 0
+	var lastExplicit []string
+	ratioExp := NewRatioPrepBlockState("工作液配制", "母液", "缓冲液",
+		scimath.RatioDilutionInput{RatioDenom: 10, VolumePerTargetUL: 100, OveragePct: 10},
+	)
+	ratioExp.ID = "explicit-r1"
+	ratioExp.SourceMode = "bound"
+	ratioExp.TargetRef = asterdoc.OperationTargetRef{ContainerID: "plate-a", Scope: asterdoc.ScopeAllOccupiedWells}
+	ratioExp.OpContext = &opCtx
+	ratioExp.ContainerOptions = []ContainerBindingOption{{ID: "plate-a", Title: "Plate A", WellCount: 4}}
+	ratioExp.OnChange = func() {
+		expCalls++
+		lastExplicit = append([]string(nil), ratioExp.TargetRef.ExplicitWells...)
+	}
+
+	ttExp := ui.NewTesterWith(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing12))).Children(func() {
+			RenderRatioPrepContent(tok, ratioExp, false)
+		})
+	}, 900, 420, ui.TesterOptions{})
+	ttExp.Frame()
+	if err := ttExp.Click("手动孔位"); err != nil {
+		t.Fatalf("click 手动孔位: %v", err)
+	}
+	ttExp.Frame()
+	if !ttExp.HasText("目标孔位") {
+		t.Fatalf("expected 目标孔位 field in ScopeExplicitSelection, got %v", ttExp.Texts())
+	}
+	wLbl, _ := ttExp.Find("目标孔位")
+	var wBox ui.Rect
+	for _, info := range ttExp.AccessAll() {
+		if info.Offscreen || info.Role != ui.RoleTextField {
+			continue
+		}
+		b := info.Bounds
+		if b.X > wLbl.X && b.Y >= wLbl.Y-16 && b.Y <= wLbl.Y+wLbl.H+16 {
+			wBox = b
+			break
+		}
+	}
+	if wBox.W <= 0 {
+		t.Fatalf("failed to find explicit-wells input box")
+	}
+	ttExp.ClickAt(ui.Point{X: wBox.X + wBox.W*0.5, Y: wBox.Y + wBox.H*0.5})
+	ttExp.Frame()
+	ttExp.Type("bad-well")
+	ttExp.Frame()
+	if !ttExp.HasText("目标孔位格式无效") {
+		t.Fatalf("expected malformed explicit-wells rejection, got %v", ttExp.Texts())
+	}
+	ttExp.KeyPress(ui.Ctrl, ui.KeyA)
+	ttExp.KeyPress(0, ui.KeyBackspace)
+	ttExp.Type("b2, B3, c4")
+	ttExp.Frame()
+	if len(lastExplicit) != 3 || lastExplicit[0] != "B2" || lastExplicit[1] != "B3" || lastExplicit[2] != "C4" || expCalls == 0 {
+		t.Fatalf("expected ExplicitWells=[B2 B3 C4] via OnChange, got %v (calls=%d)", lastExplicit, expCalls)
+	}
+	if !ttExp.HasText("33.0 µL") || !ttExp.HasText("330.0 µL") {
+		t.Fatalf("expected 3-well explicit calculation 33.0 uL / 330.0 uL, got %v", ttExp.Texts())
+	}
 }

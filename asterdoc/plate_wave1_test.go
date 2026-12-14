@@ -197,6 +197,10 @@ func TestResolveOperationTargetInContext_AndParametricMatrix(t *testing.T) {
 	if _, err := ResolveOperationTargetInContext(ctx, OperationTargetRef{ContainerID: "plate-main", OperationID: "missing-op", Scope: ScopeCellSeededWells}); err == nil {
 		t.Fatalf("expected error for unknown operation")
 	}
+	emptyOpsCtx := PlateOperationContext{Containers: ctx.Containers}
+	if _, err := ResolveOperationTargetInContext(emptyOpsCtx, OperationTargetRef{ContainerID: "plate-main", OperationID: "seed-op", Scope: ScopeCellSeededWells}); err == nil {
+		t.Fatalf("expected error when OperationID is set on empty Operations registry")
+	}
 	// Valid operation resolves explicit SeededWells minus ExcludedWells -> B2, B4 (not B5!)
 	got, err := ResolveOperationTargetInContext(ctx, OperationTargetRef{ContainerID: "plate-main", OperationID: "seed-op"})
 	if err != nil || len(got) != 2 || got[0] != "B2" || got[1] != "B4" {

@@ -223,7 +223,7 @@ func wave1CompactInput(key string, sig *ui.Signal[string], ph string, width floa
 }
 
 // renderCalcBindingBar renders the interactive SourceMode ("关联容器" vs "独立手动"),
-// Container selector, OperationTargetScope selector, Group chips, and Manual count input.
+// Container selector, OperationTargetScope selector, Group chips, Explicit wells input, and Manual count input.
 func renderCalcBindingBar(
 	tok tokens.Tokens,
 	prefix string,
@@ -232,10 +232,12 @@ func renderCalcBindingBar(
 	containers []ContainerBindingOption,
 	groups []GroupBindingOption,
 	manualDraft *ui.Signal[string],
+	explicitDraft *ui.Signal[string],
 	onModeChange func(mode string),
 	onSelectContainer func(id string),
 	onSelectScope func(scope asterdoc.OperationTargetScope),
 	onToggleGroup func(gid string),
+	onExplicitWells func(raw string),
 	onManualCount func(raw string),
 	readOnly bool,
 ) {
@@ -323,8 +325,59 @@ func renderCalcBindingBar(
 					}
 				})
 			}
+			if targetRef.Scope == asterdoc.ScopeExplicitSelection && explicitDraft != nil {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+					ui.Text("目标孔位").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+					wave1CompactInput(prefix+":explicit-wells", explicitDraft, "如 B2, B3, C4", 0, tok, onExplicitWells)
+				})
+			}
 		}
 	})
+}
+
+func formatWellCSV(wells []string) string {
+	if len(wells) == 0 {
+		return ""
+	}
+	out := make([]string, 0, len(wells))
+	for _, w := range wells {
+		nw := strings.ToUpper(strings.TrimSpace(w))
+		if nw != "" {
+			out = append(out, nw)
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+func parseWellCSV(raw string) ([]string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, false
+	}
+	fields := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ' ' || r == ';' || r == '、'
+	})
+	if len(fields) == 0 {
+		return nil, false
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		w := strings.ToUpper(strings.TrimSpace(f))
+		if len(w) < 2 || w[0] < 'A' || w[0] > 'Z' {
+			return nil, false
+		}
+		numPart := w[1:]
+		col, err := strconv.Atoi(numPart)
+		if err != nil || col <= 0 || numPart != strconv.Itoa(col) {
+			return nil, false
+		}
+		if !seen[w] {
+			seen[w] = true
+			out = append(out, w)
+		}
+	}
+	return out, len(out) > 0
 }
 
 func parseStrictPositiveInt(raw string) (int, bool) {

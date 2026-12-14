@@ -35,14 +35,16 @@ type RatioPrepBlockState struct {
 	Rev          *ui.Signal[uint64]
 	OnChange     func()
 
-	bindingRev       *ui.Signal[uint64]
-	ratioDenomDraft  *ui.Signal[string]
-	volTargetDraft   *ui.Signal[string]
-	overageDraft     *ui.Signal[string]
-	manualCountDraft *ui.Signal[string]
-	ratioParseErr    string
-	paramParseErr    string
-	manualParseErr   string
+	bindingRev         *ui.Signal[uint64]
+	ratioDenomDraft    *ui.Signal[string]
+	volTargetDraft     *ui.Signal[string]
+	overageDraft       *ui.Signal[string]
+	manualCountDraft   *ui.Signal[string]
+	explicitWellsDraft *ui.Signal[string]
+	ratioParseErr      string
+	paramParseErr      string
+	manualParseErr     string
+	explicitParseErr   string
 }
 
 func NewRatioPrepBlockState(title, stockLabel, diluentLabel string, in scimath.RatioDilutionInput) *RatioPrepBlockState {
@@ -56,18 +58,19 @@ func NewRatioPrepBlockState(title, stockLabel, diluentLabel string, in scimath.R
 		diluentLabel = "稀释液"
 	}
 	return &RatioPrepBlockState{
-		Title:            title,
-		Density:          "medium",
-		StockLabel:       stockLabel,
-		DiluentLabel:     diluentLabel,
-		TotalLabel:       "工作液",
-		Input:            in,
-		Rev:              ui.NewSignal(uint64(1)),
-		bindingRev:       ui.NewSignal(uint64(1)),
-		ratioDenomDraft:  ui.NewSignal(formatFloatCleanZero(in.RatioDenom)),
-		volTargetDraft:   ui.NewSignal(formatFloatCleanZero(in.VolumePerTargetUL)),
-		overageDraft:     ui.NewSignal(formatFloatCleanZero(in.OveragePct)),
-		manualCountDraft: ui.NewSignal(formatPositiveIntOrBlank(in.TargetCount)),
+		Title:              title,
+		Density:            "medium",
+		StockLabel:         stockLabel,
+		DiluentLabel:       diluentLabel,
+		TotalLabel:         "工作液",
+		Input:              in,
+		Rev:                ui.NewSignal(uint64(1)),
+		bindingRev:         ui.NewSignal(uint64(1)),
+		ratioDenomDraft:    ui.NewSignal(formatFloatCleanZero(in.RatioDenom)),
+		volTargetDraft:     ui.NewSignal(formatFloatCleanZero(in.VolumePerTargetUL)),
+		overageDraft:       ui.NewSignal(formatFloatCleanZero(in.OveragePct)),
+		manualCountDraft:   ui.NewSignal(formatPositiveIntOrBlank(in.TargetCount)),
+		explicitWellsDraft: ui.NewSignal(""),
 	}
 }
 
@@ -90,6 +93,9 @@ func (st *RatioPrepBlockState) ensureDrafts() {
 	if st.manualCountDraft == nil {
 		st.manualCountDraft = ui.NewSignal(formatPositiveIntOrBlank(st.Input.TargetCount))
 	}
+	if st.explicitWellsDraft == nil {
+		st.explicitWellsDraft = ui.NewSignal(formatWellCSV(st.TargetRef.ExplicitWells))
+	}
 }
 
 // SyncFromExternal updates drafts when external edits (Undo/Redo, YAML edits) occur.
@@ -101,6 +107,7 @@ func (st *RatioPrepBlockState) SyncFromExternal(in scimath.RatioDilutionInput) {
 	st.ratioParseErr = ""
 	st.paramParseErr = ""
 	st.manualParseErr = ""
+	st.explicitParseErr = ""
 	st.ensureDrafts()
 	st.ratioDenomDraft.Set(formatFloatCleanZero(in.RatioDenom))
 	st.volTargetDraft.Set(formatFloatCleanZero(in.VolumePerTargetUL))
@@ -108,6 +115,7 @@ func (st *RatioPrepBlockState) SyncFromExternal(in scimath.RatioDilutionInput) {
 	if in.TargetCount > 0 {
 		st.manualCountDraft.Set(strconv.Itoa(in.TargetCount))
 	}
+	st.explicitWellsDraft.Set(formatWellCSV(st.TargetRef.ExplicitWells))
 	bumpRev(st.bindingRev)
 	bumpRev(st.Rev)
 }
@@ -118,7 +126,7 @@ func (st *RatioPrepBlockState) effectiveSourceMode() string {
 }
 
 func (st *RatioPrepBlockState) validationError() string {
-	for _, msg := range []string{st.ValidationErr, st.manualParseErr, st.ratioParseErr, st.paramParseErr} {
+	for _, msg := range []string{st.ValidationErr, st.manualParseErr, st.explicitParseErr, st.ratioParseErr, st.paramParseErr} {
 		if strings.TrimSpace(msg) != "" {
 			return msg
 		}
@@ -175,7 +183,7 @@ func (st *RatioPrepBlockState) Evaluate() (scimath.RatioDilutionResult, int, str
 	}
 
 	if vErr := st.validationError(); vErr != "" {
-		if targetErr == "" {
+		if targetErr == "" || st.explicitParseErr != "" || st.manualParseErr != "" {
 			targetErr = vErr
 		}
 		return scimath.RatioDilutionResult{Valid: false, ErrorMsg: targetErr}, in.TargetCount, targetErr
@@ -315,9 +323,11 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 				st.ContainerOptions,
 				st.GroupOptions,
 				st.manualCountDraft,
+				st.explicitWellsDraft,
 				func(nextMode string) {
 					st.SourceMode = nextMode
 					st.manualParseErr = ""
+					st.explicitParseErr = ""
 					if nextMode == "bound" && st.TargetRef.Scope == "" {
 						st.TargetRef.Scope = asterdoc.ScopeAllOccupiedWells
 					}
@@ -344,6 +354,9 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 				},
 				func(scope asterdoc.OperationTargetScope) {
 					st.TargetRef.Scope = scope
+					if scope != asterdoc.ScopeExplicitSelection {
+						st.explicitParseErr = ""
+					}
 					bumpRev(st.bindingRev)
 					bumpRev(st.Rev)
 					if st.OnChange != nil {
@@ -365,6 +378,21 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 					}
 					st.TargetRef.GroupIDs = next
 					bumpRev(st.bindingRev)
+					bumpRev(st.Rev)
+					if st.OnChange != nil {
+						st.OnChange()
+					}
+				},
+				func(raw string) {
+					ws, ok := parseWellCSV(raw)
+					if !ok {
+						st.explicitParseErr = "目标孔位格式无效（例如 B2, B3, C4）"
+						st.TargetRef.ExplicitWells = nil
+						bumpRev(st.Rev)
+						return
+					}
+					st.explicitParseErr = ""
+					st.TargetRef.ExplicitWells = ws
 					bumpRev(st.Rev)
 					if st.OnChange != nil {
 						st.OnChange()
