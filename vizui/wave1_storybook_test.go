@@ -4,79 +4,243 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterCore/scimath"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func TestWave1Storybook_InteractiveAndGoldenValues(t *testing.T) {
-	st, tok := NewWave1StorybookState(), tokens.LightTokens()
-	tt := ui.NewTesterWith(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(16)).Children(func() {
-			RenderWave1GroupsComponent(tok, st, "Run", false)
-			RenderWave1PlateComponent(tok, st, "Run", "M", false)
-			RenderWave1CellSeedingComponent(tok, st, "Run", false)
-			RenderWave1RatioComponent(tok, st, "Run", false)
+func buildProductionWave1ManuscriptFixture(
+	tok tokens.Tokens,
+	title string,
+	groupsSt *GroupsEditorState,
+	plateSt *PlateDesignerState,
+	seedSt *CellSeedingBlockState,
+	ratioSt *RatioPrepBlockState,
+	viewportW float32,
+) {
+	mobile := viewportW > 0 && viewportW < 680
+	pad := float32(tok.Spacing24)
+	if mobile {
+		pad = float32(tok.Spacing12)
+	}
+	stepBadge := func(num, heading string) {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+			ui.Text(num).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Accent))
+			ui.Text(heading).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.TextColor(tok.Text))
 		})
-	}, 1200, 1400, ui.TesterOptions{})
-	tt.Frame()
+	}
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Background(tok.Canvas),
+		s.Padding(pad),
+		s.Gap(float32(tok.Spacing16)),
+	).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
+			ui.Text(title).Style(s.FontSize(float32(tok.TextPage)), s.FontWeight(s.Bold), s.TextColor(tok.Text))
+			ui.Text("比较不同处理条件对细胞活力的影响。").Style(s.FontSize(float32(tok.TextBody)), s.TextColor(tok.TextMuted))
+		})
+		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+		RenderPlateAndGroupsComposition(tok, plateSt, groupsSt, viewportW)
+		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+		stepBadge("01", "细胞计数与接种")
+		RenderCellSeedingBlock(tok, seedSt, mobile)
+		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+		stepBadge("02", "工作液配制")
+		RenderRatioPrepBlock(tok, ratioSt, mobile)
+	})
+}
 
-	// Draft state BEFORE cell count: MUST show waiting state and MUST NOT show 132.0 uL stock yet!
-	if !tt.HasText("Waiting for Count") || !tt.HasText("Draft (Waiting Count)") {
-		t.Fatalf("expected draft waiting-for-count state: %v", tt.Texts())
-	}
-	if tt.HasText("132.0 µL stock + 2.508 mL media = 2.640 mL") {
-		t.Fatalf("must not display stock/media split before actual cell count is recorded")
-	}
-
-	// Switch to Editing mode briefly for Enter Cell Count in Run state and Increase Groups
-	if err := tt.Click("Enter cell count 100"); err != nil {
-		t.Fatalf("click enter count: %v", err)
-	}
-	tt.Frame()
-	if !tt.HasText("Ready") || !tt.HasText("1.0×10⁶ cells/mL · viability 95%") {
-		t.Fatalf("expected ready count state after cell count entry: %v", tt.Texts())
-	}
-
-	// Verify all 11 W1-Golden values appear cleanly
-	for _, value := range []string{"12", "24", "3", "27", "132,000", "2.640 mL", "132.0 µL", "2.508 mL", "2.970 mL", "297.0 µL", "2.673 mL"} {
-		if !tt.HasText(value) {
-			t.Errorf("missing golden value %q in screen text %v", value, tt.Texts())
-		}
-	}
-
-	// Test manual pin preservation & Diff Preview under Editing mode
-	editSt := NewWave1StorybookState()
-	ttEdit := ui.NewTesterWith(func() {
-		RenderWave1PlateComponent(tok, editSt, "Editing", "M", false)
-	}, 1000, 500, ui.TesterOptions{})
-	ttEdit.Frame()
-	if err := ttEdit.Click("Increase Groups"); err != nil {
-		t.Fatalf("click Increase Groups: %v", err)
-	}
-	ttEdit.Frame()
-	if !editSt.ShowDiff || !editSt.Pinned["B2"] || !editSt.Pinned["B3"] || !editSt.Pinned["B4"] || !ttEdit.HasText("Diff Preview") {
-		t.Fatalf("group expansion must preserve pinned wells and show diff preview: %v", ttEdit.Texts())
-	}
-
-	// Test invalid simple dilution error does NOT display valid volumes
-	errSt := NewWave1StorybookState()
-	errSt.SimpleDilutionError = true
-	ttErr := ui.NewTesterWith(func() {
-		RenderWave1RatioComponent(tok, errSt, "Editing", false)
-	}, 1000, 260, ui.TesterOptions{})
-	ttErr.Frame()
-	if !ttErr.HasText("Invalid simple dilution") || ttErr.HasText("297.0 µL + 2.673 mL = 2.970 mL") {
-		t.Fatalf("invalid simple dilution must show error and hide valid volume output: %v", ttErr.Texts())
+func makeParametricGroupsFixture() []ExperimentalGroupSpec {
+	return []ExperimentalGroupSpec{
+		{ID: "ctrl", Name: "Vehicle control", Role: "control", BioN: 2, TechReplicates: 3, ColorIdx: 0},
+		{ID: "drug-a", Name: "Drug A", Role: "treatment", BioN: 2, TechReplicates: 3, ColorIdx: 1},
+		{ID: "drug-b", Name: "Drug B", Role: "treatment", BioN: 2, TechReplicates: 3, ColorIdx: 2},
+		{ID: "blank", Name: "Blank media", Role: "blank", BioN: 1, TechReplicates: 3, ColorIdx: 3},
 	}
 }
 
-func TestWave1Storybook_ExportScreenshots(t *testing.T) {
+func makeGoldenGroupsFixture() []ExperimentalGroupSpec {
+	return []ExperimentalGroupSpec{
+		{ID: "ctrl", Name: "Vehicle control", Role: "control", BioN: 3, TechReplicates: 2, ColorIdx: 0},
+		{ID: "low", Name: "Low dose", Role: "treatment", BioN: 3, TechReplicates: 2, ColorIdx: 1},
+		{ID: "mid", Name: "Medium dose", Role: "treatment", BioN: 3, TechReplicates: 2, ColorIdx: 2},
+		{ID: "high", Name: "High dose", Role: "treatment", BioN: 3, TechReplicates: 2, ColorIdx: 3},
+		{ID: "blank", Name: "Blank", Role: "blank", BioN: 1, TechReplicates: 3, ColorIdx: 4},
+	}
+}
+
+func TestWave1Production_NoDevJargon_And_LiveCoreMath(t *testing.T) {
+	tok := tokens.LightTokens()
+	groups := NewGroupsEditorState(makeGoldenGroupsFixture())
+	plate := NewPlateDesignerState("plate-1", "", 96, groups.Groups)
+	// Pin Blank wells B2:B4, then trigger Auto-Fill diff and apply
+	plate.Selected = map[string]bool{"B2": true, "B3": true, "B4": true}
+	plate.AssignSelectedToGroup(ExperimentalGroupSpec{ID: "blank", Name: "Blank", Role: "blank"})
+	plate.TogglePinSelected()
+	plate.Selected = map[string]bool{}
+	plate.PreviewAutoFill(groups.ToPlateLayoutSpecs(false))
+	plate.ApplyAutoFill()
+
+	seedSt := NewCellSeedingBlockState("细胞计数与接种",
+		scimath.CellCountInput{DilutionFactor: 2},
+		scimath.CellSeedingInput{TargetCellsPerWell: 5000, VolumePerWellUL: 100, OveragePct: 10},
+	)
+	seedSt.TargetRef = asterdoc.OperationTargetRef{ContainerID: "plate-1", OperationID: "seed-1", Scope: asterdoc.ScopeCellSeededWells}
+	seedSt.ResolveWells = plate.SortedWells
+
+	ratioSt := NewRatioPrepBlockState("CCK-8 工作液", "CCK-8 原液", "完全培养基",
+		scimath.RatioDilutionInput{RatioDenom: 10, VolumePerTargetUL: 100, OveragePct: 10, Mode: "simple_dilution"},
+	)
+	ratioSt.TargetRef = asterdoc.OperationTargetRef{ContainerID: "plate-1", OperationID: "detect-1", Scope: asterdoc.ScopeAllOccupiedWells}
+	ratioSt.ResolveWells = plate.SortedWells
+
+	tt := ui.NewTesterWith(func() {
+		buildProductionWave1ManuscriptFixture(tok, "Cell viability experiment", groups, plate, seedSt, ratioSt, 1120)
+	}, 1120, 1280, ui.TesterOptions{})
+	tt.Frame()
+
+	// Must display Design waiting state before cell count is entered
+	if !tt.HasText("待实测计数") || !tt.HasText("132,000") || !tt.HasText("2.640 mL") {
+		t.Fatalf("expected live Design waiting state & totals, got %v", tt.Texts())
+	}
+	if tt.HasText("132.0 µL 细胞悬液") {
+		t.Fatalf("must not show 132.0 uL stock before count is entered: %v", tt.Texts())
+	}
+
+	// Must have ZERO developer jargon anywhere in screen texts
+	joined := strings.Join(tt.Texts(), "\n")
+	for _, banned := range []string{"SC-01", "SC-07", "SC-11", "SC-14", "(plate-", "bio_n =", "W1-Golden", "#@ ", "Markdown-first", "Reading · M"} {
+		if strings.Contains(joined, banned) {
+			t.Fatalf("developer jargon %q leaked into rendered UI:\n%s", banned, joined)
+		}
+	}
+
+	// Enter live cell count -> updates through scimath.CountCells & scimath.ComputeCellSeeding
+	seedSt.SetSquareCounts([]int{50, 50, 50, 50}, []int{2, 2, 2, 2}, 2)
+	tt.Frame()
+	if !tt.HasText("可执行") || !tt.HasText("132.0 µL 细胞悬液") || !tt.HasText("2.508 mL 培养基") || !tt.HasText("297.0 µL") || !tt.HasText("2.673 mL") || !tt.HasText("2.970 mL") {
+		t.Fatalf("expected live computed Ready seeding & ratio values, got %v", tt.Texts())
+	}
+}
+
+func TestWave1Production_ParametricNonGolden_DirectPlate_And_Browser(t *testing.T) {
+	tok := tokens.LightTokens()
+	// Non-Golden parametric setup: 3 cell groups * 2 bio * 3 tech = 18 wells + 3 blank = 21 total
+	groups := NewGroupsEditorState(makeParametricGroupsFixture())
+	plate := NewPlateDesignerState("plate-param", "96-well plate", 96, groups.Groups)
+
+	// Direct-manipulation test: assign B2 & B3 to Control & Lock them (pinned treatment wells!),
+	// then H10..H12 to Blank & Lock them -> Auto-Fill MUST add only 4 more Control wells (total 6, NOT 8).
+	plate.SelectWell("B2", false)
+	plate.SelectWell("B3", true)
+	plate.AssignSelectedToGroup(groups.Groups[0]) // ctrl
+	plate.TogglePinSelected()
+
+	plate.SelectWell("H10", false)
+	plate.SelectWell("H11", true)
+	plate.SelectWell("H12", true)
+	plate.AssignSelectedToGroup(groups.Groups[3]) // blank
+	plate.TogglePinSelected()
+
+	diff := plate.PreviewAutoFill(groups.ToPlateLayoutSpecs(false))
+	if len(diff.AutoAssigned["ctrl"]) != 4 || len(diff.PreservedPinned) != 5 {
+		t.Fatalf("expected 4 auto-assigned ctrl wells and 5 preserved pins, got auto=%v pinned=%d", diff.AutoAssigned["ctrl"], len(diff.PreservedPinned))
+	}
+	plate.ApplyAutoFill()
+	seeded, blank, pinned, total := plate.WellCounts()
+	if seeded != 18 || blank != 3 || pinned != 5 || total != 21 {
+		t.Fatalf("got seeded=%d blank=%d pinned=%d total=%d, want 18/3/5/21", seeded, blank, pinned, total)
+	}
+
+	// Copy/paste & Undo/Redo on plate
+	plate.SelectWell("B2", false)
+	plate.CopySelected()
+	plate.SelectWell("F2", false)
+	plate.PasteToSelected()
+	if plate.Wells["F2"].GroupID != "ctrl" {
+		t.Fatalf("paste failed: %+v", plate.Wells["F2"])
+	}
+	if !plate.Undo() {
+		t.Fatalf("expected Undo to succeed")
+	}
+	if _, exists := plate.Wells["F2"]; exists {
+		t.Fatalf("Undo did not revert pasted well F2")
+	}
+	if !plate.Redo() || plate.Wells["F2"].GroupID != "ctrl" {
+		t.Fatalf("Redo did not restore pasted well F2")
+	}
+	plate.Undo() // restore clean 18/3/21 state
+
+	// Non-Golden cell seeding: 1.5e6 viable/mL ([75,76,74,75] dil 2) -> 18 wells * 5000 * 1.1 = 99,000 cells, 1980 uL -> 66.0 uL stock + 1.914 mL media
+	seedSt := NewCellSeedingBlockState("细胞计数与接种",
+		scimath.CellCountInput{SquareCounts: []int{75, 76, 74, 75}, DilutionFactor: 2},
+		scimath.CellSeedingInput{TargetCellsPerWell: 5000, VolumePerWellUL: 100, OveragePct: 10},
+	)
+	seedSt.TargetRef = asterdoc.OperationTargetRef{Scope: asterdoc.ScopeCellSeededWells}
+	seedSt.ResolveWells = plate.SortedWells
+
+	// Non-Golden ratio: 1:50 on 21 wells -> total 2.310 mL, stock 46.2 uL, diluent 2.264 mL
+	ratioSt := NewRatioPrepBlockState("药物工作液", "药物母液", "培养基",
+		scimath.RatioDilutionInput{RatioDenom: 50, VolumePerTargetUL: 100, OveragePct: 10, Mode: "simple_dilution"},
+	)
+	ratioSt.TargetRef = asterdoc.OperationTargetRef{Scope: asterdoc.ScopeAllOccupiedWells}
+	ratioSt.ResolveWells = plate.SortedWells
+
+	ttParam := ui.NewTesterWith(func() {
+		buildProductionWave1ManuscriptFixture(tok, "Parametric non-Golden validation", groups, plate, seedSt, ratioSt, 1120)
+	}, 1120, 1280, ui.TesterOptions{})
+	ttParam.Frame()
+	if !ttParam.HasText("99,000") || !ttParam.HasText("66.0 µL 细胞悬液") || !ttParam.HasText("1.914 mL 培养基") || !ttParam.HasText("46.2 µL") || !ttParam.HasText("2.310 mL") {
+		t.Fatalf("non-Golden parametric values mismatch: %v", ttParam.Texts())
+	}
+
+	// Invalid ratio 1:0.5 MUST hide RatioBar & valid output
+	ratioBad := NewRatioPrepBlockState("工作液配制", "母液", "缓冲液",
+		scimath.RatioDilutionInput{RatioDenom: 0.5, VolumePerTargetUL: 100, TargetCount: 21, OveragePct: 10},
+	)
+	ttBad := ui.NewTesterWith(func() { RenderRatioPrepBlock(tok, ratioBad, false) }, 900, 220, ui.TesterOptions{})
+	ttBad.Frame()
+	if !ttBad.HasText("无效配液比例") || ttBad.HasText("缓冲液") || ttBad.HasText("2.310 mL") {
+		t.Fatalf("invalid dilution must hide diluent/totals and show error: %v", ttBad.Texts())
+	}
+
+	// Live working Component Browser callback
+	var inserted []string
+	cb := NewComponentBrowserState(func(kind string) { inserted = append(inserted, kind) })
+	ttCB := ui.NewTesterWith(func() { RenderComponentBrowser(tok, cb, false) }, 960, 420, ui.TesterOptions{})
+	ttCB.Frame()
+	if err := ttCB.Click("96 孔板设计"); err != nil {
+		t.Fatalf("click browser plate item: %v", err)
+	}
+	ttCB.Frame()
+	if len(inserted) != 1 || inserted[0] != "plate" {
+		t.Fatalf("expected live browser callback [plate], got %v", inserted)
+	}
+
+	// Row/Col selection & direct-manipulation non-duplicate Blank button check
+	plate.SelectRow(0, false)
+	if len(plate.Selected) != 12 || !plate.Selected["A1"] || !plate.Selected["A12"] {
+		t.Fatalf("SelectRow(0) failed: %+v", plate.Selected)
+	}
+	plate.SelectCol(1, false)
+	if len(plate.Selected) != 8 || !plate.Selected["A2"] || !plate.Selected["H2"] {
+		t.Fatalf("SelectCol(1) failed: %+v", plate.Selected)
+	}
+	plate.selectBox(1, 1, 2, 3, false)
+	if len(plate.Selected) != 6 || !plate.Selected["B2"] || !plate.Selected["C4"] {
+		t.Fatalf("selectBox(1,1..2,3) failed: %+v", plate.Selected)
+	}
+}
+
+func TestWave1Production_ExportScreenshots(t *testing.T) {
 	outDir := os.Getenv("ASTERVIZ_EXPORT_DIR")
 	if outDir == "" {
-		t.Skip("ASTERVIZ_EXPORT_DIR not set; skipping Wave 1 PNG export")
+		t.Skip("ASTERVIZ_EXPORT_DIR not set; skipping Wave 1 production PNG export")
 	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
@@ -98,43 +262,51 @@ func TestWave1Storybook_ExportScreenshots(t *testing.T) {
 			f.Close()
 			t.Fatalf("%s: encode: %v", name, err)
 		}
-		if err := f.Close(); err != nil {
-			t.Fatalf("%s: close: %v", name, err)
-		}
+		_ = f.Close()
 	}
 
-	readySt := NewWave1StorybookState()
-	readySt.EnterCellCount(100)
+	groups := NewGroupsEditorState(makeGoldenGroupsFixture())
+	plate := NewPlateDesignerState("plate-1", "96-well plate", 96, groups.Groups)
+	plate.Selected = map[string]bool{"B2": true, "B3": true, "B4": true}
+	plate.AssignSelectedToGroup(ExperimentalGroupSpec{ID: "blank", Name: "Blank", Role: "blank"})
+	plate.TogglePinSelected()
+	plate.PreviewAutoFill(groups.ToPlateLayoutSpecs(false))
+	plate.ApplyAutoFill()
+	plate.Selected = map[string]bool{"B5": true, "B6": true}
+	plate.HoveredWell = "B5"
 
-	export("w1_storybook_golden_desktop.png", 1120, 1280, func() { RenderWave1GoldenManuscript(tok, readySt, false) })
-	export("w1_storybook_golden_mobile.png", 402, 1680, func() { RenderWave1GoldenManuscript(tok, readySt, true) })
-	export("w1_storybook_blank_browser.png", 1040, 760, func() {
-		ui.Column().Style(s.Width(s.Fill), s.Background(tok.Canvas), s.Padding(20), s.Gap(16)).Children(func() {
-			RenderWave1ComponentBrowser(tok, false)
-			blank := NewWave1StorybookState()
-			blank.Lifecycle = W1StateBlank
-			RenderWave1PlateComponent(tok, blank, "Blank", "M", false)
-		})
+	seedSt := NewCellSeedingBlockState("细胞计数与接种",
+		scimath.CellCountInput{SquareCounts: []int{50, 50, 50, 50}, DeadCounts: []int{3, 2, 3, 2}, DilutionFactor: 2},
+		scimath.CellSeedingInput{TargetCellsPerWell: 5000, VolumePerWellUL: 100, OveragePct: 10},
+	)
+	seedSt.TargetRef = asterdoc.OperationTargetRef{Scope: asterdoc.ScopeCellSeededWells}
+	seedSt.ResolveWells = plate.SortedWells
+
+	ratioSt := NewRatioPrepBlockState("CCK-8 工作液", "CCK-8 原液", "培养基",
+		scimath.RatioDilutionInput{RatioDenom: 10, VolumePerTargetUL: 100, OveragePct: 10},
+	)
+	ratioSt.TargetRef = asterdoc.OperationTargetRef{Scope: asterdoc.ScopeAllOccupiedWells}
+	ratioSt.ResolveWells = plate.SortedWells
+
+	export("w1_prod_desktop.png", 1120, 1080, func() {
+		buildProductionWave1ManuscriptFixture(tok, "Cell viability experiment", groups, plate, seedSt, ratioSt, 1120)
 	})
-	export("w1_storybook_plate_edit_run.png", 1120, 740, func() {
-		ui.Column().Style(s.Width(s.Fill), s.Background(tok.Canvas), s.Padding(20), s.Gap(20)).Children(func() {
-			editSt := NewWave1StorybookState()
-			RenderWave1PlateComponent(tok, editSt, "Editing", "M", false)
-			runSt := NewWave1StorybookState()
-			runSt.EnterCellCount(100)
-			runSt.Anomalies["C3"] = true
-			RenderWave1PlateComponent(tok, runSt, "Run", "M", false)
-		})
+	export("w1_prod_mobile.png", 402, 1380, func() {
+		buildProductionWave1ManuscriptFixture(tok, "Cell viability experiment", groups, plate, seedSt, ratioSt, 402)
 	})
-	export("w1_storybook_seeding_ratio_states.png", 1120, 920, func() {
-		ui.Column().Style(s.Width(s.Fill), s.Background(tok.Canvas), s.Padding(20), s.Gap(16)).Children(func() {
-			waiting := NewWave1StorybookState()
-			RenderWave1CellSeedingComponent(tok, waiting, "Design", false)
-			RenderWave1CellSeedingComponent(tok, readySt, "Run", false)
-			RenderWave1RatioComponent(tok, readySt, "Design", false)
-			invalid := NewWave1StorybookState()
-			invalid.SimpleDilutionError = true
-			RenderWave1RatioComponent(tok, invalid, "Design", false)
+	export("w1_prod_browser_and_states.png", 1040, 820, func() {
+		cb := NewComponentBrowserState(func(string) {})
+		waiting := NewCellSeedingBlockState("细胞计数与接种",
+			scimath.CellCountInput{DilutionFactor: 2},
+			scimath.CellSeedingInput{TargetCellsPerWell: 5000, VolumePerWellUL: 100, TargetWellCount: 18, OveragePct: 10},
+		)
+		invalid := NewRatioPrepBlockState("工作液配制", "母液", "稀释液",
+			scimath.RatioDilutionInput{RatioDenom: 0.5, VolumePerTargetUL: 100, TargetCount: 18, OveragePct: 10},
+		)
+		ui.Column().Style(s.Width(s.Fill), s.Background(tok.Canvas), s.Padding(float32(tok.Spacing16)), s.Gap(float32(tok.Spacing16))).Children(func() {
+			RenderComponentBrowser(tok, cb, false)
+			RenderCellSeedingBlock(tok, waiting, false)
+			RenderRatioPrepBlock(tok, invalid, false)
 		})
 	})
 }

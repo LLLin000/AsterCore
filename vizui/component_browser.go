@@ -1,0 +1,191 @@
+package vizui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/LLLin000/AsterUI/tokens"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// ComponentBrowserItem describes one insertable scientific component or step.
+type ComponentBrowserItem struct {
+	Kind     string // "plate" | "group_table" | "seeding" | "ratio_dilution" | "step_heading" | "checklist"
+	Title    string
+	Subtitle string
+	Category string
+}
+
+// DefaultWave1BrowserItems returns the canonical blank-notebook scientific component catalog.
+func DefaultWave1BrowserItems() []ComponentBrowserItem {
+	return []ComponentBrowserItem{
+		{Kind: "plate", Title: "96 孔板设计", Subtitle: "框选与多选孔位 · 组别分配与锁定", Category: "实验空间"},
+		{Kind: "group_table", Title: "实验分组", Subtitle: "独立实验单位 × 技术复孔与对照", Category: "实验设计"},
+		{Kind: "seeding", Title: "细胞计数与接种", Subtitle: "血球计数板实测与双区接种换算", Category: "计算配制"},
+		{Kind: "ratio_dilution", Title: "比例工作液配制", Subtitle: "1:N 比例条与工作液总量计算", Category: "计算配制"},
+		{Kind: "step_heading", Title: "实验步骤节", Subtitle: "在笔记流中新建带编号实验步骤", Category: "手稿结构"},
+		{Kind: "checklist", Title: "操作检查清单", Subtitle: "步骤内可执行验证勾选列表", Category: "手稿结构"},
+	}
+}
+
+// ComponentBrowserState controls filtering and live insertion of components.
+type ComponentBrowserState struct {
+	Items    []ComponentBrowserItem
+	Query    *ui.Signal[string]
+	LastKind string
+	OnInsert func(kind string)
+}
+
+func NewComponentBrowserState(onInsert func(kind string)) *ComponentBrowserState {
+	return &ComponentBrowserState{
+		Items:    DefaultWave1BrowserItems(),
+		Query:    ui.NewSignal(""),
+		OnInsert: onInsert,
+	}
+}
+
+// RenderComponentBrowser renders a visual thumbnail component picker whose clicks
+// invoke OnInsert(item.Kind) directly without any no-op stubs.
+func RenderComponentBrowser(tok tokens.Tokens, st *ComponentBrowserState, mobile bool) ui.Element {
+	if st == nil {
+		return ui.Column()
+	}
+	if st.Query == nil {
+		st.Query = ui.NewSignal("")
+	}
+	items := st.Items
+	if len(items) == 0 {
+		items = DefaultWave1BrowserItems()
+	}
+
+	return ui.Column().Key("w1-component-browser").Style(
+		s.Width(s.Fill),
+		s.Radius(float32(tok.PanelRadius)),
+		s.Background(tok.Surface),
+		s.BorderWidth(1),
+		s.BorderColor(tok.BorderSubtle),
+		s.Padding(float32(tok.Spacing16)),
+		s.Gap(float32(tok.Spacing12)),
+	).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
+			ui.Text("插入科学组件").Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.TextColor(tok.Text))
+			ui.Spacer()
+			ui.TextInputBase(st.Query).Placeholder("搜索孔板、分组、接种、配液…").Style(
+				s.MinWidth(240),
+				s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
+				s.Radius(float32(tok.ControlRadius)),
+				s.Background(tok.Canvas),
+				s.BorderWidth(1),
+				s.BorderColor(tok.BorderSubtle),
+				s.FontSize(float32(tok.TextMeta)),
+				s.TextColor(tok.Text),
+			)
+		})
+
+		ui.Dynamic(func() {
+			q := strings.ToLower(strings.TrimSpace(st.Query.Get()))
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Stretch), s.Gap(float32(tok.Spacing8))).Children(func() {
+				for _, item := range items {
+					it := item
+					if q != "" {
+						hay := strings.ToLower(it.Kind + " " + it.Title + " " + it.Subtitle + " " + it.Category)
+						if !strings.Contains(hay, q) {
+							continue
+						}
+					}
+					cardW := float32(216)
+					if mobile {
+						cardW = 166
+					}
+					btn := ui.ButtonBase().Key("w1-cb-item:" + it.Kind).Label("插入 " + it.Title).Style(
+						s.Width(cardW),
+						s.MinHeight(112),
+						s.Padding(float32(tok.Spacing12)),
+						s.Radius(float32(tok.ControlRadius)),
+						s.Background(tok.Canvas),
+						s.BorderWidth(1),
+						s.BorderColor(tok.BorderSubtle),
+						s.Hover(s.Background(tok.AccentSoftBg), s.BorderColor(tok.Accent.Alpha(0.5))),
+					).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
+							renderComponentThumb(tok, it.Kind)
+							ui.Text(it.Title).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+							ui.Text(it.Subtitle).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+						})
+					})
+					btn.OnClick(func() {
+						st.LastKind = it.Kind
+						if st.OnInsert != nil {
+							st.OnInsert(it.Kind)
+						}
+					})
+				}
+			})
+		})
+	})
+}
+
+func renderComponentThumb(tok tokens.Tokens, kind string) {
+	mid, _, mist := editorialSteelColors(tok)
+	pal := tokens.CategoricalPalette(tok.Dark)
+	ui.Box().Style(
+		s.Width(s.Fill),
+		s.Height(40),
+		s.Radius(float32(tok.ControlRadius)),
+		s.Background(tok.Elevated),
+		s.BorderWidth(1),
+		s.BorderColor(tok.BorderSubtle),
+	).Draw(func(p *ui.Painter, r ui.Rect) {
+		switch kind {
+		case "plate":
+			cellW := (r.W - 16) / 6
+			cellH := (r.H - 12) / 3
+			for rw := 0; rw < 3; rw++ {
+				for cl := 0; cl < 6; cl++ {
+					cx := r.X + 8 + (float32(cl)+0.5)*cellW
+					cy := r.Y + 6 + (float32(rw)+0.5)*cellH
+					wr := ui.Rect{X: cx - 3.5, Y: cy - 3.5, W: 7, H: 7}
+					if rw == 1 && cl >= 1 && cl <= 4 && len(pal) > 0 {
+						p.Fill(wr, pal[(cl-1)%len(pal)], 3.5)
+					} else {
+						p.Border(wr, tok.BorderSubtle, 1, 3.5)
+					}
+				}
+			}
+		case "group_table":
+			for g := 0; g < 3; g++ {
+				y := r.Y + 9 + float32(g)*10
+				col := mid
+				if len(pal) > 0 {
+					col = pal[g%len(pal)]
+				}
+				for d := 0; d < 4; d++ {
+					gap := float32(d*7 + (d/2)*4)
+					p.Fill(ui.Rect{X: r.X + 10 + gap, Y: y - 2.5, W: 5, H: 5}, col, 2.5)
+				}
+				p.Fill(ui.Rect{X: r.X + 52, Y: y - 2, W: r.W - 64, H: 4}, tok.BorderSubtle, 2)
+			}
+		case "seeding":
+			midX := r.X + r.W*0.5
+			p.Fill(ui.Rect{X: r.X + 8, Y: r.Y + 7, W: r.W*0.42 - 8, H: r.H - 14}, mist, 4)
+			p.Fill(ui.Rect{X: midX + 4, Y: r.Y + 7, W: r.W*0.42 - 8, H: r.H - 14}, tok.AccentSoftBg, 4)
+			p.Line(midX-2, r.Y+r.H*0.5, midX+4, r.Y+r.H*0.5, 1.5, tok.Accent)
+		case "ratio_dilution":
+			track := ui.Rect{X: r.X + 10, Y: r.Y + 14, W: r.W - 20, H: 10}
+			p.Fill(track, mist, 4)
+			p.Fill(ui.Rect{X: track.X, Y: track.Y, W: 18, H: 10}, mid, 4)
+		case "step_heading":
+			ts := p.ShapeText(fmt.Sprintf("%02d", 1), s.FontSize(float32(tok.TextMeta)), 0)
+			p.Text(ts, r.X+10, r.Y+8, tok.Accent)
+			p.Fill(ui.Rect{X: r.X + 30, Y: r.Y + 12, W: r.W - 44, H: 5}, tok.Text.Alpha(0.25), 2.5)
+			p.Fill(ui.Rect{X: r.X + 30, Y: r.Y + 23, W: r.W * 0.5, H: 4}, tok.BorderSubtle, 2)
+		default:
+			for row := 0; row < 2; row++ {
+				y := r.Y + 10 + float32(row)*14
+				p.Border(ui.Rect{X: r.X + 10, Y: y, W: 8, H: 8}, mid, 1.2, 2)
+				p.Fill(ui.Rect{X: r.X + 24, Y: y + 2, W: r.W - 40, H: 4}, tok.BorderSubtle, 2)
+			}
+		}
+	})
+}
