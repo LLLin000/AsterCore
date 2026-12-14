@@ -79,6 +79,16 @@ func (st *RatioPrepBlockState) Evaluate() (scimath.RatioDilutionResult, int, str
 	return scimath.ComputeRatioDilution(in), in.TargetCount, ""
 }
 
+// RenderRatioPrepContent renders the SC-11 RatioBar + fused math cleanly inside an existing card shell.
+func RenderRatioPrepContent(tok tokens.Tokens, st *RatioPrepBlockState, mobile bool) {
+	if st == nil {
+		return
+	}
+	wave1Show(st.Rev, func() {
+		renderRatioPrepInner(tok, st, mobile)
+	})
+}
+
 // RenderRatioPrepBlock renders the SC-11 RatioBar + fused math equation. When
 // dilution inputs are invalid, the proportional track and volume figures are hidden.
 func RenderRatioPrepBlock(tok tokens.Tokens, st *RatioPrepBlockState, mobile bool) ui.Element {
@@ -94,9 +104,7 @@ func RenderRatioPrepBlock(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 		s.Padding(float32(tok.Spacing16)),
 		s.Gap(float32(tok.Spacing12)),
 	).Children(func() {
-		wave1Show(st.Rev, func() {
-			renderRatioPrepInner(tok, st, mobile)
-		})
+		RenderRatioPrepContent(tok, st, mobile)
 	})
 }
 

@@ -146,6 +146,16 @@ func (st *CellSeedingBlockState) SetSquareCounts(squares []int, dead []int, dilu
 	}
 }
 
+// RenderCellSeedingContent renders the SC-14 two-zone body cleanly inside an existing card shell.
+func RenderCellSeedingContent(tok tokens.Tokens, st *CellSeedingBlockState, mobile bool) {
+	if st == nil {
+		return
+	}
+	wave1Show(st.Rev, func() {
+		renderCellSeedingInner(tok, st, mobile)
+	})
+}
+
 // RenderCellSeedingBlock renders the SC-14 two-zone hemocytometer count -> seeding planner.
 func RenderCellSeedingBlock(tok tokens.Tokens, st *CellSeedingBlockState, mobile bool) ui.Element {
 	if st == nil {
@@ -160,9 +170,7 @@ func RenderCellSeedingBlock(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 		s.Padding(float32(tok.Spacing16)),
 		s.Gap(float32(tok.Spacing12)),
 	).Children(func() {
-		wave1Show(st.Rev, func() {
-			renderCellSeedingInner(tok, st, mobile)
-		})
+		RenderCellSeedingContent(tok, st, mobile)
 	})
 }
 
@@ -372,23 +380,23 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 			switch seedRes.Readiness {
 			case scimath.OpReadinessReady:
 				if seedRes.StockSuspensionUL != nil && seedRes.MediaVolumeUL != nil {
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Baseline), s.Gap(float32(tok.Spacing8))).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Baseline), s.Gap(float32(tok.Spacing4))).Children(func() {
 						ui.Text(formatVolumeSmart(*seedRes.StockSuspensionUL)+" 细胞悬液").Style(
-							s.FontSize(float32(tok.TextSection)),
+							s.FontSize(float32(tok.TextBody)),
 							s.FontWeight(s.Bold),
 							s.FontFeatures("tnum"),
 							s.TextColor(tok.Accent),
 						)
 						ui.Text("+").Style(s.FontSize(float32(tok.TextBody)), s.TextColor(tok.TextMuted))
 						ui.Text(formatVolumeSmart(*seedRes.MediaVolumeUL)+" 培养基").Style(
-							s.FontSize(float32(tok.TextSection)),
+							s.FontSize(float32(tok.TextBody)),
 							s.FontWeight(s.Bold),
 							s.FontFeatures("tnum"),
 							s.TextColor(tok.Text),
 						)
 						ui.Text("=").Style(s.FontSize(float32(tok.TextBody)), s.TextColor(tok.TextMuted))
 						ui.Text(formatVolumeSmart(seedRes.TotalSuspensionUL)).Style(
-							s.FontSize(float32(tok.TextSection)),
+							s.FontSize(float32(tok.TextBody)),
 							s.FontWeight(s.Bold),
 							s.FontFeatures("tnum"),
 							s.TextColor(tok.Text),
