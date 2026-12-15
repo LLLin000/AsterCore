@@ -75,8 +75,11 @@ func TestGelLanes_LogCalibrationOverflowAndUnitGuards(t *testing.T) {
 	if !ok {
 		t.Fatalf("PlateByID(plate-gel) missing")
 	}
+	if p.Roles["1"] != "standard" {
+		t.Fatalf("expected ladder role standard in plate.Roles, got %q", p.Roles["1"])
+	}
 	parsed, ok := ParseGelLanesFromPlate(p)
-	if !ok || parsed.AxisUnit != "kDa" || len(parsed.Lanes) != len(clean.Lanes) {
+	if !ok || parsed.AxisUnit != "kDa" || len(parsed.Lanes) != len(clean.Lanes) || len(parsed.Lanes[1].TargetProteins) != 3 {
 		t.Fatalf("ParseGelLanesFromPlate mismatch: ok=%v parsed=%+v", ok, parsed)
 	}
 }

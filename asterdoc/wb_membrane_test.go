@@ -12,12 +12,32 @@ func TestWBMembrane_CutCollisionHostConflictAndRoundTrip(t *testing.T) {
 		t.Fatalf("default WB membrane should have 0 issues (COL1A1=Rabbit + Vinculin=Mouse in strip1; GAPDH=Rabbit in strip2), got %+v", issues)
 	}
 
-	// 1. Cut collision < 5 kDa from GAPDH (37 kDa) -> must block
+	// 1. Cut proximity < 5 kDa from GAPDH (37 kDa) -> emits risk warning with log dRf margin (non-blocking)
 	badCut := DefaultWBMembraneModel()
 	badCut.CutLines = append(badCut.CutLines, WBCutLine{ID: "cut-bad", CutKDa: 39.5, Label: "39.5 kDa"})
 	AssignTargetsToStrips(&badCut)
-	if blk, ok := HasBlockingWBMembraneIssue(ValidateWBMembrane(badCut)); !ok || blk.Code != "cut_band_collision" {
-		t.Fatalf("expected cut_band_collision blocking issue, got ok=%v issue=%+v", ok, blk)
+	issuesBadCut := ValidateWBMembrane(badCut)
+	if blk, ok := HasBlockingWBMembraneIssue(issuesBadCut); ok {
+		t.Fatalf("did not expect cut proximity warning to hard-block, got %+v", blk)
+	}
+	foundCutWarn := false
+	for _, it := range issuesBadCut {
+		if it.Code == "cut_band_collision" && it.Severity == "warning" {
+			foundCutWarn = true
+		}
+	}
+	if !foundCutWarn {
+		t.Fatalf("expected cut_band_collision warning with dRf hint, got %+v", issuesBadCut)
+	}
+
+	// 1b. Gel -> Membrane provenance inherits exact gel Marker Rf (70 kDa = 0.40) and flags extrapolated ranges
+	gel := DefaultGelLanesModel("sds_page")
+	linkedWB := NewWBMembraneFromGel("plate-gel", gel)
+	if linkedWB.GelRef != "plate-gel" || linkedWB.CalibrationSource != "planned_from_gel" {
+		t.Fatalf("expected Gel provenance linkage, got %+v", linkedWB)
+	}
+	if !linkedWB.Strips[0].Extrapolated || !linkedWB.Strips[1].Extrapolated {
+		t.Fatalf("expected strips extending to 10/250 kDa beyond 15-180 kDa marker to mark Extrapolated, got %+v", linkedWB.Strips)
 	}
 
 	// 2. Same strip same host conflict (remove 75 kDa cut so COL1A1 Rabbit & GAPDH Rabbit share 1 strip)

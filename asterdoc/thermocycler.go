@@ -246,13 +246,20 @@ func EvaluateThermocycler(m ThermocyclerModel) ThermocyclerEval {
 	}
 	eval.TotalSec = math.Round(eval.DwellSec + eval.RampSec + eval.MeltSec)
 
-	// Guard 1: Lid temperature MUST exceed peak block temperature (+2°C margin) to prevent cap condensation
-	if m.LidTempC <= eval.MaxStepTempC+1.99 {
+	// Guard 1: Risk warning when lid temperature is below peak block temp + 2°C (physical extremes remain blocked above)
+	if m.LidTempC < 0 || m.LidTempC > 125 {
 		eval.Issues = append(eval.Issues, ThermocyclerIssue{
-			Code:     "lid_temp_too_low",
+			Code:     "lid_temp_out_of_range",
 			Severity: "error",
 			Blocking: true,
-			Message:  fmt.Sprintf("热盖温度 %.1f°C 必须高于模块峰值温度 %.1f°C 至少 2°C（防止管壁冷凝蒸发）", m.LidTempC, eval.MaxStepTempC),
+			Message:  fmt.Sprintf("热盖温度 %.1f°C 超出物理安全范围 [0, 125]°C", m.LidTempC),
+		})
+	} else if m.LidTempC <= eval.MaxStepTempC+1.99 {
+		eval.Issues = append(eval.Issues, ThermocyclerIssue{
+			Code:     "lid_temp_too_low",
+			Severity: "warning",
+			Blocking: false,
+			Message:  fmt.Sprintf("热盖温度提示：当前 %.1f°C 低于模块峰值温度 %.1f°C + 2°C，常规体系易管壁冷凝（若使用矿物油封液或仪器热盖关闭模式可按需确认）", m.LidTempC, eval.MaxStepTempC),
 		})
 	}
 	// Guard 2: qPCR cycle stage requires optical PlateRead camera icon

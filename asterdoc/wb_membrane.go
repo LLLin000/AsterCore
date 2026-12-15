@@ -39,6 +39,7 @@ type WBMembraneStrip struct {
 	Label           string         `json:"label"`
 	MinKDa          float64        `json:"minKDa"`
 	MaxKDa          float64        `json:"maxKDa"`
+	Extrapolated    bool           `json:"extrapolated,omitempty"` // Extends outside Marker Min/Max calibrated range
 	TargetIDs       []string       `json:"targetIDs,omitempty"`
 	PrimaryAntibody string         `json:"primaryAntibody,omitempty"`
 	HostSpecies     string         `json:"hostSpecies,omitempty"`
@@ -59,14 +60,17 @@ type WBMembraneIssue struct {
 // WBMembraneModel is the canonical SC-30 Western Blot membrane cutting & marker calibration model
 // persisted via attachment@1 (`media_hint: "wb_membrane_cut"`, `scope: "step_evidence"`).
 type WBMembraneModel struct {
-	Title       string            `json:"title"`
-	GelRef      string            `json:"gelRef,omitempty"`
-	AxisUnit    string            `json:"axisUnit"` // Must strictly be "kDa"
-	MarkerName  string            `json:"markerName,omitempty"`
-	MarkerBands []WBLadderBand    `json:"markerBands,omitempty"`
-	Targets     []WBTargetBand    `json:"targets,omitempty"`
-	CutLines    []WBCutLine       `json:"cutLines,omitempty"`
-	Strips      []WBMembraneStrip `json:"strips,omitempty"`
+	Title             string            `json:"title"`
+	GelRef            string            `json:"gelRef,omitempty"`
+	CalibrationSource string            `json:"calibrationSource,omitempty"` // "planned_from_gel" | "measured_marker_image"
+	CalibratedMinKDa  float64           `json:"calibratedMinKDa,omitempty"`
+	CalibratedMaxKDa  float64           `json:"calibratedMaxKDa,omitempty"`
+	AxisUnit          string            `json:"axisUnit"` // Must strictly be "kDa"
+	MarkerName        string            `json:"markerName,omitempty"`
+	MarkerBands       []WBLadderBand    `json:"markerBands,omitempty"`
+	Targets           []WBTargetBand    `json:"targets,omitempty"`
+	CutLines          []WBCutLine       `json:"cutLines,omitempty"`
+	Strips            []WBMembraneStrip `json:"strips,omitempty"`
 }
 
 // IsWBMembraneAttachment reports whether an attachment@1 payload is an SC-30 WB membrane cutting panel.
@@ -82,20 +86,46 @@ func IsWBMembraneAttachment(data map[string]any) bool {
 
 // DefaultWBMembraneModel returns a non-colliding starter Western Blot cutting & probing plan (COL1A1 + Vinculin + GAPDH).
 func DefaultWBMembraneModel() WBMembraneModel {
+	gel := DefaultGelLanesModel("sds_page")
+	return NewWBMembraneFromGel("", gel)
+}
+
+// NewWBMembraneFromGel constructs a linked SC-30 membrane cutting plan inheriting Marker calibration
+// directly from an upstream SC-05 SDS-PAGE gel so gel Rf values match identically until measured image calibration overrides them.
+func NewWBMembraneFromGel(gelID string, gel GelLanesModel) WBMembraneModel {
+	var bands []WBLadderBand
+	var minCal, maxCal float64
+	for _, b := range gel.LadderMarks {
+		if b.Size <= 0 {
+			continue
+		}
+		col := "blue"
+		if math.Abs(b.Size-70) < 1 {
+			col = "red"
+		} else if math.Abs(b.Size-25) < 1 {
+			col = "green"
+		}
+		bands = append(bands, WBLadderBand{KDa: b.Size, Rf: b.Rf, Color: col})
+		if minCal == 0 || b.Size < minCal {
+			minCal = b.Size
+		}
+		if b.Size > maxCal {
+			maxCal = b.Size
+		}
+	}
+	src := "planned_from_gel"
+	if strings.TrimSpace(gelID) == "" {
+		src = "planned_marker"
+	}
 	m := WBMembraneModel{
-		Title:      "Western Blot 裁膜与条带校准",
-		AxisUnit:   "kDa",
-		MarkerName: "Prestained Protein Ladder (15–180 kDa)",
-		MarkerBands: []WBLadderBand{
-			{KDa: 180, Rf: 0.12, Color: "blue"},
-			{KDa: 130, Rf: 0.21, Color: "blue"},
-			{KDa: 95, Rf: 0.30, Color: "blue"},
-			{KDa: 70, Rf: 0.41, Color: "red"},
-			{KDa: 55, Rf: 0.50, Color: "blue"},
-			{KDa: 35, Rf: 0.65, Color: "blue"},
-			{KDa: 25, Rf: 0.76, Color: "green"},
-			{KDa: 15, Rf: 0.89, Color: "blue"},
-		},
+		Title:             "Western Blot 裁膜与条带校准",
+		GelRef:            strings.TrimSpace(gelID),
+		CalibrationSource: src,
+		CalibratedMinKDa:  minCal,
+		CalibratedMaxKDa:  maxCal,
+		AxisUnit:          "kDa",
+		MarkerName:        firstNonEmpty(gel.MarkerName, "Prestained Protein Ladder"),
+		MarkerBands:       bands,
 		Targets: []WBTargetBand{
 			{ID: "t-col1", Protein: "COL1A1", ExpectedKDa: 139, PrimaryAntibody: "Anti-COL1A1", HostSpecies: "Rabbit", Dilution: "1:1000"},
 			{ID: "t-vinc", Protein: "Vinculin", ExpectedKDa: 117, PrimaryAntibody: "Anti-Vinculin", HostSpecies: "Mouse", Dilution: "1:5000", IsLoadingControl: true},
@@ -127,7 +157,14 @@ func AssignTargetsToStrips(m *WBMembraneModel) {
 
 	boundsHi := 250.0
 	boundsLo := 10.0
+	minCal, maxCal := m.CalibratedMinKDa, m.CalibratedMaxKDa
 	for _, b := range m.MarkerBands {
+		if minCal == 0 || b.KDa < minCal {
+			minCal = b.KDa
+		}
+		if b.KDa > maxCal {
+			maxCal = b.KDa
+		}
 		if b.KDa*1.3 > boundsHi {
 			boundsHi = math.Ceil(b.KDa * 1.2)
 		}
@@ -135,6 +172,8 @@ func AssignTargetsToStrips(m *WBMembraneModel) {
 			boundsLo = math.Floor(b.KDa * 0.7)
 		}
 	}
+	m.CalibratedMinKDa = minCal
+	m.CalibratedMaxKDa = maxCal
 
 	type interval struct {
 		minKDa float64
@@ -160,6 +199,7 @@ func AssignTargetsToStrips(m *WBMembraneModel) {
 			Label:        fmt.Sprintf("条带 #%d (%.0f–%.0f kDa)", idx+1, r.minKDa, r.maxKDa),
 			MinKDa:       r.minKDa,
 			MaxKDa:       r.maxKDa,
+			Extrapolated: (minCal > 0 && r.minKDa < minCal) || (maxCal > 0 && r.maxKDa > maxCal),
 			StripReprobe: prev.StripReprobe,
 			ECLSlot:      prev.ECLSlot,
 		}
@@ -209,18 +249,28 @@ func ValidateWBMembrane(m WBMembraneModel) []WBMembraneIssue {
 		return issues
 	}
 
+	var gelMarks []GelLadderBand
+	for _, b := range m.MarkerBands {
+		gelMarks = append(gelMarks, GelLadderBand{Size: b.KDa, Unit: "kDa", Rf: b.Rf})
+	}
 	targetByID := map[string]WBTargetBand{}
 	for _, tgt := range m.Targets {
 		targetByID[tgt.ID] = tgt
 		for _, cut := range m.CutLines {
 			dist := math.Abs(cut.CutKDa - tgt.ExpectedKDa)
 			if dist < 5.0 {
+				rfCut, okC := LogRfFromSize(gelMarks, cut.CutKDa)
+				rfTgt, okT := LogRfFromSize(gelMarks, tgt.ExpectedKDa)
+				rfHint := ""
+				if okC && okT {
+					rfHint = fmt.Sprintf("（对数迁移间距 ΔRf=%.3f）", math.Abs(rfCut-rfTgt))
+				}
 				issues = append(issues, WBMembraneIssue{
 					Code:     "cut_band_collision",
-					Severity: "error",
-					Blocking: true,
+					Severity: "warning",
+					Blocking: false,
 					TargetID: tgt.ID,
-					Message:  fmt.Sprintf("裁膜线 %.1f kDa 距目的蛋白 %s (%.1f kDa) 仅 %.1f kDa（< 5 kDa 安全边界），裁切将损伤目的条带", cut.CutKDa, tgt.Protein, tgt.ExpectedKDa, dist),
+					Message:  fmt.Sprintf("裁膜风险提示：%.1f kDa 裁膜线距 %s (%.1f kDa) 仅 %.1f kDa%s，请结合实测 Marker 迁移位置谨慎下剪", cut.CutKDa, tgt.Protein, tgt.ExpectedKDa, dist, rfHint),
 				})
 			}
 		}
@@ -243,11 +293,11 @@ func ValidateWBMembrane(m WBMembraneModel) []WBMembraneIssue {
 			if prevProt, clash := hostOwners[host]; clash {
 				issues = append(issues, WBMembraneIssue{
 					Code:     "same_strip_host_conflict",
-					Severity: "error",
-					Blocking: false, // Warns strongly / requires Strip-and-Reprobe or cut; block on cut collision directly
+					Severity: "warning",
+					Blocking: false,
 					StripID:  strip.StripID,
 					TargetID: tgt.ID,
-					Message:  fmt.Sprintf("%s 中 %s 与 %s 同属 %s 宿主一抗，混孵二抗将产生交叉显影（请新增裁膜线分开或启用洗脱重探）", strip.Label, prevProt, tgt.Protein, tgt.HostSpecies),
+					Message:  fmt.Sprintf("%s 中 %s 与 %s 同属 %s 宿主一抗：若同时孵育混合二抗将产生交叉信号（可采用洗脱重探、荧光双标差异或新增裁膜线分开）", strip.Label, prevProt, tgt.Protein, tgt.HostSpecies),
 				})
 			} else {
 				hostOwners[host] = tgt.Protein
@@ -283,6 +333,13 @@ func ParseWBMembraneFromAttachment(data map[string]any) (WBMembraneModel, bool) 
 			if au := textValue(fm, "axis_unit"); au != "" {
 				m.AxisUnit = au
 			}
+			m.CalibrationSource = textValue(fm, "calibration_source")
+			if mn, ok := numericValue(fm["calibrated_min_kda"]); ok {
+				m.CalibratedMinKDa = mn
+			}
+			if mx, ok := numericValue(fm["calibrated_max_kda"]); ok {
+				m.CalibratedMaxKDa = mx
+			}
 			m.MarkerName = textValue(fm, "marker_name")
 			if rawBands := textValue(fm, "marker_bands_json"); rawBands != "" {
 				_ = json.Unmarshal([]byte(rawBands), &m.MarkerBands)
@@ -309,6 +366,7 @@ func ParseWBMembraneFromAttachment(data map[string]any) (WBMembraneModel, bool) 
 		case "strip":
 			minKDa, _ := numericValue(fm["min_kda"])
 			maxKDa, _ := numericValue(fm["max_kda"])
+			extrap, _ := fm["extrapolated"].(bool)
 			reprobe, _ := fm["strip_reprobe"].(bool)
 			slot := parseWBSlotMap(fm)
 			m.Strips = append(m.Strips, WBMembraneStrip{
@@ -316,6 +374,7 @@ func ParseWBMembraneFromAttachment(data map[string]any) (WBMembraneModel, bool) 
 				Label:           textValue(fm, "label"),
 				MinKDa:          minKDa,
 				MaxKDa:          maxKDa,
+				Extrapolated:    extrap,
 				TargetIDs:       wbStringSlice(fm["target_ids"]),
 				PrimaryAntibody: textValue(fm, "primary_antibody"),
 				HostSpecies:     textValue(fm, "host_species"),
@@ -407,6 +466,15 @@ func SerializeWBMembraneToAttachment(id, title string, m WBMembraneModel) map[st
 		"entry_type": "meta",
 		"axis_unit":  firstNonEmpty(m.AxisUnit, "kDa"),
 	}
+	if m.CalibrationSource != "" {
+		meta["calibration_source"] = m.CalibrationSource
+	}
+	if m.CalibratedMinKDa > 0 {
+		meta["calibrated_min_kda"] = m.CalibratedMinKDa
+	}
+	if m.CalibratedMaxKDa > 0 {
+		meta["calibrated_max_kda"] = m.CalibratedMaxKDa
+	}
 	if m.MarkerName != "" {
 		meta["marker_name"] = m.MarkerName
 	}
@@ -444,6 +512,7 @@ func SerializeWBMembraneToAttachment(id, title string, m WBMembraneModel) map[st
 			"label":            st.Label,
 			"min_kda":          st.MinKDa,
 			"max_kda":          st.MaxKDa,
+			"extrapolated":     st.Extrapolated,
 			"target_ids":       st.TargetIDs,
 			"primary_antibody": st.PrimaryAntibody,
 			"host_species":     st.HostSpecies,

@@ -183,11 +183,12 @@ func EvalMasterMix(in MasterMixInput) MasterMixPlan {
 			nonBalanceSum += perRxn
 			notesByIdx[i] = c.Note
 			if notesByIdx[i] == "" {
-				unitLbl := su
-				if unitLbl == "" {
-					unitLbl = "X"
+				if su != "" && fu != "" && !strings.EqualFold(NormalizeUnit(su), NormalizeUnit(fu)) {
+					notesByIdx[i] = fmt.Sprintf("%g %s → %g %s", c.StockConc, su, c.FinalConc, fu)
+				} else {
+					unitLbl := firstNonEmptyStr(fu, su, "X")
+					notesByIdx[i] = fmt.Sprintf("%g → %g %s", c.StockConc, c.FinalConc, unitLbl)
 				}
-				notesByIdx[i] = fmt.Sprintf("%g→%g %s", c.StockConc, c.FinalConc, firstNonEmptyStr(fu, unitLbl))
 			}
 
 		case MasterMixModePercent:

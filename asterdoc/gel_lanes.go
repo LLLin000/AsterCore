@@ -18,18 +18,21 @@ type GelLadderBand struct {
 
 // GelLaneSlot represents one vertical lane in an SC-05 electrophoresis gel.
 type GelLaneSlot struct {
-	LaneNo       int     `json:"laneNo"`
-	SlotKey      string  `json:"slotKey"` // 1-based string ("1", "2", ...) matching plate@1 rack_1d
-	Role         string  `json:"role"`    // "ladder" | "sample" | "positive_control" | "negative_control" | "blank"
-	SampleID     string  `json:"sampleID,omitempty"`
-	GroupID      string  `json:"groupID,omitempty"`
-	Label        string  `json:"label,omitempty"`
-	LoadVolUL    float64 `json:"loadVolUL,omitempty"`
-	LoadMass     float64 `json:"loadMass,omitempty"`
-	MassUnit     string  `json:"massUnit,omitempty"`     // "ug" | "ng"
-	ExpectedSize float64 `json:"expectedSize,omitempty"` // Target MW (kDa) or amplicon length (bp)
-	ExpectedUnit string  `json:"expectedUnit,omitempty"` // Must match AxisUnit ("kDa" or "bp")
-	Note         string  `json:"note,omitempty"`
+	LaneNo         int       `json:"laneNo"`
+	SlotKey        string    `json:"slotKey"` // 1-based string ("1", "2", ...) matching plate@1 rack_1d
+	Role           string    `json:"role"`    // "ladder" | "sample" | "positive_control" | "negative_control" | "blank"
+	SampleID       string    `json:"sampleID,omitempty"`
+	GroupID        string    `json:"groupID,omitempty"`
+	Label          string    `json:"label,omitempty"`
+	LoadVolUL      float64   `json:"loadVolUL,omitempty"`
+	LoadMass       float64   `json:"loadMass,omitempty"`
+	MassUnit       string    `json:"massUnit,omitempty"`       // "ug" | "ng"
+	PanelRef       string    `json:"panelRef,omitempty"`       // Shared antibody / target panel reference
+	TargetProteins []string  `json:"targetProteins,omitempty"` // Multiple probed targets in the same lane
+	TargetSizes    []float64 `json:"targetSizes,omitempty"`    // Corresponding expected sizes (kDa or bp)
+	ExpectedSize   float64   `json:"expectedSize,omitempty"`   // Primary/legacy expected band size (kDa or bp)
+	ExpectedUnit   string    `json:"expectedUnit,omitempty"`   // Must match AxisUnit ("kDa" or "bp")
+	Note           string    `json:"note,omitempty"`
 }
 
 // GelLanesModel is the canonical SC-05 electrophoresis gel lane planning model
@@ -117,10 +120,10 @@ func DefaultGelLanesModel(gelKind string) GelLanesModel {
 		},
 		Lanes: []GelLaneSlot{
 			{LaneNo: 1, SlotKey: "1", Role: "ladder", GroupID: "Marker", Label: "Ladder", LoadVolUL: 5, ExpectedUnit: "kDa"},
-			{LaneNo: 2, SlotKey: "2", Role: "sample", SampleID: "Ctrl-01", GroupID: "Control", Label: "Control 1", LoadVolUL: 15, LoadMass: 20, MassUnit: "ug", ExpectedSize: 139, ExpectedUnit: "kDa"},
-			{LaneNo: 3, SlotKey: "3", Role: "sample", SampleID: "Ctrl-02", GroupID: "Control", Label: "Control 2", LoadVolUL: 15, LoadMass: 20, MassUnit: "ug", ExpectedSize: 139, ExpectedUnit: "kDa"},
-			{LaneNo: 4, SlotKey: "4", Role: "sample", SampleID: "Mod-01", GroupID: "Model", Label: "Model 1", LoadVolUL: 15, LoadMass: 20, MassUnit: "ug", ExpectedSize: 37, ExpectedUnit: "kDa"},
-			{LaneNo: 5, SlotKey: "5", Role: "sample", SampleID: "Mod-02", GroupID: "Model", Label: "Model 2", LoadVolUL: 15, LoadMass: 20, MassUnit: "ug", ExpectedSize: 37, ExpectedUnit: "kDa"},
+			{LaneNo: 2, SlotKey: "2", Role: "sample", SampleID: "Ctrl-01", GroupID: "Control", Label: "Control 1", LoadVolUL: 15, LoadMass: 20, MassUnit: "ug", PanelRef: "WB-Panel-1", TargetProteins: []string{"COL1A1", "Vinculin", "GAPDH"}, TargetSizes: []float64{139, 117, 37}, ExpectedSize: 139, ExpectedUnit: "kDa"},
+			{LaneNo: 3, SlotKey: "3", Role: "sample", SampleID: "Ctrl-02", GroupID: "Control", Label: "Control 2", LoadVolUL: 15, LoadMass: 20, MassUnit: "ug", PanelRef: "WB-Panel-1", TargetProteins: []string{"COL1A1", "Vinculin", "GAPDH"}, TargetSizes: []float64{139, 117, 37}, ExpectedSize: 139, ExpectedUnit: "kDa"},
+			{LaneNo: 4, SlotKey: "4", Role: "sample", SampleID: "Mod-01", GroupID: "Model", Label: "Model 1", LoadVolUL: 15, LoadMass: 20, MassUnit: "ug", PanelRef: "WB-Panel-1", TargetProteins: []string{"COL1A1", "Vinculin", "GAPDH"}, TargetSizes: []float64{139, 117, 37}, ExpectedSize: 139, ExpectedUnit: "kDa"},
+			{LaneNo: 5, SlotKey: "5", Role: "sample", SampleID: "Mod-02", GroupID: "Model", Label: "Model 2", LoadVolUL: 15, LoadMass: 20, MassUnit: "ug", PanelRef: "WB-Panel-1", TargetProteins: []string{"COL1A1", "Vinculin", "GAPDH"}, TargetSizes: []float64{139, 117, 37}, ExpectedSize: 139, ExpectedUnit: "kDa"},
 		},
 	}
 }
@@ -365,19 +368,34 @@ func ParseGelLanesFromPlate(p *Plate) (GelLanesModel, bool) {
 			n = len(m.Lanes) + 1
 		}
 		role := firstNonEmpty(layerVal("lane_role", sk), strings.TrimSpace(p.Roles[sk]), "sample")
+		var tgtProts []string
+		if rawP := layerVal("target_proteins_json", sk); rawP != "" {
+			_ = json.Unmarshal([]byte(rawP), &tgtProts)
+		}
+		var tgtSizes []float64
+		if rawS := layerVal("target_sizes_json", sk); rawS != "" {
+			_ = json.Unmarshal([]byte(rawS), &tgtSizes)
+		}
+		expSize := parseFloatOr(layerVal("expected_size", sk), 0)
+		if len(tgtSizes) == 0 && expSize > 0 {
+			tgtSizes = []float64{expSize}
+		}
 		m.Lanes = append(m.Lanes, GelLaneSlot{
-			LaneNo:       n,
-			SlotKey:      sk,
-			Role:         role,
-			SampleID:     strings.TrimSpace(p.Samples[sk]),
-			GroupID:      strings.TrimSpace(wg[sk]),
-			Label:        layerVal("lane_label", sk),
-			LoadVolUL:    parseFloatOr(layerVal("load_vol_ul", sk), 0),
-			LoadMass:     parseFloatOr(layerVal("load_mass", sk), 0),
-			MassUnit:     firstNonEmpty(layerVal("mass_unit", sk), "ug"),
-			ExpectedSize: parseFloatOr(layerVal("expected_size", sk), 0),
-			ExpectedUnit: firstNonEmpty(layerVal("expected_unit", sk), m.AxisUnit),
-			Note:         layerVal("lane_note", sk),
+			LaneNo:         n,
+			SlotKey:        sk,
+			Role:           role,
+			SampleID:       strings.TrimSpace(p.Samples[sk]),
+			GroupID:        strings.TrimSpace(wg[sk]),
+			Label:          layerVal("lane_label", sk),
+			LoadVolUL:      parseFloatOr(layerVal("load_vol_ul", sk), 0),
+			LoadMass:       parseFloatOr(layerVal("load_mass", sk), 0),
+			MassUnit:       firstNonEmpty(layerVal("mass_unit", sk), "ug"),
+			PanelRef:       layerVal("panel_ref", sk),
+			TargetProteins: tgtProts,
+			TargetSizes:    tgtSizes,
+			ExpectedSize:   expSize,
+			ExpectedUnit:   firstNonEmpty(layerVal("expected_unit", sk), m.AxisUnit),
+			Note:           layerVal("lane_note", sk),
 		})
 	}
 	return m, true
@@ -421,9 +439,12 @@ func BuildPlateFromGelLanes(id, title string, m GelLanesModel) *Plate {
 			"load_vol_ul":       {},
 			"load_mass":         {},
 			"mass_unit":         {},
-			"expected_size":     {},
-			"expected_unit":     {},
-			"lane_note":         {},
+			"expected_size":        {},
+			"expected_unit":        {},
+			"panel_ref":            {},
+			"target_proteins_json": {},
+			"target_sizes_json":    {},
+			"lane_note":            {},
 		},
 	}
 	p.Layers["container_subtype"]["1"] = "gel_lanes"
@@ -467,11 +488,24 @@ func BuildPlateFromGelLanes(id, title string, m GelLanesModel) *Plate {
 			p.Layers["lane_role"][sk] = r
 			switch strings.ToLower(r) {
 			case "ladder":
-				p.Roles[sk] = "blank"
+				p.Roles[sk] = "standard"
 			case "sample", "blank", "vehicle", "positive_control", "negative_control", "standard", "ntc":
 				p.Roles[sk] = r
 			default:
 				p.Roles[sk] = "sample"
+			}
+		}
+		if strings.TrimSpace(lane.PanelRef) != "" {
+			p.Layers["panel_ref"][sk] = strings.TrimSpace(lane.PanelRef)
+		}
+		if len(lane.TargetProteins) > 0 {
+			if rawP, err := json.Marshal(lane.TargetProteins); err == nil {
+				p.Layers["target_proteins_json"][sk] = string(rawP)
+			}
+		}
+		if len(lane.TargetSizes) > 0 {
+			if rawS, err := json.Marshal(lane.TargetSizes); err == nil {
+				p.Layers["target_sizes_json"][sk] = string(rawS)
 			}
 		}
 		if strings.TrimSpace(lane.Label) != "" {

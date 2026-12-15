@@ -108,7 +108,8 @@ func ParseMasterMixFromCalculator(doc *Document, data map[string]any) (MasterMix
 	}
 	if doc != nil && m.SourceMode == "bound" && m.TargetRef.ContainerID != "" {
 		if p, found := doc.PlateByID(m.TargetRef.ContainerID); found {
-			if wells, werr := ResolveOperationTargetWells(PlateWellStatesFromPlate(p), m.TargetRef); werr == nil && len(wells) > 0 {
+			effRef := effectiveMasterMixTargetRef(p, m.TargetRef)
+			if wells, werr := ResolveOperationTargetWells(PlateWellStatesFromPlate(p), effRef); werr == nil && len(wells) > 0 {
 				m.ReactionCount = len(wells)
 			}
 		}
@@ -153,7 +154,8 @@ func EvalMasterMixBlock(doc *Document, m MasterMixBlockModel) (scimath.MasterMix
 	var resolvedWells []string
 	if doc != nil && m.SourceMode == "bound" && m.TargetRef.ContainerID != "" {
 		if p, found := doc.PlateByID(m.TargetRef.ContainerID); found {
-			if wells, werr := ResolveOperationTargetWells(PlateWellStatesFromPlate(p), m.TargetRef); werr == nil {
+			effRef := effectiveMasterMixTargetRef(p, m.TargetRef)
+			if wells, werr := ResolveOperationTargetWells(PlateWellStatesFromPlate(p), effRef); werr == nil {
 				resolvedWells = wells
 				if len(wells) > 0 {
 					rc = len(wells)
@@ -314,4 +316,18 @@ func parseOperationTargetRefFromCalc(data map[string]any) OperationTargetRef {
 		ref.Scope = ScopeAllOccupiedWells
 	}
 	return ref
+}
+
+func effectiveMasterMixTargetRef(p *Plate, ref OperationTargetRef) OperationTargetRef {
+	if p == nil || !IsGelLanesPlate(p) || ref.Scope != ScopeExcludeNegativeControls {
+		return ref
+	}
+	for _, ex := range ref.ExcludeRoles {
+		if strings.EqualFold(strings.TrimSpace(ex), "standard") {
+			return ref
+		}
+	}
+	out := ref
+	out.ExcludeRoles = append(append([]string(nil), ref.ExcludeRoles...), "standard")
+	return out
 }

@@ -33,15 +33,15 @@ func TestWave4Components_GelWBThermocyclerMasterMixAndBrowser(t *testing.T) {
 		assertHas(t, tt, "Agarose", "bp")
 	}
 
-	// 2. SC-30 WB Membrane Cut + collision warning
+	// 2. SC-30 WB Membrane Cut + proximity risk warning + gel provenance
 	for _, sz := range sizes {
-		m := asterdoc.DefaultWBMembraneModel()
+		m := asterdoc.NewWBMembraneFromGel("plate-gel", asterdoc.DefaultGelLanesModel("sds_page"))
 		m.CutLines = append(m.CutLines, asterdoc.WBCutLine{ID: "cut-bad", CutKDa: 38.5, Label: "38.5 kDa"})
 		asterdoc.AssignTargetsToStrips(&m)
 		st := &WBMembraneState{ID: "wb1", Model: m, Rev: ui.NewSignal(uint64(1))}
 		tt := ui.NewTesterWith(func() { RenderWBMembraneBlock(tok, st, sz.mobile) }, sz.w, sz.h, ui.TesterOptions{})
 		tt.Frame()
-		assertHas(t, tt, "Western Blot", "对数 kDa 标尺", "阻断警告")
+		assertHas(t, tt, "Western Blot", "对数 kDa 标尺", "来源凝胶 plate-gel", "外推/未校准区间", "提醒")
 	}
 
 	// 3. SC-23 Thermocycler + lid guard + preset switch

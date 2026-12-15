@@ -99,6 +99,14 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 					st.Model = asterdoc.DefaultGelLanesModel("agarose")
 					st.touch(true)
 				})
+				wave1PillKey(tok, "gel-batch-load:"+st.ID, "批量上样 15 µL", false, func() {
+					for i := range st.Model.Lanes {
+						if !strings.EqualFold(st.Model.Lanes[i].Role, "ladder") && st.Model.Lanes[i].Role != "blank" {
+							st.Model.Lanes[i].LoadVolUL = 15
+						}
+					}
+					st.touch(true)
+				})
 				wave1PillKey(tok, "gel-add-lane:"+st.ID, "+ 新增泳道", false, func() {
 					no := len(st.Model.Lanes) + 1
 					st.Model.Lanes = append(st.Model.Lanes, asterdoc.GelLaneSlot{
@@ -120,6 +128,12 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 			})
 		}
 
+		// Legend distinguishing Marker calibration vs planned reference bands
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
+			ui.Text("━ Marker 参考位置").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.Accent))
+			ui.Text("┄ 预期目标条带 (规划参考，非实测条带)").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+		})
+
 		// Blocking / warning banner
 		if isBlocked {
 			ui.Row().Style(
@@ -134,10 +148,10 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 			})
 		}
 
-		// Non-linear log10 gel slab schematic (custom vector canvas)
-		gelH := float32(168)
+		// Non-linear log10 gel slab schematic preserving all CombSlots physical positions
+		gelH := float32(224)
 		if mobile {
-			gelH = 148
+			gelH = 192
 		}
 		ui.Box().Style(
 			s.Width(s.Fill),
@@ -151,14 +165,13 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 				plotX := r.X + leftAxisW
 				plotW := r.W - leftAxisW - 12
 				plotY := r.Y + 22
-				plotH := r.H - 34
+				plotH := r.H - 36
 				if plotW <= 40 || plotH <= 40 {
 					return
 				}
 				p.Fill(ui.Rect{X: plotX, Y: plotY, W: plotW, H: plotH}, tok.Elevated, 4)
 				p.Border(ui.Rect{X: plotX, Y: plotY, W: plotW, H: plotH}, tok.BorderStrong, 1, 4)
 
-				// Horizontal log10 ladder reference guidelines + labels
 				for _, b := range st.Model.LadderMarks {
 					by := plotY + float32(b.Rf)*plotH
 					p.Line(plotX, by, plotX+plotW, by, 1, tok.BorderSubtle)
@@ -167,43 +180,74 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 					p.Text(ts, r.X+6, by-7, tok.TextMuted)
 				}
 
-				nLanes := len(st.Model.Lanes)
-				if nLanes < 1 {
+				totalSlots := st.Model.CombSlots
+				if len(st.Model.Lanes) > totalSlots {
+					totalSlots = len(st.Model.Lanes)
+				}
+				if totalSlots < 1 {
 					return
 				}
-				laneW := plotW / float32(nLanes)
-				for idx, lane := range st.Model.Lanes {
-					lx := plotX + float32(idx)*laneW
-					// Well notch at top
-					wellRect := ui.Rect{X: lx + 4, Y: plotY - 12, W: maxF32(12, laneW-8), H: 10}
-					wellBg := tok.Surface
-					wellBd := tok.BorderStrong
-					if st.Model.MaxWellVolUL > 0 && lane.LoadVolUL > st.Model.MaxWellVolUL {
-						wellBg = tok.DangerBg
-						wellBd = tok.Danger
-					} else if lane.LaneNo == st.SelectedLane {
-						wellBg = tok.AccentSoftBg
-						wellBd = tok.Accent
+				laneByNo := map[int]asterdoc.GelLaneSlot{}
+				for _, l := range st.Model.Lanes {
+					laneByNo[l.LaneNo] = l
+				}
+				laneW := plotW / float32(totalSlots)
+				for slotNo := 1; slotNo <= totalSlots; slotNo++ {
+					lx := plotX + float32(slotNo-1)*laneW
+					lane, occupied := laneByNo[slotNo]
+					wellRect := ui.Rect{X: lx + 3, Y: plotY - 12, W: maxF32(10, laneW-6), H: 10}
+					wellBg := tok.Canvas
+					wellBd := tok.BorderSubtle
+					if occupied {
+						wellBg = tok.Surface
+						wellBd = tok.BorderStrong
+						if st.Model.MaxWellVolUL > 0 && lane.LoadVolUL > st.Model.MaxWellVolUL {
+							wellBg = tok.DangerBg
+							wellBd = tok.Danger
+						} else if lane.LaneNo == st.SelectedLane {
+							wellBg = tok.AccentSoftBg
+							wellBd = tok.Accent
+						}
 					}
 					p.Fill(wellRect, wellBg, 2)
 					p.Border(wellRect, wellBd, 1, 2)
 
-					lTxt := p.ShapeText(fmt.Sprintf("L%d", lane.LaneNo), s.FontSize(float32(tok.TextMeta)), 0)
-					p.Text(lTxt, lx+6, plotY+plotH+2, tok.TextMuted)
+					lTxt := p.ShapeText(fmt.Sprintf("L%d", slotNo), s.FontSize(float32(tok.TextMeta)), 0)
+					p.Text(lTxt, lx+4, plotY+plotH+2, tok.TextMuted)
+					if !occupied {
+						continue
+					}
 
 					if strings.EqualFold(lane.Role, "ladder") {
 						for _, b := range st.Model.LadderMarks {
 							by := plotY + float32(b.Rf)*plotH
-							p.Fill(ui.Rect{X: lx + 6, Y: by - 2, W: maxF32(8, laneW-12), H: 4}, tok.Accent, 2)
+							p.Fill(ui.Rect{X: lx + 5, Y: by - 2, W: maxF32(6, laneW-10), H: 4}, tok.Accent, 2)
 						}
-					} else if lane.ExpectedSize > 0 {
-						if rf, ok := asterdoc.LogRfFromSize(st.Model.LadderMarks, lane.ExpectedSize); ok {
+						continue
+					}
+
+					sizes := lane.TargetSizes
+					if len(sizes) == 0 && lane.ExpectedSize > 0 {
+						sizes = []float64{lane.ExpectedSize}
+					}
+					for _, sz := range sizes {
+						if sz <= 0 {
+							continue
+						}
+						if rf, ok := asterdoc.LogRfFromSize(st.Model.LadderMarks, sz); ok {
 							by := plotY + float32(rf)*plotH
-							bandCol := tok.Text
+							bandCol := tok.Text.Alpha(0.55)
 							if strings.EqualFold(lane.Role, "negative_control") {
 								bandCol = tok.BorderStrong
 							}
-							p.Fill(ui.Rect{X: lx + 7, Y: by - 2, W: maxF32(8, laneW-14), H: 4}, bandCol, 2)
+							// Segmented dashed planned band (visually distinct from solid measured bands)
+							bw := maxF32(8, laneW-12)
+							segW := maxF32(4, (bw-6)/3)
+							p.Fill(ui.Rect{X: lx + 6, Y: by - 1.5, W: segW, H: 3}, bandCol, 1)
+							p.Fill(ui.Rect{X: lx + 6 + segW + 3, Y: by - 1.5, W: segW, H: 3}, bandCol, 1)
+							if bw > segW*2+6 {
+								p.Fill(ui.Rect{X: lx + 6 + (segW+3)*2, Y: by - 1.5, W: segW, H: 3}, bandCol, 1)
+							}
 						}
 					}
 				}
@@ -251,7 +295,12 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 						volTone = "danger"
 					}
 					wave1StatusBadge(tok, volTxt, volTone)
-					if lane.ExpectedSize > 0 {
+					if len(lane.TargetProteins) > 0 {
+						ui.Text("面板 " + strings.Join(lane.TargetProteins, "/")).Style(
+							s.FontSize(float32(tok.TextMeta)),
+							s.TextColor(tok.TextMuted),
+						)
+					} else if lane.ExpectedSize > 0 {
 						rfTxt := ""
 						if rf, ok := asterdoc.LogRfFromSize(st.Model.LadderMarks, lane.ExpectedSize); ok {
 							rfTxt = fmt.Sprintf(" · Rf %.2f", math.Round(rf*100)/100)
@@ -263,6 +312,13 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 						)
 					}
 					if !st.ReadOnly {
+						wave1PillKey(tok, fmt.Sprintf("gel-vol-dec:%s:%d", st.ID, i), "-5 µL", false, func() {
+							if st.Model.Lanes[i].LoadVolUL >= 5 {
+								st.Model.Lanes[i].LoadVolUL -= 5
+							}
+							st.SelectedLane = st.Model.Lanes[i].LaneNo
+							st.touch(true)
+						})
 						wave1PillKey(tok, fmt.Sprintf("gel-vol-inc:%s:%d", st.ID, i), "+5 µL", false, func() {
 							st.Model.Lanes[i].LoadVolUL += 5
 							st.SelectedLane = st.Model.Lanes[i].LaneNo

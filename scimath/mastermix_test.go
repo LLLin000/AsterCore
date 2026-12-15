@@ -34,6 +34,10 @@ func TestEvalMasterMix_OrderConservationAndLowVol(t *testing.T) {
 	if math.Abs(plan.MasterMixPerWellUL-18.0) > 1e-4 || math.Abs(plan.MasterMixTotalUL-198.0) > 1e-4 {
 		t.Fatalf("expected MasterMix 18 uL/well & 198 uL total, got (%v, %v)", plan.MasterMixPerWellUL, plan.MasterMixTotalUL)
 	}
+	// Cross-unit concentration note preserves both stock & final units (e.g. "10 uM → 400 nM")
+	if plan.Rows[2].Note != "10 uM → 400 nM" {
+		t.Fatalf("expected conversion note preserving stock unit, got %q", plan.Rows[2].Note)
+	}
 	// Enzyme pooled total = 0.1 * 11 = 1.1 uL < 2.0 -> LowVolumeWarn must trigger
 	if !plan.LowVolumeWarn {
 		t.Fatalf("expected LowVolumeWarn for RT Enzyme 1.1 uL < 2 uL")

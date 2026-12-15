@@ -71,6 +71,16 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 			ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			wave1StatusBadge(tok, "对数 kDa 标尺", "accent")
 			wave1StatusBadge(tok, fmt.Sprintf("%d 刀裁切 → %d 条带", len(st.Model.CutLines), len(st.Model.Strips)), "neutral")
+			if st.Model.GelRef != "" {
+				wave1StatusBadge(tok, "来源凝胶 "+st.Model.GelRef, "success")
+			}
+			if st.Model.CalibratedMaxKDa > st.Model.CalibratedMinKDa {
+				srcTxt := "规划校准"
+				if st.Model.CalibrationSource == "measured_marker_image" {
+					srcTxt = "实测 Marker"
+				}
+				wave1StatusBadge(tok, fmt.Sprintf("%s %.0f–%.0f kDa", srcTxt, st.Model.CalibratedMinKDa, st.Model.CalibratedMaxKDa), "neutral")
+			}
 		})
 
 		if !st.ReadOnly {
@@ -196,6 +206,9 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 					s.Background(bg),
 				).Children(func() {
 					ui.Text(sSpec.Label).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+					if sSpec.Extrapolated {
+						wave1StatusBadge(tok, "外推/未校准区间", "warning")
+					}
 					if sSpec.PrimaryAntibody != "" {
 						wave1StatusBadge(tok, sSpec.PrimaryAntibody+" ("+sSpec.HostSpecies+")", "accent")
 					}
