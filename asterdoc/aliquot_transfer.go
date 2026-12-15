@@ -8,16 +8,18 @@ import (
 
 // AliquotTransferRow represents one 1 -> N split/transfer from a source tube/sample into child aliquots (SC-19).
 type AliquotTransferRow struct {
-	ID            string   `json:"id"`
-	SourceID      string   `json:"sourceID"`
-	SampleID      string   `json:"sampleID,omitempty"`
-	StockVolUL    float64  `json:"stockVolUL"`
-	DeadVolUL     float64  `json:"deadVolUL"`
-	AliquotVolUL  float64  `json:"aliquotVolUL"`
-	DestIDs       []string `json:"destIDs"`
-	TargetBranch  string   `json:"targetBranch,omitempty"`
-	Confirmed     bool     `json:"confirmed,omitempty"`
-	ActualDrawnUL float64  `json:"actualDrawnUL,omitempty"`
+	ID             string   `json:"id"`
+	SourceID       string   `json:"sourceID"`
+	SampleID       string   `json:"sampleID,omitempty"`
+	ParentSampleID string   `json:"parentSampleID,omitempty"`
+	StockVolUL     float64  `json:"stockVolUL"`
+	DeadVolUL      float64  `json:"deadVolUL"`
+	DeadVolumeKind string   `json:"deadVolumeKind,omitempty"` // "unrecoverable_holdup" | "pipetting_loss"
+	AliquotVolUL   float64  `json:"aliquotVolUL"`
+	DestIDs        []string `json:"destIDs"`
+	TargetBranch   string   `json:"targetBranch,omitempty"`
+	Confirmed      bool     `json:"confirmed,omitempty"`
+	ActualDrawnUL  float64  `json:"actualDrawnUL,omitempty"`
 }
 
 // AliquotTransferIssue reports volume-conservation overflow (hard-block) or low residual margin.
@@ -59,6 +61,15 @@ func IsAliquotTransferModule(data map[string]any) bool {
 	return strings.EqualFold(strings.TrimSpace(textValue(data, "schema_id")), "aliquot_transfer")
 }
 
+// BlankAliquotTransferModel builds a clean blank SC-19 container without fabricated transfers.
+func BlankAliquotTransferModel(sourceRef string) AliquotTransferModel {
+	return AliquotTransferModel{
+		ID:        "table-aliquot",
+		Title:     "1→N 样本分装与液体转移映射",
+		SourceRef: strings.TrimSpace(sourceRef),
+	}
+}
+
 // DefaultAliquotTransferModel builds a valid 1 -> N split plan (300 uL stock -> 3x80 uL + 15 uL dead = 255 uL <= 300 uL).
 func DefaultAliquotTransferModel() AliquotTransferModel {
 	return AliquotTransferModel{
@@ -67,46 +78,64 @@ func DefaultAliquotTransferModel() AliquotTransferModel {
 		SourceRef: "table-factorial",
 		Rows: []AliquotTransferRow{
 			{
-				ID:           "tx-1",
-				SourceID:     "Lysate-WT-Ctrl-1",
-				SampleID:     "S1",
-				StockVolUL:   300,
-				DeadVolUL:    15,
-				AliquotVolUL: 80,
-				DestIDs:      []string{"Aliquot-1A (WB)", "Aliquot-1B (qPCR)", "Aliquot-1C (Backup)"},
-				TargetBranch: "Branch-A + Branch-B",
+				ID:             "tx-1",
+				SourceID:       "Lysate-WT-Ctrl-1",
+				SampleID:       "S1",
+				ParentSampleID: "S01",
+				StockVolUL:     300,
+				DeadVolUL:      15,
+				DeadVolumeKind: "unrecoverable_holdup",
+				AliquotVolUL:   80,
+				DestIDs:        []string{"Aliquot-1A (WB)", "Aliquot-1B (qPCR)", "Aliquot-1C (Backup)"},
+				TargetBranch:   "Branch-A + Branch-B",
 			},
 			{
-				ID:           "tx-2",
-				SourceID:     "Lysate-KO-Drug-1",
-				SampleID:     "S2",
-				StockVolUL:   300,
-				DeadVolUL:    15,
-				AliquotVolUL: 80,
-				DestIDs:      []string{"Aliquot-2A (WB)", "Aliquot-2B (qPCR)", "Aliquot-2C (Backup)"},
-				TargetBranch: "Branch-A + Branch-B",
+				ID:             "tx-2",
+				SourceID:       "Lysate-KO-Drug-1",
+				SampleID:       "S2",
+				ParentSampleID: "S04",
+				StockVolUL:     300,
+				DeadVolUL:      15,
+				DeadVolumeKind: "unrecoverable_holdup",
+				AliquotVolUL:   80,
+				DestIDs:        []string{"Aliquot-2A (WB)", "Aliquot-2B (qPCR)", "Aliquot-2C (Backup)"},
+				TargetBranch:   "Branch-A + Branch-B",
 			},
 		},
 	}
 }
 
-// EvaluateAliquotTransfer enforces strict mass/volume conservation (Dispensed + Dead <= Stock).
+// EvaluateAliquotTransfer enforces strict mass/volume conservation (per-row, cumulative per SourceID,
+// duplicate destination tube ID protection, and actual drawn volume guards).
 func EvaluateAliquotTransfer(m AliquotTransferModel) AliquotTransferEval {
 	eval := AliquotTransferEval{}
+	sourceStockSeen := map[string]float64{}
+	sourceConsumed := map[string]float64{}
+	sourceCount := map[string]int{}
+	seenDestIDs := map[string]string{} // normalized dest ID -> first rowID
+
 	for _, r := range m.Rows {
 		nDest := len(r.DestIDs)
 		dispensed := float64(nDest) * r.AliquotVolUL
 		required := dispensed + r.DeadVolUL
 		rem := r.StockVolUL - required
-		eval.TotalStockUL += r.StockVolUL
+		srcKey := strings.TrimSpace(r.SourceID)
+		if _, exists := sourceStockSeen[srcKey]; !exists && srcKey != "" {
+			eval.TotalStockUL += r.StockVolUL
+			sourceStockSeen[srcKey] = r.StockVolUL
+		}
+		if srcKey != "" {
+			sourceCount[srcKey]++
+			sourceConsumed[srcKey] += required
+			eval.TotalRemainingUL = 0 // recomputed across unique sources below
+		}
 		eval.TotalDispensedUL += dispensed
 		eval.TotalDeadUL += r.DeadVolUL
-		eval.TotalRemainingUL += rem
 		eval.TotalAliquots += nDest
 		if r.Confirmed {
 			eval.ConfirmedRows++
 		}
-		if strings.TrimSpace(r.SourceID) == "" || nDest == 0 {
+		if srcKey == "" || nDest == 0 {
 			eval.Issues = append(eval.Issues, AliquotTransferIssue{
 				Code: "invalid_transfer_endpoints", Severity: "error", Blocking: true, RowID: r.ID,
 				Message: fmt.Sprintf("分装记录 %s 必须声明来源管与至少 1 个目标分装管。", r.ID),
@@ -120,17 +149,46 @@ func EvaluateAliquotTransfer(m AliquotTransferModel) AliquotTransferEval {
 			})
 			continue
 		}
-		if required > r.StockVolUL+1e-6 {
+		for _, did := range r.DestIDs {
+			nd := strings.TrimSpace(did)
+			if nd == "" {
+				continue
+			}
+			if prevRow, dup := seenDestIDs[nd]; dup {
+				eval.Issues = append(eval.Issues, AliquotTransferIssue{
+					Code: "duplicate_dest_tube_id", Severity: "error", Blocking: true, RowID: r.ID,
+					Message: fmt.Sprintf("目标分装管 ID 冲突：%q 在行 %s 与行 %s 重复出现。", nd, prevRow, r.ID),
+				})
+			} else {
+				seenDestIDs[nd] = r.ID
+			}
+		}
+		if r.ActualDrawnUL > r.StockVolUL+1e-6 {
+			eval.Issues = append(eval.Issues, AliquotTransferIssue{
+				Code: "actual_drawn_overflow", Severity: "error", Blocking: true, RowID: r.ID,
+				Message: fmt.Sprintf("实测吸取量 %.1f µL 超出来源管 %s 总储量 %.1f µL。", r.ActualDrawnUL, r.SourceID, r.StockVolUL),
+			})
+		} else if required > r.StockVolUL+1e-6 {
 			deficit := required - r.StockVolUL
 			eval.Issues = append(eval.Issues, AliquotTransferIssue{
 				Code: "volume_conservation_violation", Severity: "error", Blocking: true, RowID: r.ID,
 				Message: fmt.Sprintf("体积守恒硬阻断：%s 分装需求 %.1f µL (%d×%.1f + 死体积 %.1f µL) 超出母液 %.1f µL，缺口 %.1f µL。",
 					r.SourceID, required, nDest, r.AliquotVolUL, r.DeadVolUL, r.StockVolUL, deficit),
 			})
-		} else if rem < 10 && !math.IsNaN(rem) {
+		} else if rem < 10 && !math.IsNaN(rem) && sourceCount[srcKey] == 1 {
 			eval.Issues = append(eval.Issues, AliquotTransferIssue{
 				Code: "low_residual_volume", Severity: "warning", RowID: r.ID,
 				Message: fmt.Sprintf("%s 余量仅 %.1f µL (<10 µL)，移液误差风险较高。", r.SourceID, rem),
+			})
+		}
+	}
+	for srcKey, stock := range sourceStockSeen {
+		used := sourceConsumed[srcKey]
+		eval.TotalRemainingUL += stock - used
+		if sourceCount[srcKey] > 1 && used > stock+1e-6 {
+			eval.Issues = append(eval.Issues, AliquotTransferIssue{
+				Code: "cumulative_volume_overflow", Severity: "error", Blocking: true,
+				Message: fmt.Sprintf("同源多行累计超支硬阻断：来源管 %s 共 %d 条分装累计需求 %.1f µL 超出总母液 %.1f µL。", srcKey, sourceCount[srcKey], used, stock),
 			})
 		}
 	}
@@ -159,18 +217,20 @@ func (m AliquotTransferModel) ToBlockMap(blockID string) map[string]any {
 			dests = append(dests, d)
 		}
 		rows = append(rows, map[string]any{
-			"row_id":          r.ID,
-			"source_id":       r.SourceID,
-			"sample_id":       r.SampleID,
-			"stock_vol_ul":    r.StockVolUL,
-			"dead_vol_ul":     r.DeadVolUL,
-			"aliquot_vol_ul":  r.AliquotVolUL,
-			"dest_count":      len(r.DestIDs),
-			"dest_ids":        dests,
-			"dest_ids_text":   strings.Join(r.DestIDs, ", "),
-			"target_branch":   r.TargetBranch,
-			"confirmed":       r.Confirmed,
-			"actual_drawn_ul": r.ActualDrawnUL,
+			"row_id":           r.ID,
+			"source_id":        r.SourceID,
+			"sample_id":        r.SampleID,
+			"parent_sample_id": r.ParentSampleID,
+			"stock_vol_ul":     r.StockVolUL,
+			"dead_vol_ul":      r.DeadVolUL,
+			"dead_volume_kind": r.DeadVolumeKind,
+			"aliquot_vol_ul":   r.AliquotVolUL,
+			"dest_count":       len(r.DestIDs),
+			"dest_ids":         dests,
+			"dest_ids_text":    strings.Join(r.DestIDs, ", "),
+			"target_branch":    r.TargetBranch,
+			"confirmed":        r.Confirmed,
+			"actual_drawn_ul":  r.ActualDrawnUL,
 		})
 	}
 	out := map[string]any{
@@ -215,16 +275,18 @@ func ParseAliquotTransfer(data map[string]any) (AliquotTransferModel, bool) {
 			}
 		}
 		out.Rows = append(out.Rows, AliquotTransferRow{
-			ID:            firstNonEmpty(textValue(rm, "row_id"), fmt.Sprintf("tx-%d", len(out.Rows)+1)),
-			SourceID:      textValue(rm, "source_id"),
-			SampleID:      textValue(rm, "sample_id"),
-			StockVolUL:    stock,
-			DeadVolUL:     dead,
-			AliquotVolUL:  aliq,
-			DestIDs:       dests,
-			TargetBranch:  textValue(rm, "target_branch"),
-			Confirmed:     confirmed,
-			ActualDrawnUL: actualDrawn,
+			ID:             firstNonEmpty(textValue(rm, "row_id"), fmt.Sprintf("tx-%d", len(out.Rows)+1)),
+			SourceID:       textValue(rm, "source_id"),
+			SampleID:       textValue(rm, "sample_id"),
+			ParentSampleID: textValue(rm, "parent_sample_id"),
+			StockVolUL:     stock,
+			DeadVolUL:      dead,
+			DeadVolumeKind: textValue(rm, "dead_volume_kind"),
+			AliquotVolUL:   aliq,
+			DestIDs:        dests,
+			TargetBranch:   textValue(rm, "target_branch"),
+			Confirmed:      confirmed,
+			ActualDrawnUL:  actualDrawn,
 		})
 	}
 	return out, true

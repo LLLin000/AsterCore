@@ -27,18 +27,20 @@ type UnblindAuditRecord struct {
 
 // GroupCompareModel is the canonical SC-27 payload persisted in data_table@1 (`schema_id: "group_compare"`).
 type GroupCompareModel struct {
-	ID            string                 `json:"id"`
-	Title         string                 `json:"title"`
-	SourceRef     string                 `json:"sourceRef,omitempty"`
-	CompareMode   string                 `json:"compareMode"` // "ddct_qpcr" | "group_metric"
-	TestKind      string                 `json:"testKind"`    // "auto" | "welch_t" | "paired_t" | "mann_whitney" | "one_way_anova"
-	ControlGroup  string                 `json:"controlGroup"`
-	ReferenceGene string                 `json:"referenceGene,omitempty"`
-	TargetGene    string                 `json:"targetGene,omitempty"`
-	MetricUnit    string                 `json:"metricUnit,omitempty"`
-	Blinded       bool                   `json:"blinded"`
-	UnblindAudit  []UnblindAuditRecord   `json:"unblindAudit,omitempty"`
-	Rows          []GroupCompareInputRow `json:"rows"`
+	ID                      string                 `json:"id"`
+	Title                   string                 `json:"title"`
+	SourceRef               string                 `json:"sourceRef,omitempty"`
+	CompareMode             string                 `json:"compareMode"` // "ddct_qpcr" | "group_metric"
+	TestKind                string                 `json:"testKind"`    // "auto" | "welch_t" | "paired_t" | "mann_whitney" | "one_way_anova"
+	TestScale               string                 `json:"testScale,omitempty"` // "delta_ct" (default) | "fold_change"
+	AmplificationEfficiency float64                `json:"amplificationEfficiency,omitempty"`
+	ControlGroup            string                 `json:"controlGroup"`
+	ReferenceGene           string                 `json:"referenceGene,omitempty"`
+	TargetGene              string                 `json:"targetGene,omitempty"`
+	MetricUnit              string                 `json:"metricUnit,omitempty"`
+	Blinded                 bool                   `json:"blinded"`
+	UnblindAudit            []UnblindAuditRecord   `json:"unblindAudit,omitempty"`
+	Rows                    []GroupCompareInputRow `json:"rows"`
 }
 
 // GroupCompareEval holds the computed ΔΔCt + inferential test summary and blinding/pseudo-rep guards.
@@ -61,6 +63,24 @@ func IsGroupCompareModule(data map[string]any) bool {
 	return strings.EqualFold(strings.TrimSpace(textValue(data, "schema_id")), "group_compare")
 }
 
+// BlankGroupCompareModel builds a clean blank SC-27 analysis block without fabricated Ct measurements.
+func BlankGroupCompareModel(sourceRef string) GroupCompareModel {
+	return GroupCompareModel{
+		ID:                      "table-group-compare",
+		Title:                   "独立样本统计比较与 qPCR ΔΔCt 定量",
+		SourceRef:               strings.TrimSpace(sourceRef),
+		CompareMode:             "ddct_qpcr",
+		TestKind:                "welch_t",
+		TestScale:               "delta_ct",
+		AmplificationEfficiency: 2.0,
+		ControlGroup:            "Control",
+		ReferenceGene:           "GAPDH",
+		TargetGene:              "",
+		MetricUnit:              "ΔCt / FoldChange",
+		Blinded:                 false,
+	}
+}
+
 // DefaultGroupCompareModel builds a realistic blinded qPCR ΔΔCt multi-unit fixture (n=3 per group × 2 tech reps).
 func DefaultGroupCompareModel() GroupCompareModel {
 	rows := []GroupCompareInputRow{}
@@ -69,7 +89,7 @@ func DefaultGroupCompareModel() GroupCompareModel {
 	for i, c := range ctrlT {
 		smp := fmt.Sprintf("Ctrl-U%d", i+1)
 		for rep := 1; rep <= 2; rep++ {
-			delta := float64(rep-1)*0.08 - 0.04
+			delta := float64(rep)*0.08 - 0.04
 			rows = append(rows,
 				GroupCompareInputRow{Group: "Control", SampleID: smp, Gene: "COL1A1", TechnicalRepID: fmt.Sprintf("R%d", rep), Value: c + delta},
 				GroupCompareInputRow{Group: "Control", SampleID: smp, Gene: "GAPDH", IsReference: true, TechnicalRepID: fmt.Sprintf("R%d", rep), Value: 20.0 + delta},
@@ -79,7 +99,7 @@ func DefaultGroupCompareModel() GroupCompareModel {
 	for i, c := range modT {
 		smp := fmt.Sprintf("DrugX-U%d", i+1)
 		for rep := 1; rep <= 2; rep++ {
-			delta := float64(rep-1)*0.08 - 0.04
+			delta := float64(rep)*0.08 - 0.04
 			rows = append(rows,
 				GroupCompareInputRow{Group: "DrugX", SampleID: smp, Gene: "COL1A1", TechnicalRepID: fmt.Sprintf("R%d", rep), Value: c + delta},
 				GroupCompareInputRow{Group: "DrugX", SampleID: smp, Gene: "GAPDH", IsReference: true, TechnicalRepID: fmt.Sprintf("R%d", rep), Value: 20.0 + delta},
@@ -87,18 +107,53 @@ func DefaultGroupCompareModel() GroupCompareModel {
 		}
 	}
 	return GroupCompareModel{
-		ID:            "table-group-compare",
-		Title:         "独立样本统计比较与 qPCR ΔΔCt 定量",
-		SourceRef:     "table-factorial",
-		CompareMode:   "ddct_qpcr",
-		TestKind:      "welch_t",
-		ControlGroup:  "Control",
-		ReferenceGene: "GAPDH",
-		TargetGene:    "COL1A1",
-		MetricUnit:    "FoldChange",
-		Blinded:       true,
-		Rows:          rows,
+		ID:                      "table-group-compare",
+		Title:                   "独立样本统计比较与 qPCR ΔΔCt 定量",
+		SourceRef:               "table-factorial",
+		CompareMode:             "ddct_qpcr",
+		TestKind:                "welch_t",
+		TestScale:               "delta_ct",
+		AmplificationEfficiency: 2.0,
+		ControlGroup:            "Control",
+		ReferenceGene:           "GAPDH",
+		TargetGene:              "COL1A1",
+		MetricUnit:              "FoldChange",
+		Blinded:                 true,
+		Rows:                    rows,
 	}
+}
+
+// BlindRedactedView returns a scrubbed observation copy suitable for blinded display / ACI reads
+// without leaking real group labels or informative SampleIDs while Blinded is true.
+func (m GroupCompareModel) BlindRedactedView() GroupCompareModel {
+	cp := m
+	cp.Rows = make([]GroupCompareInputRow, len(m.Rows))
+	copy(cp.Rows, m.Rows)
+	if !m.Blinded {
+		return cp
+	}
+	groupAlias := map[string]string{}
+	sampleAlias := map[string]string{}
+	nextGrp := 0
+	nextSmp := 0
+	for i := range cp.Rows {
+		g := cp.Rows[i].Group
+		if _, ok := groupAlias[g]; !ok {
+			groupAlias[g] = fmt.Sprintf("Blind-%c", 'A'+rune(nextGrp%26))
+			nextGrp++
+		}
+		s := cp.Rows[i].SampleID
+		if _, ok := sampleAlias[s]; !ok {
+			nextSmp++
+			sampleAlias[s] = fmt.Sprintf("Unit-%02d", nextSmp)
+		}
+		cp.Rows[i].Group = groupAlias[g]
+		cp.Rows[i].SampleID = sampleAlias[s]
+	}
+	if alias, ok := groupAlias[m.ControlGroup]; ok {
+		cp.ControlGroup = alias
+	}
+	return cp
 }
 
 // UnblindGroupCompare reveals real group labels and records an audit entry.
@@ -135,7 +190,15 @@ func EvaluateGroupCompare(m GroupCompareModel) GroupCompareEval {
 				TechnicalRepID: r.TechnicalRepID,
 			})
 		}
-		dd, err := analysis.ComputeDeltaDeltaCt(in, m.ReferenceGene, m.ControlGroup, m.Blinded)
+		dd, err := analysis.ComputeDeltaDeltaCtWithOptions(in, analysis.DeltaDeltaCtOptions{
+			ReferenceGene:           m.ReferenceGene,
+			TargetGene:              m.TargetGene,
+			ControlGroup:            m.ControlGroup,
+			TestKind:                m.TestKind,
+			TestScale:               firstNonEmpty(m.TestScale, "delta_ct"),
+			AmplificationEfficiency: m.AmplificationEfficiency,
+			Blinded:                 m.Blinded,
+		})
 		if err != nil {
 			return GroupCompareEval{Valid: false, Error: err.Error()}
 		}
@@ -191,15 +254,17 @@ func (m GroupCompareModel) ToBlockMap(blockID string) map[string]any {
 	}
 	rows := make([]any, 0, len(m.Rows)+1)
 	rows = append(rows, map[string]any{
-		"_meta":          "group_compare_config",
-		"compare_mode":   firstNonEmpty(m.CompareMode, "ddct_qpcr"),
-		"test_kind":      firstNonEmpty(m.TestKind, "welch_t"),
-		"control_group":  m.ControlGroup,
-		"reference_gene": m.ReferenceGene,
-		"target_gene":    m.TargetGene,
-		"metric_unit":    m.MetricUnit,
-		"blinded":        m.Blinded,
-		"unblind_audit":  audits,
+		"_meta":                    "group_compare_config",
+		"compare_mode":             firstNonEmpty(m.CompareMode, "ddct_qpcr"),
+		"test_kind":                firstNonEmpty(m.TestKind, "welch_t"),
+		"test_scale":               firstNonEmpty(m.TestScale, "delta_ct"),
+		"amplification_efficiency": m.AmplificationEfficiency,
+		"control_group":            m.ControlGroup,
+		"reference_gene":           m.ReferenceGene,
+		"target_gene":              m.TargetGene,
+		"metric_unit":              m.MetricUnit,
+		"blinded":                  m.Blinded,
+		"unblind_audit":            audits,
 	})
 	for _, r := range m.Rows {
 		rows = append(rows, map[string]any{
@@ -243,6 +308,12 @@ func ParseGroupCompare(data map[string]any) (GroupCompareModel, bool) {
 		if textValue(rm, "_meta") == "group_compare_config" {
 			out.CompareMode = firstNonEmpty(textValue(rm, "compare_mode"), "ddct_qpcr")
 			out.TestKind = firstNonEmpty(textValue(rm, "test_kind"), "welch_t")
+			out.TestScale = firstNonEmpty(textValue(rm, "test_scale"), "delta_ct")
+			if eff, ok := numericValue(rm["amplification_efficiency"]); ok && eff > 1 {
+				out.AmplificationEfficiency = eff
+			} else {
+				out.AmplificationEfficiency = 2.0
+			}
 			out.ControlGroup = textValue(rm, "control_group")
 			out.ReferenceGene = textValue(rm, "reference_gene")
 			out.TargetGene = textValue(rm, "target_gene")

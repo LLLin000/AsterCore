@@ -63,6 +63,21 @@ func IsWorkflowDAGSubflow(data map[string]any) bool {
 	return false
 }
 
+// BlankWorkflowDAGModel builds a valid fork -> branch -> join workflow referencing an explicit transfer module if present.
+func BlankWorkflowDAGModel(transferRef string) WorkflowDAGModel {
+	ref := strings.TrimSpace(transferRef)
+	return WorkflowDAGModel{
+		ID:    "subflow-dag",
+		Title: "多分支并行实验流程拓扑 (DAG)",
+		Nodes: []DAGNode{
+			{ID: "n-split", Title: "样本前处理与分流", NodeKind: "fork", BranchID: "main", DurationMin: 20, Status: "pending"},
+			{ID: "n-branch-wb", Title: "分支 A：蛋白定量与 WB", NodeKind: "branch", BranchID: "Branch-A", ParentIDs: []string{"n-split"}, DurationMin: 120, TransferRef: ref, Status: "pending"},
+			{ID: "n-branch-qpcr", Title: "分支 B：RNA 提取与 qPCR", NodeKind: "branch", BranchID: "Branch-B", ParentIDs: []string{"n-split"}, DurationMin: 95, TransferRef: ref, Status: "pending"},
+			{ID: "n-join", Title: "汇合节点：多指标关联分析", NodeKind: "join", BranchID: "main", ParentIDs: []string{"n-branch-wb", "n-branch-qpcr"}, DurationMin: 30, Status: "pending"},
+		},
+	}
+}
+
 // DefaultWorkflowDAGModel builds a valid fork -> Branch A (WB) / Branch B (qPCR) -> Join integrative workflow.
 func DefaultWorkflowDAGModel() WorkflowDAGModel {
 	return WorkflowDAGModel{

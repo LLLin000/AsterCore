@@ -13,10 +13,22 @@ import (
 type DeltaCtInput struct {
 	Group          string
 	SampleID       string
+	PairID         string
 	Gene           string
 	Ct             float64
 	IsReference    bool
 	TechnicalRepID string
+}
+
+// DeltaDeltaCtOptions configures target gene filtering, test scale, efficiency assumption, and blinding.
+type DeltaDeltaCtOptions struct {
+	ReferenceGene           string
+	TargetGene              string
+	ControlGroup            string
+	TestKind                string  // "" | "auto" | "welch_t" | "paired_t" | "mann_whitney" | "one_way_anova"
+	TestScale               string  // "delta_ct" (default) | "fold_change"
+	AmplificationEfficiency float64 // Default 2.0 (100% PCR efficiency)
+	Blinded                 bool
 }
 
 // UnitDeltaCt holds the unit-level aggregated ΔCt and 2^(-ΔΔCt) fold change.
@@ -54,6 +66,9 @@ type DeltaDeltaCtResult struct {
 	ControlGroup            string
 	ControlDisplayGroup     string
 	Blinded                 bool
+	TestScale               string
+	AmplificationEfficiency float64
+	EfficiencyAssumption    string
 	ControlMeanDeltaCt      float64
 	Units                   []UnitDeltaCt
 	Groups                  []DeltaCtGroupSummary
@@ -105,16 +120,52 @@ type GroupCompareResult struct {
 	DF1                    float64
 	DF2                    float64
 	PValue                 float64
+	Estimable              bool
+	InestimableReason      string
 	Significant05          bool
 	PseudoReplicationWarn  string
 	TotalBiologicalUnits   int
 	TotalRawMeasurements   int
 }
 
-// ComputeDeltaDeltaCt computes unit-aggregated ΔΔCt fold changes and runs Welch t-test / ANOVA.
+// ComputeDeltaDeltaCt computes unit-aggregated ΔΔCt fold changes and runs Delta-Ct Welch t-test / ANOVA.
 func ComputeDeltaDeltaCt(rows []DeltaCtInput, referenceGene, controlGroup string, blinded bool) (DeltaDeltaCtResult, error) {
-	refGene := strings.TrimSpace(referenceGene)
-	ctrlGroup := strings.TrimSpace(controlGroup)
+	return ComputeDeltaDeltaCtWithOptions(rows, DeltaDeltaCtOptions{
+		ReferenceGene:           referenceGene,
+		ControlGroup:            controlGroup,
+		TestScale:               "delta_ct",
+		TestKind:                "auto",
+		AmplificationEfficiency: 2.0,
+		Blinded:                 blinded,
+	})
+}
+
+// ComputeDeltaDeltaCtWithOptions computes unit-aggregated ΔCt / ΔΔCt / Fold Change with configurable
+// test scale ("delta_ct" default | "fold_change"), explicit TestKind forwarding, and multi-target gene guard.
+func ComputeDeltaDeltaCtWithOptions(rows []DeltaCtInput, opts DeltaDeltaCtOptions) (DeltaDeltaCtResult, error) {
+	refGene := strings.TrimSpace(opts.ReferenceGene)
+	reqTarget := strings.TrimSpace(opts.TargetGene)
+	ctrlGroup := strings.TrimSpace(opts.ControlGroup)
+	testScale := strings.ToLower(strings.TrimSpace(opts.TestScale))
+	if testScale == "" {
+		testScale = "delta_ct"
+	}
+	if testScale != "delta_ct" && testScale != "fold_change" {
+		return DeltaDeltaCtResult{}, fmt.Errorf("ddct: unsupported test scale %q (must be delta_ct or fold_change)", opts.TestScale)
+	}
+	eff := opts.AmplificationEfficiency
+	if eff == 0 {
+		eff = 2.0
+	}
+	if eff <= 1.0 || math.IsNaN(eff) || math.IsInf(eff, 0) {
+		return DeltaDeltaCtResult{}, fmt.Errorf("ddct: amplification efficiency E must be > 1.0 (got %v)", opts.AmplificationEfficiency)
+	}
+	testKind := strings.TrimSpace(opts.TestKind)
+	if testKind == "" {
+		testKind = "auto"
+	}
+	blinded := opts.Blinded
+
 	if len(rows) == 0 {
 		return DeltaDeltaCtResult{}, fmt.Errorf("ddct: at least one qPCR measurement row is required")
 	}
@@ -123,9 +174,11 @@ func ComputeDeltaDeltaCt(rows []DeltaCtInput, referenceGene, controlGroup string
 		group  string
 		sample string
 	}
-	targetGene := ""
+	targetGene := reqTarget
+	seenNonRefGenes := map[string]bool{}
 	targetCts := map[unitKey][]float64{}
 	refCts := map[unitKey][]float64{}
+	unitPairID := map[unitKey]string{}
 	groupOrder := []string{}
 	seenGroup := map[string]bool{}
 	unitOrder := []unitKey{}
@@ -150,20 +203,34 @@ func ComputeDeltaDeltaCt(rows []DeltaCtInput, referenceGene, controlGroup string
 			seenUnit[uk] = true
 			unitOrder = append(unitOrder, uk)
 		}
+		if pid := strings.TrimSpace(r.PairID); pid != "" && unitPairID[uk] == "" {
+			unitPairID[uk] = pid
+		}
 		if r.IsReference || (refGene != "" && strings.EqualFold(gene, refGene)) {
 			if refGene == "" {
 				refGene = gene
 			}
 			refCts[uk] = append(refCts[uk], r.Ct)
 		} else {
+			seenNonRefGenes[gene] = true
 			if targetGene == "" {
 				targetGene = gene
+			} else if reqTarget != "" && !strings.EqualFold(gene, reqTarget) {
+				continue
 			}
 			targetCts[uk] = append(targetCts[uk], r.Ct)
 		}
 	}
 	if refGene == "" {
 		return DeltaDeltaCtResult{}, fmt.Errorf("ddct: reference gene (housekeeping) not found")
+	}
+	if reqTarget == "" && len(seenNonRefGenes) > 1 {
+		genes := make([]string, 0, len(seenNonRefGenes))
+		for g := range seenNonRefGenes {
+			genes = append(genes, g)
+		}
+		sort.Strings(genes)
+		return DeltaDeltaCtResult{}, fmt.Errorf("ddct: detected multiple target genes (%s); specify target_gene explicitly instead of pooling", strings.Join(genes, ", "))
 	}
 	if targetGene == "" {
 		return DeltaDeltaCtResult{}, fmt.Errorf("ddct: target gene not found")
@@ -218,7 +285,7 @@ func ComputeDeltaDeltaCt(rows []DeltaCtInput, referenceGene, controlGroup string
 	for i := range units {
 		ddCt := units[i].DeltaCt - ctrlMeanDeltaCt
 		units[i].DeltaDeltaCt = ddCt
-		units[i].FoldChange = math.Pow(2, -ddCt)
+		units[i].FoldChange = math.Pow(eff, -ddCt)
 		groupUnits[units[i].Group] = append(groupUnits[units[i].Group], units[i])
 		totalTech += units[i].TechReplicates
 	}
@@ -238,7 +305,16 @@ func ComputeDeltaDeltaCt(rows []DeltaCtInput, referenceGene, controlGroup string
 			dcts = append(dcts, u.DeltaCt)
 			fcs = append(fcs, u.FoldChange)
 			techN += u.TechReplicates
-			meas = append(meas, GroupMeasurement{Group: grp, SampleID: u.SampleID, Value: u.FoldChange})
+			valForTest := u.DeltaCt
+			if testScale == "fold_change" {
+				valForTest = u.FoldChange
+			}
+			meas = append(meas, GroupMeasurement{
+				Group:    grp,
+				SampleID: u.SampleID,
+				PairID:   unitPairID[unitKey{group: grp, sample: u.SampleID}],
+				Value:    valForTest,
+			})
 		}
 		okSD := len(fcs) >= 2
 		sd := sampleSD(fcs)
@@ -263,15 +339,19 @@ func ComputeDeltaDeltaCt(rows []DeltaCtInput, referenceGene, controlGroup string
 		})
 	}
 
+	effNote := fmt.Sprintf("E=%.2f (假设效率 %.0f%%; %.2f^-ΔΔCt)", eff, (eff-1)*100, eff)
 	res := DeltaDeltaCtResult{
-		ReferenceGene:       refGene,
-		TargetGene:          targetGene,
-		ControlGroup:        ctrlGroup,
-		ControlDisplayGroup: ctrlGroup,
-		Blinded:             blinded,
-		ControlMeanDeltaCt:  ctrlMeanDeltaCt,
-		Units:               units,
-		Groups:              groups,
+		ReferenceGene:           refGene,
+		TargetGene:              targetGene,
+		ControlGroup:            ctrlGroup,
+		ControlDisplayGroup:     ctrlGroup,
+		Blinded:                 blinded,
+		TestScale:               testScale,
+		AmplificationEfficiency: eff,
+		EfficiencyAssumption:    effNote,
+		ControlMeanDeltaCt:      ctrlMeanDeltaCt,
+		Units:                   units,
+		Groups:                  groups,
 	}
 	if blinded {
 		res.ControlDisplayGroup = blindMap[ctrlGroup]
@@ -284,13 +364,14 @@ func ComputeDeltaDeltaCt(rows []DeltaCtInput, referenceGene, controlGroup string
 	}
 	if len(groupOrder) >= 2 {
 		cmp, err := CompareGroups(meas, GroupCompareOptions{
-			TestKind:     "auto",
+			TestKind:     testKind,
 			ControlGroup: ctrlGroup,
 			Blinded:      blinded,
 		})
-		if err == nil {
-			res.StatsComparison = &cmp
+		if err != nil {
+			return DeltaDeltaCtResult{}, err
 		}
+		res.StatsComparison = &cmp
 	}
 	return res, nil
 }
@@ -324,7 +405,7 @@ func CompareGroups(measurements []GroupMeasurement, opts GroupCompareOptions) (G
 		}
 		smp := strings.TrimSpace(m.SampleID)
 		if smp == "" {
-			smp = fmt.Sprintf("row-%d", i+1)
+			return GroupCompareResult{}, fmt.Errorf("compare: row %d missing SampleID (independent experimental unit identity is required)", i)
 		}
 		if !seenGroup[grp] {
 			seenGroup[grp] = true
@@ -408,6 +489,7 @@ func CompareGroups(measurements []GroupMeasurement, opts GroupCompareOptions) (G
 		Blinded:              opts.Blinded,
 		DisplayMap:           blindMap,
 		Groups:               summaries,
+		Estimable:            true,
 		TotalBiologicalUnits: len(unitOrder),
 		TotalRawMeasurements: len(measurements),
 	}
@@ -430,9 +512,11 @@ func CompareGroups(measurements []GroupMeasurement, opts GroupCompareOptions) (G
 		if len(summaries) != 2 {
 			return GroupCompareResult{}, fmt.Errorf("welch_t requires exactly 2 groups, got %d", len(summaries))
 		}
-		tStat, df, p := welchTTest(summaries[0].UnitMeans, summaries[1].UnitMeans)
 		res.TestLabel = "Welch's t-test"
 		res.StatisticName = "t"
+		tStat, df, p, estimable, reason := welchTTest(summaries[0].UnitMeans, summaries[1].UnitMeans)
+		res.Estimable = estimable
+		res.InestimableReason = reason
 		res.Statistic = tStat
 		res.DF1 = df
 		res.PValue = p
@@ -440,13 +524,18 @@ func CompareGroups(measurements []GroupMeasurement, opts GroupCompareOptions) (G
 		if len(summaries) != 2 {
 			return GroupCompareResult{}, fmt.Errorf("paired_t requires exactly 2 groups, got %d", len(summaries))
 		}
-		aVals, bVals := pairedValues(groupOrder[0], groupOrder[1], pairLookup, summaries[0].UnitMeans, summaries[1].UnitMeans)
-		tStat, df, p, err := pairedTTest(aVals, bVals)
+		aVals, bVals, pErr := pairedValues(groupOrder[0], groupOrder[1], pairLookup)
+		if pErr != nil {
+			return GroupCompareResult{}, pErr
+		}
+		tStat, df, p, estimable, reason, err := pairedTTest(aVals, bVals)
 		if err != nil {
 			return GroupCompareResult{}, err
 		}
 		res.TestLabel = "Paired t-test"
 		res.StatisticName = "t"
+		res.Estimable = estimable
+		res.InestimableReason = reason
 		res.Statistic = tStat
 		res.DF1 = df
 		res.PValue = p
@@ -458,7 +547,7 @@ func CompareGroups(measurements []GroupMeasurement, opts GroupCompareOptions) (G
 		if err != nil {
 			return GroupCompareResult{}, err
 		}
-		res.TestLabel = "Mann-Whitney U"
+		res.TestLabel = "Mann-Whitney U (normal approx, continuity-corrected)"
 		res.StatisticName = "U"
 		res.Statistic = uStat
 		res.PValue = p
@@ -467,12 +556,14 @@ func CompareGroups(measurements []GroupMeasurement, opts GroupCompareOptions) (G
 		for _, gs := range summaries {
 			groupsVals = append(groupsVals, gs.UnitMeans)
 		}
-		fStat, df1, df2, p, err := oneWayANOVA(groupsVals)
+		fStat, df1, df2, p, estimable, reason, err := oneWayANOVA(groupsVals)
 		if err != nil {
 			return GroupCompareResult{}, err
 		}
 		res.TestLabel = "One-way ANOVA"
 		res.StatisticName = "F"
+		res.Estimable = estimable
+		res.InestimableReason = reason
 		res.Statistic = fStat
 		res.DF1 = df1
 		res.DF2 = df2
@@ -480,7 +571,7 @@ func CompareGroups(measurements []GroupMeasurement, opts GroupCompareOptions) (G
 	default:
 		return GroupCompareResult{}, fmt.Errorf("compare: unsupported test kind %q", testKind)
 	}
-	res.Significant05 = !math.IsNaN(res.PValue) && res.PValue < 0.05
+	res.Significant05 = res.Estimable && !math.IsNaN(res.PValue) && res.PValue < 0.05
 	return res, nil
 }
 
@@ -495,7 +586,7 @@ func buildBlindMap(groups []string, blinded bool) map[string]string {
 	return out
 }
 
-func pairedValues(g1, g2 string, lookup map[string]map[string][]float64, fallbackA, fallbackB []float64) ([]float64, []float64) {
+func pairedValues(g1, g2 string, lookup map[string]map[string][]float64) ([]float64, []float64, error) {
 	if len(lookup[g1]) > 0 && len(lookup[g2]) > 0 {
 		keys := make([]string, 0, len(lookup[g1]))
 		for k := range lookup[g1] {
@@ -511,10 +602,10 @@ func pairedValues(g1, g2 string, lookup map[string]map[string][]float64, fallbac
 				a = append(a, meanSlice(lookup[g1][k]))
 				b = append(b, meanSlice(lookup[g2][k]))
 			}
-			return a, b
+			return a, b, nil
 		}
 	}
-	return fallbackA, fallbackB
+	return nil, nil, fmt.Errorf("paired_t requires at least 2 explicitly matched PairID pairs between %q and %q", g1, g2)
 }
 
 func meanSlice(xs []float64) float64 {
@@ -554,9 +645,9 @@ func sampleVar(xs []float64) (float64, bool) {
 	return ss / float64(len(xs)-1), true
 }
 
-func welchTTest(a, b []float64) (tStat, df, p float64) {
+func welchTTest(a, b []float64) (tStat, df, p float64, estimable bool, reason string) {
 	if len(a) < 2 || len(b) < 2 {
-		return 0, 0, 1
+		return math.NaN(), 0, math.NaN(), false, fmt.Sprintf("Welch t-test requires biological n >= 2 per group (got %d vs %d)", len(a), len(b))
 	}
 	va, _ := sampleVar(a)
 	vb, _ := sampleVar(b)
@@ -564,11 +655,7 @@ func welchTTest(a, b []float64) (tStat, df, p float64) {
 	nb := float64(len(b))
 	se2 := va/na + vb/nb
 	if se2 <= 0 {
-		ma, mb := meanSlice(a), meanSlice(b)
-		if ma == mb {
-			return 0, na + nb - 2, 1
-		}
-		return math.Inf(1), na + nb - 2, 0
+		return math.NaN(), na + nb - 2, math.NaN(), false, "Zero within-group variance in both groups; Welch t-test is inestimable"
 	}
 	tStat = (meanSlice(a) - meanSlice(b)) / math.Sqrt(se2)
 	num := se2 * se2
@@ -579,12 +666,12 @@ func welchTTest(a, b []float64) (tStat, df, p float64) {
 		df = num / den
 	}
 	p = twoTailedStudentP(math.Abs(tStat), df)
-	return tStat, df, p
+	return tStat, df, p, true, ""
 }
 
-func pairedTTest(a, b []float64) (tStat, df, p float64, err error) {
+func pairedTTest(a, b []float64) (tStat, df, p float64, estimable bool, reason string, err error) {
 	if len(a) != len(b) || len(a) < 2 {
-		return 0, 0, 1, fmt.Errorf("paired_t requires equal paired lengths >= 2 (got %d vs %d)", len(a), len(b))
+		return math.NaN(), 0, math.NaN(), false, "", fmt.Errorf("paired_t requires equal paired lengths >= 2 (got %d vs %d)", len(a), len(b))
 	}
 	diffs := make([]float64, len(a))
 	for i := range a {
@@ -594,14 +681,11 @@ func pairedTTest(a, b []float64) (tStat, df, p float64, err error) {
 	n := float64(len(diffs))
 	df = n - 1
 	if vd <= 0 {
-		if meanSlice(diffs) == 0 {
-			return 0, df, 1, nil
-		}
-		return math.Inf(1), df, 0, nil
+		return math.NaN(), df, math.NaN(), false, "Zero variance across paired differences; Paired t-test is inestimable", nil
 	}
 	tStat = meanSlice(diffs) / math.Sqrt(vd/n)
 	p = twoTailedStudentP(math.Abs(tStat), df)
-	return tStat, df, p, nil
+	return tStat, df, p, true, "", nil
 }
 
 func mannWhitneyUTest(a, b []float64) (uStat, p float64, err error) {
@@ -664,21 +748,21 @@ func mannWhitneyUTest(a, b []float64) (uStat, p float64, err error) {
 	return uStat, p, nil
 }
 
-func oneWayANOVA(groups [][]float64) (fStat, df1, df2, p float64, err error) {
+func oneWayANOVA(groups [][]float64) (fStat, df1, df2, p float64, estimable bool, reason string, err error) {
 	if len(groups) < 2 {
-		return 0, 0, 0, 1, fmt.Errorf("one_way_anova requires at least 2 groups")
+		return math.NaN(), 0, 0, math.NaN(), false, "", fmt.Errorf("one_way_anova requires at least 2 groups")
 	}
 	allVals := []float64{}
 	for idx, g := range groups {
 		if len(g) == 0 {
-			return 0, 0, 0, 1, fmt.Errorf("one_way_anova group %d is empty", idx)
+			return math.NaN(), 0, 0, math.NaN(), false, "", fmt.Errorf("one_way_anova group %d is empty", idx)
 		}
 		allVals = append(allVals, g...)
 	}
 	nTotal := len(allVals)
 	k := len(groups)
 	if nTotal <= k {
-		return 0, 0, 0, 1, fmt.Errorf("one_way_anova requires total observations (%d) > groups (%d)", nTotal, k)
+		return math.NaN(), float64(k - 1), 0, math.NaN(), false, "ANOVA requires total observations > group count", nil
 	}
 	grandMean := meanSlice(allVals)
 	ssBetween := 0.0
@@ -696,15 +780,12 @@ func oneWayANOVA(groups [][]float64) (fStat, df1, df2, p float64, err error) {
 	msBetween := ssBetween / df1
 	msWithin := ssWithin / df2
 	if msWithin <= 0 {
-		if ssBetween == 0 {
-			return 0, df1, df2, 1, nil
-		}
-		return math.Inf(1), df1, df2, 0, nil
+		return math.NaN(), df1, df2, math.NaN(), false, "Zero within-group variance; ANOVA F-test is inestimable", nil
 	}
 	fStat = msBetween / msWithin
 	x := df2 / (df2 + df1*fStat)
 	p = regularizedBeta(x, df2/2.0, df1/2.0)
-	return fStat, df1, df2, p, nil
+	return fStat, df1, df2, p, true, "", nil
 }
 
 func twoTailedStudentP(absT, df float64) float64 {

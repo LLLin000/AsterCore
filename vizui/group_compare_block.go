@@ -2,6 +2,7 @@ package vizui
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterUI/tokens"
@@ -67,18 +68,28 @@ func RenderGroupCompareContent(tok tokens.Tokens, st *GroupCompareState, mobile 
 			}
 			ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			if st.Model.Blinded {
-				wave1StatusBadge(tok, "盲态保护中 (Blinded)", "accent")
+				wave1StatusBadge(tok, "盲态显示遮罩 (Display Mask)", "accent")
 			} else {
 				wave1StatusBadge(tok, "已审计解盲 ✓", "success")
 			}
+			if eval.DeltaDeltaCt != nil {
+				wave1StatusBadge(tok, fmt.Sprintf("检验尺度 %s · %s", eval.DeltaDeltaCt.TestScale, eval.DeltaDeltaCt.EfficiencyAssumption), "neutral")
+			}
 			if eval.Comparison != nil {
 				cmp := eval.Comparison
-				pTxt := fmt.Sprintf("%s · %s=%.2f · p=%.4f", cmp.TestLabel, cmp.StatisticName, cmp.Statistic, cmp.PValue)
-				pTone := "neutral"
-				if cmp.Significant05 {
-					pTone = "success"
+				if !cmp.Estimable {
+					wave1StatusBadge(tok, fmt.Sprintf("%s · 不可估计 (%s)", cmp.TestLabel, cmp.InestimableReason), "warning")
+				} else {
+					pTxt := fmt.Sprintf("%s · %s=%.2f · p=%.4f", cmp.TestLabel, cmp.StatisticName, cmp.Statistic, cmp.PValue)
+					if math.IsNaN(cmp.PValue) {
+						pTxt = cmp.TestLabel + " · p=NaN"
+					}
+					pTone := "neutral"
+					if cmp.Significant05 {
+						pTone = "success"
+					}
+					wave1StatusBadge(tok, pTxt, pTone)
 				}
-				wave1StatusBadge(tok, pTxt, pTone)
 				wave1StatusBadge(tok, fmt.Sprintf("独立单位 n=%d (原始 %d 测点)", cmp.TotalBiologicalUnits, cmp.TotalRawMeasurements), "neutral")
 			}
 		})
@@ -120,7 +131,10 @@ func RenderGroupCompareContent(tok tokens.Tokens, st *GroupCompareState, mobile 
 			wave1StatusBadge(tok, eval.Error, "danger")
 		}
 
-		ui.Column().Style(
+		if len(st.Model.Rows) == 0 {
+			ui.Text("暂无实测数据行 — 请录入或导入 Ct / 分组测量结果").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+		} else {
+			ui.Column().Style(
 			s.Width(s.Fill),
 			s.Radius(float32(tok.ControlRadius)),
 			s.Background(tok.Canvas),
@@ -154,5 +168,6 @@ func RenderGroupCompareContent(tok tokens.Tokens, st *GroupCompareState, mobile 
 				}
 			}
 		})
+		}
 	})
 }

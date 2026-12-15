@@ -68,11 +68,14 @@ func RenderFactorialMatrixContent(tok tokens.Tokens, st *FactorialMatrixState, m
 			ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			wave1StatusBadge(tok, fmt.Sprintf("%d 因素 · %d 条件格", sum.FactorCount, sum.CellCount), "accent")
 			wave1StatusBadge(tok, fmt.Sprintf("生物学 n=%d · 复孔槽 %d", sum.TotalBiologicalUnits, sum.TotalTechnicalWells), "neutral")
-			balTxt, balTone := "均衡设计 ✓", "success"
+			balTxt, balTone := "各组 n 均衡 (条件序随机)", "success"
 			if !sum.Balanced {
 				balTxt, balTone = "非均衡组合", "warning"
 			}
 			wave1StatusBadge(tok, balTxt, balTone)
+			if st.Model.DesignOnly {
+				wave1StatusBadge(tok, "纯设计参考", "neutral")
+			}
 		})
 
 		if len(st.Model.Factors) > 0 {

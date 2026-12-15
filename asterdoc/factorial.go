@@ -34,11 +34,13 @@ type FactorialIssue struct {
 
 // FactorialMatrixModel is the canonical SC-08 payload stored inside data_table@1 (`schema_id: "factorial_matrix"`).
 type FactorialMatrixModel struct {
-	ID      string           `json:"id"`
-	Title   string           `json:"title"`
-	Seed    int              `json:"seed,omitempty"`
-	Factors []FactorAxis     `json:"factors"`
-	Cells   []FactorialCell  `json:"cells"`
+	ID                 string           `json:"id"`
+	Title              string           `json:"title"`
+	Seed               int              `json:"seed,omitempty"`
+	DesignOnly         bool             `json:"designOnly,omitempty"`         // True for reference-only factorial plans without Run execution confirmation
+	RandomizationScope string           `json:"randomizationScope,omitempty"` // "cell_order_only" (default) | "independent_units"
+	Factors            []FactorAxis     `json:"factors"`
+	Cells              []FactorialCell  `json:"cells"`
 }
 
 // FactorialSummary holds totals and balance diagnostics for SC-08.
@@ -63,21 +65,40 @@ func IsFactorialMatrixModule(data map[string]any) bool {
 	return strings.EqualFold(strings.TrimSpace(textValue(data, "schema_id")), "factorial_matrix")
 }
 
-// DefaultFactorialMatrixModel builds a 2x2 factorial drug x genotype matrix with biological n=3, rep=3.
+// DefaultFactorialMatrixModel builds a 2x2 factorial drug x genotype example with biological n=3, rep=3.
 func DefaultFactorialMatrixModel() FactorialMatrixModel {
 	factors := []FactorAxis{
 		{Name: "Genotype", Levels: []string{"WT", "KO"}},
 		{Name: "Treatment", Levels: []string{"Vehicle", "DrugX"}},
 	}
 	m := FactorialMatrixModel{
-		ID:      "table-factorial",
-		Title:   "多因素实验设计矩阵 (2×2)",
-		Seed:    42,
-		Factors: factors,
+		ID:                 "table-factorial",
+		Title:              "多因素实验设计矩阵 (2×2)",
+		Seed:               42,
+		RandomizationScope: "cell_order_only",
+		Factors:            factors,
 	}
 	m.Cells = BuildFactorialCells(factors, 3, 3)
 	AssignFactorialRandomOrder(&m)
 	return m
+}
+
+// BlankFactorialMatrixModel creates a clean unconfounded 2x2 factorial design template for blank notebooks
+// without fabricated BlockID assignments that could be mistaken for randomized batch blocking.
+func BlankFactorialMatrixModel() FactorialMatrixModel {
+	factors := []FactorAxis{
+		{Name: "FactorA", Levels: []string{"Level1", "Level2"}},
+		{Name: "FactorB", Levels: []string{"Control", "Treated"}},
+	}
+	return FactorialMatrixModel{
+		ID:                 "table-factorial",
+		Title:              "多因素实验设计矩阵",
+		Seed:               1,
+		DesignOnly:         false,
+		RandomizationScope: "cell_order_only",
+		Factors:            factors,
+		Cells:              BuildFactorialCells(factors, 3, 1),
+	}
 }
 
 // BuildFactorialCells expands the Cartesian product of all FactorAxes.
@@ -128,7 +149,6 @@ func BuildFactorialCells(factors []FactorAxis, defaultN, defaultTech int) []Fact
 			Role:           role,
 			IndependentN:   defaultN,
 			TechReplicates: defaultTech,
-			BlockID:        fmt.Sprintf("Block-%d", (i%2)+1),
 			RandomOrder:    i + 1,
 		})
 	}
@@ -281,9 +301,11 @@ func (m FactorialMatrixModel) ToBlockMap(blockID string) map[string]any {
 		factorSpecs = append(factorSpecs, map[string]any{"name": f.Name, "levels": lvls})
 	}
 	rows = append(rows, map[string]any{
-		"_meta":   "factorial_axes",
-		"seed":    m.Seed,
-		"factors": factorSpecs,
+		"_meta":               "factorial_axes",
+		"seed":                m.Seed,
+		"design_only":         m.DesignOnly,
+		"randomization_scope": firstNonEmpty(m.RandomizationScope, "cell_order_only"),
+		"factors":             factorSpecs,
 	})
 	for _, c := range m.Cells {
 		fvMap := map[string]any{}
@@ -333,6 +355,8 @@ func ParseFactorialMatrix(data map[string]any) (FactorialMatrixModel, bool) {
 			if s, ok := numericValue(rm["seed"]); ok && int(s) > 0 {
 				out.Seed = int(s)
 			}
+			out.DesignOnly, _ = rm["design_only"].(bool)
+			out.RandomizationScope = firstNonEmpty(textValue(rm, "randomization_scope"), "cell_order_only")
 			for _, fm := range mapSlice(rm["factors"]) {
 				fname := textValue(fm, "name")
 				if fname == "" || seenFactors[fname] {

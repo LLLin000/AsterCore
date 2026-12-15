@@ -24,7 +24,7 @@ func TestWave5Components_AllSixDesktopAndMobileAndBrowser(t *testing.T) {
 		stFac := &FactorialMatrixState{ID: "fac1", Model: asterdoc.DefaultFactorialMatrixModel(), Rev: ui.NewSignal(uint64(1))}
 		ttFac := ui.NewTesterWith(func() { RenderFactorialMatrixBlock(tok, stFac, sz.mobile) }, sz.w, sz.h, ui.TesterOptions{})
 		ttFac.Frame()
-		assertHas(t, ttFac, "多因素实验设计矩阵", "生物学 n=12", "均衡设计 ✓")
+		assertHas(t, ttFac, "多因素实验设计矩阵", "生物学 n=12", "各组 n 均衡")
 
 		// 2. SC-18 Workflow DAG + cycle guard
 		stDAG := &WorkflowDAGState{ID: "dag1", Model: asterdoc.DefaultWorkflowDAGModel(), Rev: ui.NewSignal(uint64(1))}
@@ -61,7 +61,7 @@ func TestWave5Components_AllSixDesktopAndMobileAndBrowser(t *testing.T) {
 		stGC := &GroupCompareState{ID: "gc1", Model: asterdoc.DefaultGroupCompareModel(), Rev: ui.NewSignal(uint64(1))}
 		ttGC := ui.NewTesterWith(func() { RenderGroupCompareBlock(tok, stGC, sz.mobile) }, sz.w, sz.h, ui.TesterOptions{})
 		ttGC.Frame()
-		assertHas(t, ttGC, "盲态保护中", "Blind-A", "Blind-B")
+		assertHas(t, ttGC, "盲态显示遮罩", "Blind-A", "Blind-B")
 		if err := ttGC.Click("记录原因并解盲"); err != nil {
 			t.Fatalf("%s unblind: %v", sz.name, err)
 		}

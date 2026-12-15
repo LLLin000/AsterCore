@@ -125,7 +125,68 @@ func TestWave5Models_RoundTripAndScientificGuards(t *testing.T) {
 	}
 	docGC := roundTripModuleThroughAsterML(t, gc.ToBlockMap("table-gc"))
 	parsedGC, ok := ParseGroupCompare(docGC.Modules[0].Data)
-	if !ok || parsedGC.Blinded || len(parsedGC.UnblindAudit) != 1 {
-		t.Fatalf("ParseGroupCompare round-trip failed: ok=%v blinded=%v audit=%d", ok, parsedGC.Blinded, len(parsedGC.UnblindAudit))
+	if !ok || parsedGC.Blinded || len(parsedGC.UnblindAudit) != 1 || parsedGC.TestScale != "delta_ct" {
+		t.Fatalf("ParseGroupCompare round-trip failed: ok=%v blinded=%v audit=%d scale=%q", ok, parsedGC.Blinded, len(parsedGC.UnblindAudit), parsedGC.TestScale)
+	}
+
+	// Verify BlindRedactedView strips real group labels & SampleIDs while preserving quantitative ΔCt
+	defGC := DefaultGroupCompareModel()
+	red := defGC.BlindRedactedView()
+	if !red.Blinded || red.ControlGroup == "Control" || len(red.Rows) == 0 || red.Rows[0].Group == "Control" || red.Rows[0].SampleID == "Ctrl-U1" {
+		t.Fatalf("BlindRedactedView leaked real identity: ctrl=%q row0=%+v", red.ControlGroup, red.Rows[0])
+	}
+
+	// Verify Blank templates never fabricate Ct measurements or confounded BlockIDs
+	blankFac := BlankFactorialMatrixModel()
+	if blankFac.Cells[0].BlockID != "" {
+		t.Fatalf("BlankFactorialMatrixModel must not auto-confound BlockID, got %q", blankFac.Cells[0].BlockID)
+	}
+	blankGC := BlankGroupCompareModel("")
+	if len(blankGC.Rows) != 0 {
+		t.Fatalf("BlankGroupCompareModel must have 0 fabricated Ct rows, got %d", len(blankGC.Rows))
+	}
+
+	// Verify multi-row cumulative source overflow & duplicate dest tube protection on SC-19
+	cumAliq := AliquotTransferModel{
+		ID: "aliq-cum",
+		Rows: []AliquotTransferRow{
+			{ID: "r1", SourceID: "Tube-A", StockVolUL: 200, DeadVolUL: 10, AliquotVolUL: 50, DestIDs: []string{"D1", "D2"}}, // 110 uL
+			{ID: "r2", SourceID: "Tube-A", StockVolUL: 200, DeadVolUL: 10, AliquotVolUL: 50, DestIDs: []string{"D3", "D4"}}, // +110 = 220 > 200!
+		},
+	}
+	cumEval := EvaluateAliquotTransfer(cumAliq)
+	foundCum := false
+	for _, iss := range cumEval.Issues {
+		if iss.Code == "cumulative_volume_overflow" && iss.Blocking {
+			foundCum = true
+		}
+	}
+	if !foundCum {
+		t.Fatalf("expected cumulative_volume_overflow blocking issue, got %+v", cumEval.Issues)
+	}
+	dupAliq := AliquotTransferModel{
+		ID: "aliq-dup",
+		Rows: []AliquotTransferRow{
+			{ID: "r1", SourceID: "Tube-A", StockVolUL: 300, DeadVolUL: 10, AliquotVolUL: 50, DestIDs: []string{"D1"}},
+			{ID: "r2", SourceID: "Tube-B", StockVolUL: 300, DeadVolUL: 10, AliquotVolUL: 50, DestIDs: []string{"D1"}},
+		},
+	}
+	dupEval := EvaluateAliquotTransfer(dupAliq)
+	foundDup := false
+	for _, iss := range dupEval.Issues {
+		if iss.Code == "duplicate_dest_tube_id" && iss.Blocking {
+			foundDup = true
+		}
+	}
+	if !foundDup {
+		t.Fatalf("expected duplicate_dest_tube_id blocking issue, got %+v", dupEval.Issues)
+	}
+
+	// Verify QC gate DependentOperationIDs round-trip
+	qcDeps := BlankQCGateModel(map[string][]string{"qc-rna-purity": {"op-qpcr"}})
+	docQCDeps := roundTripModuleThroughAsterML(t, qcDeps.ToBlockMap("check-qc-deps"))
+	parsedQCDeps, ok := ParseQCGatesFromChecklist(docQCDeps.Modules[0].Data)
+	if !ok || len(parsedQCDeps.Gates[0].DependentOperationIDs) != 1 || parsedQCDeps.Gates[0].DependentOperationIDs[0] != "op-qpcr" {
+		t.Fatalf("expected dependent_op_ids round-trip, got %+v", parsedQCDeps.Gates[0])
 	}
 }

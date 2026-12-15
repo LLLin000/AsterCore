@@ -2,6 +2,7 @@ package vizui
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterUI/tokens"
@@ -105,6 +106,9 @@ func RenderQCGateContent(tok tokens.Tokens, st *QCGateState, mobile bool) {
 						wave1StatusBadge(tok, outTxt, outTone)
 						if g.AbortOnFail {
 							wave1StatusBadge(tok, "失败终止下游", "warning")
+						}
+						if len(g.DependentOperationIDs) > 0 {
+							wave1StatusBadge(tok, "作用域 "+strings.Join(g.DependentOperationIDs, ", "), "neutral")
 						}
 						if !st.ReadOnly {
 							wave1PillKey(tok, fmt.Sprintf("qc-pass:%s:%s", st.ID, g.ID), "判定通过 "+g.ID, g.Outcome == "pass", func() {

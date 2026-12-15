@@ -61,6 +61,11 @@ func IsScheduleCalendarTimer(data map[string]any) bool {
 	return strings.EqualFold(strings.TrimSpace(textValue(data, "schedule_window")), "schedule_calendar")
 }
 
+// BlankScheduleCalendarModel builds an unshifted anchor-relative multi-day timeline template.
+func BlankScheduleCalendarModel() ScheduleCalendarModel {
+	return DefaultScheduleCalendarModel()
+}
+
 // DefaultScheduleCalendarModel builds a 14-day longitudinal dosing/imaging/endpoint schedule anchored at D0.
 func DefaultScheduleCalendarModel() ScheduleCalendarModel {
 	return ScheduleCalendarModel{

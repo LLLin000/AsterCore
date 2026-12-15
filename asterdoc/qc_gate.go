@@ -7,14 +7,15 @@ import (
 
 // QCGateRule represents one troubleshooting If/Else decision gate (SC-20).
 type QCGateRule struct {
-	ID          string `json:"id"`
-	Label       string `json:"label"`
-	Condition   string `json:"condition"`
-	PassAction  string `json:"passAction"`
-	FailAction  string `json:"failAction"`
-	AbortOnFail bool   `json:"abortOnFail,omitempty"`
-	Outcome     string `json:"outcome"` // "pending" | "pass" | "fail"
-	Note        string `json:"note,omitempty"`
+	ID                    string   `json:"id"`
+	Label                 string   `json:"label"`
+	Condition             string   `json:"condition"`
+	PassAction            string   `json:"passAction"`
+	FailAction            string   `json:"failAction"`
+	AbortOnFail           bool     `json:"abortOnFail,omitempty"`
+	DependentOperationIDs []string `json:"dependentOperationIDs,omitempty"`
+	Outcome               string   `json:"outcome"` // "pending" | "pass" | "fail"
+	Note                  string   `json:"note,omitempty"`
 }
 
 // QCGateEval summarizes QC decisions and downstream abort flags.
@@ -49,6 +50,17 @@ func IsQCGateChecklist(data map[string]any) bool {
 		}
 	}
 	return false
+}
+
+// BlankQCGateModel builds a clean If/Else troubleshooting QC checklist binding explicit dependencies if provided.
+func BlankQCGateModel(depIDsByGate map[string][]string) QCGateModel {
+	m := DefaultQCGateModel()
+	for i := range m.Gates {
+		if deps, ok := depIDsByGate[m.Gates[i].ID]; ok {
+			m.Gates[i].DependentOperationIDs = append([]string(nil), deps...)
+		}
+	}
+	return m
 }
 
 // DefaultQCGateModel builds canonical RNA & Western Blot troubleshooting QC gates.
@@ -111,7 +123,11 @@ func (m QCGateModel) ToBlockMap(blockID string) map[string]any {
 	items := make([]any, 0, len(m.Gates))
 	for _, g := range m.Gates {
 		outcome := firstNonEmpty(strings.ToLower(strings.TrimSpace(g.Outcome)), "pending")
-		items = append(items, map[string]any{
+		deps := make([]any, 0, len(g.DependentOperationIDs))
+		for _, dep := range g.DependentOperationIDs {
+			deps = append(deps, dep)
+		}
+		item := map[string]any{
 			"id":            g.ID,
 			"label":         g.Label,
 			"done":          outcome == "pass",
@@ -123,7 +139,11 @@ func (m QCGateModel) ToBlockMap(blockID string) map[string]any {
 			"abort_on_fail": g.AbortOnFail,
 			"outcome":       outcome,
 			"note":          g.Note,
-		})
+		}
+		if len(deps) > 0 {
+			item["dependent_op_ids"] = deps
+		}
+		items = append(items, item)
 	}
 	return map[string]any{
 		"kind":   "checklist",
@@ -155,14 +175,15 @@ func ParseQCGatesFromChecklist(data map[string]any) (QCGateModel, bool) {
 			}
 		}
 		out.Gates = append(out.Gates, QCGateRule{
-			ID:          textValue(it, "id"),
-			Label:       textValue(it, "label"),
-			Condition:   textValue(it, "condition"),
-			PassAction:  textValue(it, "pass_action"),
-			FailAction:  textValue(it, "fail_action"),
-			AbortOnFail: abortOnFail,
-			Outcome:     outcome,
-			Note:        textValue(it, "note"),
+			ID:                    textValue(it, "id"),
+			Label:                 textValue(it, "label"),
+			Condition:             textValue(it, "condition"),
+			PassAction:            textValue(it, "pass_action"),
+			FailAction:            textValue(it, "fail_action"),
+			AbortOnFail:           abortOnFail,
+			DependentOperationIDs: stringList(it, "dependent_op_ids"),
+			Outcome:               outcome,
+			Note:                  textValue(it, "note"),
 		})
 	}
 	return out, true
