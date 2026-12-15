@@ -10,11 +10,13 @@ import (
 type OperationTargetScope string
 
 const (
-	ScopeExplicitSelection OperationTargetScope = "explicit_selection"
-	ScopeCellSeededWells   OperationTargetScope = "cell_seeded_wells"
-	ScopeAllOccupiedWells  OperationTargetScope = "all_occupied_wells"
-	ScopeSpecificGroups    OperationTargetScope = "specific_groups"
-	ScopeAssayTimepoint    OperationTargetScope = "assay_timepoint"
+	ScopeExplicitSelection         OperationTargetScope = "explicit_selection"
+	ScopeCellSeededWells           OperationTargetScope = "cell_seeded_wells"
+	ScopeAllOccupiedWells          OperationTargetScope = "all_occupied_wells"
+	ScopeSpecificGroups            OperationTargetScope = "specific_groups"
+	ScopeAssayTimepoint            OperationTargetScope = "assay_timepoint"
+	ScopeExcludeNegativeControls   OperationTargetScope = "exclude_negative_controls"
+	ScopeAllActiveRegions          OperationTargetScope = "all_active_regions"
 )
 
 type OperationTargetRef struct {
@@ -23,13 +25,16 @@ type OperationTargetRef struct {
 	Scope         OperationTargetScope
 	GroupIDs      []string
 	ExplicitWells []string
+	LayerFilter   map[string]string
+	ExcludeRoles  []string
 }
 
 type PlateWellState struct {
 	Well    string
 	GroupID string
-	Role    string // "treatment" | "control" | "blank" | "edge_pbs"
+	Role    string // "treatment" | "control" | "blank" | "edge_pbs" | "negative_control" | "no_primary_control"
 	Pinned  bool
+	Layers  map[string]string
 }
 
 // PlateOperationDef declares an explicit scientific operation targeting a container.
@@ -68,20 +73,88 @@ func parseWell(w string) (row, col int, ok bool) {
 	return r, c, true
 }
 
+func parseSlotOrWell(w string) (isLinear bool, linearIdx, row, col int, ok bool) {
+	w = strings.ToUpper(strings.TrimSpace(w))
+	if w == "" {
+		return false, 0, 0, 0, false
+	}
+	if r, c, wok := parseWell(w); wok {
+		return false, 0, r, c, true
+	}
+	if idx, err := strconv.Atoi(w); err == nil && idx >= 1 && w == strconv.Itoa(idx) {
+		return true, idx, 0, 0, true
+	}
+	return false, 0, 0, 0, false
+}
+
 func normWell(w string) string { return strings.ToUpper(strings.TrimSpace(w)) }
 
 func sortWells(ws []string) {
 	sort.Slice(ws, func(i, j int) bool {
-		ri, ci, oi := parseWell(ws[i])
-		rj, cj, oj := parseWell(ws[j])
+		li, idxI, ri, ci, oi := parseSlotOrWell(ws[i])
+		lj, idxJ, rj, cj, oj := parseSlotOrWell(ws[j])
 		if oi && oj {
-			if ri != rj {
-				return ri < rj
+			if li && lj {
+				return idxI < idxJ
 			}
-			return ci < cj
+			if !li && !lj {
+				if ri != rj {
+					return ri < rj
+				}
+				return ci < cj
+			}
 		}
 		return ws[i] < ws[j]
 	})
+}
+
+func isNegativeOrEmptyRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "blank", "edge_pbs", "negative_control", "no_primary_control", "ntc":
+		return true
+	default:
+		return false
+	}
+}
+
+func wellMatchesFilters(s PlateWellState, ref OperationTargetRef) bool {
+	if len(ref.ExcludeRoles) > 0 {
+		r := strings.ToLower(strings.TrimSpace(s.Role))
+		for _, ex := range ref.ExcludeRoles {
+			if r == strings.ToLower(strings.TrimSpace(ex)) {
+				return false
+			}
+		}
+	}
+	if len(ref.LayerFilter) > 0 {
+		for k, want := range ref.LayerFilter {
+			want = strings.TrimSpace(want)
+			if want == "" {
+				continue
+			}
+			got := ""
+			if s.Layers != nil {
+				got = strings.TrimSpace(s.Layers[k])
+			}
+			if got == "" {
+				return false
+			}
+			// Support comma-separated multi-panel values (e.g. "COL1,OCN") in a staining region.
+			matched := strings.EqualFold(got, want)
+			if !matched && strings.Contains(got, ",") {
+				for _, part := range strings.Split(got, ",") {
+					if strings.EqualFold(strings.TrimSpace(part), want) {
+						matched = true
+						break
+					}
+				}
+			}
+			if !matched {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func subtractWells(ws []string, excluded []string) []string {
@@ -148,7 +221,7 @@ func ResolveOperationTargetInContext(ctx PlateOperationContext, ref OperationTar
 		var out []string
 		for _, raw := range op.SeededWells {
 			w := normWell(raw)
-			if _, _, pok := parseWell(w); !pok {
+			if _, _, _, _, pok := parseSlotOrWell(w); !pok {
 				return nil, fmt.Errorf("operation %q has invalid seeded well %q", ref.OperationID, raw)
 			}
 			st, exists := existing[w]
@@ -158,6 +231,9 @@ func ResolveOperationTargetInContext(ctx PlateOperationContext, ref OperationTar
 			role := strings.ToLower(strings.TrimSpace(st.Role))
 			if role == "blank" || role == "edge_pbs" {
 				return nil, fmt.Errorf("operation %q seeded well %s has non-cell role %q", ref.OperationID, w, st.Role)
+			}
+			if !wellMatchesFilters(st, effective) {
+				continue
 			}
 			if !seen[w] {
 				seen[w] = true
@@ -177,12 +253,12 @@ func ResolveOperationTargetInContext(ctx PlateOperationContext, ref OperationTar
 	return resolved, nil
 }
 
-// ResolveOperationTargetWells resolves an operation-scoped target to wells.
+// ResolveOperationTargetWells resolves an operation-scoped target to wells or 1D slots.
 func ResolveOperationTargetWells(wells []PlateWellState, ref OperationTargetRef) ([]string, error) {
-	existing := map[string]bool{}
+	byWell := map[string]PlateWellState{}
 	for _, s := range wells {
 		if w := normWell(s.Well); w != "" {
-			existing[w] = true
+			byWell[w] = s
 		}
 	}
 	pick := func(keep func(PlateWellState) bool) []string {
@@ -190,7 +266,7 @@ func ResolveOperationTargetWells(wells []PlateWellState, ref OperationTargetRef)
 		seen := map[string]bool{}
 		for _, s := range wells {
 			w := normWell(s.Well)
-			if w == "" || seen[w] || !keep(s) {
+			if w == "" || seen[w] || !keep(s) || !wellMatchesFilters(s, ref) {
 				continue
 			}
 			seen[w] = true
@@ -205,10 +281,21 @@ func ResolveOperationTargetWells(wells []PlateWellState, ref OperationTargetRef)
 			role := strings.ToLower(strings.TrimSpace(s.Role))
 			return role != "" && role != "blank" && role != "edge_pbs"
 		}), nil
-	case ScopeAllOccupiedWells:
+	case ScopeExcludeNegativeControls:
 		return pick(func(s PlateWellState) bool {
 			role := strings.ToLower(strings.TrimSpace(s.Role))
-			if role == "edge_pbs" {
+			if isNegativeOrEmptyRole(role) {
+				return false
+			}
+			return role != "" || strings.TrimSpace(s.GroupID) != ""
+		}), nil
+	case ScopeAllOccupiedWells, ScopeAllActiveRegions:
+		return pick(func(s PlateWellState) bool {
+			role := strings.ToLower(strings.TrimSpace(s.Role))
+			if role == "edge_pbs" || role == "blank" {
+				if ref.Scope == ScopeAllOccupiedWells && role == "blank" {
+					return true
+				}
 				return false
 			}
 			return role != "" || strings.TrimSpace(s.GroupID) != ""
@@ -232,11 +319,15 @@ func ResolveOperationTargetWells(wells []PlateWellState, ref OperationTargetRef)
 		var out []string
 		for _, raw := range ref.ExplicitWells {
 			w := normWell(raw)
-			if _, _, ok := parseWell(w); !ok {
+			if _, _, _, _, ok := parseSlotOrWell(w); !ok {
 				return nil, fmt.Errorf("invalid well %q", raw)
 			}
-			if !existing[w] {
+			st, ok := byWell[w]
+			if !ok {
 				return nil, fmt.Errorf("well %s does not exist in plate state", w)
+			}
+			if !wellMatchesFilters(st, ref) {
+				continue
 			}
 			if !seen[w] {
 				seen[w] = true

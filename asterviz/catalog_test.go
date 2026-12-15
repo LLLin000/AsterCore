@@ -35,6 +35,28 @@ func TestBuiltinCapabilityCatalogAndJSON(t *testing.T) {
 	if _, err := ComponentSchemaJSON("does_not_exist"); err == nil {
 		t.Fatal("expected error for unknown component")
 	}
+
+	regs := Wave3CapabilityRegistrations()
+	if len(regs) != 4 {
+		t.Fatalf("expected 4 Wave 3 capability registrations, got %d", len(regs))
+	}
+	wantRefs := map[string]string{
+		"sample.assay_mapping":            "data_table@1/allocation_matrix",
+		"labware.slide_rack":              "plate@1/rack_1d",
+		"schedule.proportional_timeline":  "timer@1/cycle",
+		"imaging.multi_condition_compare": "attachment@1/image_compare",
+	}
+	for _, r := range regs {
+		if wantRefs[r.ID] != r.SchemaRef {
+			t.Fatalf("capability %s schema_ref = %q, want %q", r.ID, r.SchemaRef, wantRefs[r.ID])
+		}
+		if len(r.Supports) != 3 {
+			t.Fatalf("capability %s must support design/reading/run, got %v", r.ID, r.Supports)
+		}
+	}
+	if !strings.Contains(Wave3CapabilityRegistrationsYAML(), "id: sample.assay_mapping") {
+		t.Fatal("Wave3CapabilityRegistrationsYAML missing sample.assay_mapping")
+	}
 }
 
 func TestInteractiveSceneSchemaJSON(t *testing.T) {

@@ -147,6 +147,13 @@ type SciModuleNode struct {
 	End   int
 }
 
+// SciAllocationMatrix captures a parsed SC-09 Sample × Assay mapping table inside SciGraph.
+type SciAllocationMatrix struct {
+	ModuleID string
+	Model    AllocationMatrixModel
+	Audit    AllocationAuditSummary
+}
+
 // SciGraph is the document-level reactive scientific semantic graph compiled from the AsterML AST
 // in < 0.5 ms and cached by source hash. It serves as the single truth for:
 //   - Cross-module live sync (plate SampleWells -> calculator @plate.sample_wells & attachment grids)
@@ -163,6 +170,7 @@ type SciGraph struct {
 	Reagents                     []SciReagent
 	Anchors                      []SciAnchor
 	CalcOutputs                  []SciCalcOutput
+	Allocations                  []SciAllocationMatrix
 	Modules                      []SciModuleNode
 	Outline                      []*OutlineNode
 	Steps                        *StepTree
@@ -488,6 +496,16 @@ func compileSciGraph(doc *Document, hash string) *SciGraph {
 		case "calculator":
 			if reag, ok := extractReagentFromCalculator(m); ok {
 				g.Reagents = append(g.Reagents, reag)
+			}
+		case "data_table":
+			if IsAllocationMatrixModule(m.Data) {
+				if am, err := ParseAllocationMatrix(m.Data); err == nil {
+					g.Allocations = append(g.Allocations, SciAllocationMatrix{
+						ModuleID: m.ID,
+						Model:    am,
+						Audit:    AuditAllocationMatrix(am),
+					})
+				}
 			}
 		case "timer":
 			// Allow ANY timer declaring `anchor` + `started_at`/`completed_at` to stamp that anchor

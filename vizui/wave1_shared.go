@@ -14,9 +14,11 @@ import (
 
 // ContainerBindingOption describes a selectable container/plate target for bound calculators.
 type ContainerBindingOption struct {
-	ID        string
-	Title     string
-	WellCount int
+	ID          string
+	Title       string
+	WellCount   int
+	Topology    string              // "plate" | "rack_1d" | "dish" | "cohort"
+	LayerValues map[string][]string // e.g. "stain_panel": ["COL1", "OCN"]
 }
 
 // GroupBindingOption describes a selectable experimental group for ScopeSpecificGroups.
@@ -271,7 +273,11 @@ func renderCalcBindingBar(
 						lbl = opt.ID
 					}
 					if opt.WellCount > 0 {
-						lbl = fmt.Sprintf("%s (%d孔)", lbl, opt.WellCount)
+						unit := "孔"
+						if opt.Topology == "rack_1d" {
+							unit = "区"
+						}
+						lbl = fmt.Sprintf("%s (%d%s)", lbl, opt.WellCount, unit)
 					}
 					active := targetRef != nil && targetRef.ContainerID == opt.ID
 					wave1PillKey(tok, prefix+":plate:"+opt.ID, lbl, active, func() {
@@ -284,16 +290,35 @@ func renderCalcBindingBar(
 		})
 
 		if sourceMode != "manual" && targetRef != nil {
+			selectedTopo := ""
+			for _, opt := range containers {
+				if opt.ID == targetRef.ContainerID {
+					selectedTopo = opt.Topology
+					break
+				}
+			}
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 				ui.Text("目标作用域").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-				scopes := []struct {
+				type scopeOpt struct {
 					scope asterdoc.OperationTargetScope
 					label string
-				}{
-					{asterdoc.ScopeCellSeededWells, "含细胞孔"},
-					{asterdoc.ScopeAllOccupiedWells, "全部占用孔"},
-					{asterdoc.ScopeSpecificGroups, "指定组别"},
-					{asterdoc.ScopeExplicitSelection, "手动孔位"},
+				}
+				var scopes []scopeOpt
+				if selectedTopo == "rack_1d" {
+					scopes = []scopeOpt{
+						{asterdoc.ScopeExcludeNegativeControls, "仅实验区(排除阴性对照)"},
+						{asterdoc.ScopeAllActiveRegions, "全部区域(含阴性对照)"},
+						{asterdoc.ScopeSpecificGroups, "指定组别"},
+						{asterdoc.ScopeExplicitSelection, "指定区域"},
+					}
+				} else {
+					scopes = []scopeOpt{
+						{asterdoc.ScopeCellSeededWells, "含细胞孔"},
+						{asterdoc.ScopeAllOccupiedWells, "全部占用孔"},
+						{asterdoc.ScopeExcludeNegativeControls, "排除阴性对照"},
+						{asterdoc.ScopeSpecificGroups, "指定组别"},
+						{asterdoc.ScopeExplicitSelection, "手动孔位"},
+					}
 				}
 				for _, sc := range scopes {
 					sc := sc
@@ -364,6 +389,13 @@ func parseWellCSV(raw string) ([]string, bool) {
 	out := make([]string, 0, len(fields))
 	for _, f := range fields {
 		w := strings.ToUpper(strings.TrimSpace(f))
+		if idx, err := strconv.Atoi(w); err == nil && idx >= 1 && w == strconv.Itoa(idx) {
+			if !seen[w] {
+				seen[w] = true
+				out = append(out, w)
+			}
+			continue
+		}
 		if len(w) < 2 || w[0] < 'A' || w[0] > 'Z' {
 			return nil, false
 		}

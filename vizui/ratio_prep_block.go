@@ -281,8 +281,20 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 		ratioStr := fmt.Sprintf("1:%s", formatFloatCleanZero(st.Input.RatioDenom))
 		curSrcMode := st.effectiveSourceMode()
 		metaStr := ""
+		unitWord := "孔"
+		if curSrcMode != "manual" {
+			for _, opt := range st.ContainerOptions {
+				if opt.ID == st.TargetRef.ContainerID && opt.Topology == "rack_1d" {
+					unitWord = "区域"
+					break
+				}
+			}
+		}
 		if resNow.Valid && targetCountNow > 0 {
 			srcTag := "关联孔板"
+			if unitWord == "区域" {
+				srcTag = "关联染色架"
+			}
 			if curSrcMode == "manual" {
 				srcTag = "手动孔数"
 			} else if st.TargetRef.ContainerID != "" {
@@ -293,10 +305,15 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 					}
 				}
 			}
-			metaStr = fmt.Sprintf("%s · %d 孔 · %s/孔 · %.0f%% 余量",
+			if pFilter := strings.TrimSpace(st.TargetRef.LayerFilter["stain_panel"]); pFilter != "" {
+				srcTag += " · " + pFilter
+			}
+			metaStr = fmt.Sprintf("%s · %d %s · %s/%s · %.0f%% 余量",
 				srcTag,
 				targetCountNow,
+				unitWord,
 				formatVolumeSmart(st.Input.VolumePerTargetUL),
+				unitWord,
 				st.Input.OveragePct,
 			)
 		}
@@ -343,6 +360,14 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 				func(cid string) {
 					st.SourceMode = "bound"
 					st.TargetRef.ContainerID = cid
+					for _, opt := range st.ContainerOptions {
+						if opt.ID == cid && opt.Topology == "rack_1d" {
+							if st.TargetRef.Scope == "" || st.TargetRef.Scope == asterdoc.ScopeAllOccupiedWells || st.TargetRef.Scope == asterdoc.ScopeCellSeededWells {
+								st.TargetRef.Scope = asterdoc.ScopeExcludeNegativeControls
+							}
+							break
+						}
+					}
 					if st.TargetRef.Scope == "" {
 						st.TargetRef.Scope = asterdoc.ScopeAllOccupiedWells
 					}
@@ -415,6 +440,49 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 				},
 				st.ReadOnly,
 			)
+			// Optional stain_panel / layer filter when bound container declares layer values
+			if st.effectiveSourceMode() != "manual" && st.TargetRef.ContainerID != "" {
+				var panelOpts []string
+				for _, opt := range st.ContainerOptions {
+					if opt.ID == st.TargetRef.ContainerID && len(opt.LayerValues["stain_panel"]) > 0 {
+						panelOpts = opt.LayerValues["stain_panel"]
+						break
+					}
+				}
+				if len(panelOpts) > 0 {
+					curPanel := ""
+					if st.TargetRef.LayerFilter != nil {
+						curPanel = strings.TrimSpace(st.TargetRef.LayerFilter["stain_panel"])
+					}
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+						ui.Text("抗体/指标筛选").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+						wave1PillKey(tok, "ratio:"+st.ID+":panel:all", "全部指标", curPanel == "", func() {
+							if st.TargetRef.LayerFilter != nil {
+								delete(st.TargetRef.LayerFilter, "stain_panel")
+							}
+							bumpRev(st.bindingRev)
+							bumpRev(st.Rev)
+							if st.OnChange != nil {
+								st.OnChange()
+							}
+						})
+						for _, pName := range panelOpts {
+							pn := pName
+							wave1PillKey(tok, "ratio:"+st.ID+":panel:"+pn, pn, strings.EqualFold(curPanel, pn), func() {
+								if st.TargetRef.LayerFilter == nil {
+									st.TargetRef.LayerFilter = map[string]string{}
+								}
+								st.TargetRef.LayerFilter["stain_panel"] = pn
+								bumpRev(st.bindingRev)
+								bumpRev(st.Rev)
+								if st.OnChange != nil {
+									st.OnChange()
+								}
+							})
+						}
+					})
+				}
+			}
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {

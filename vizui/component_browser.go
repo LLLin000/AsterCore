@@ -40,10 +40,21 @@ func DefaultWave2BrowserItems() []ComponentBrowserItem {
 	}
 }
 
-// DefaultAllBrowserItems returns Wave 1 + Wave 2 items.
+// DefaultWave3BrowserItems returns Wave 3 histology & imaging components (SC-09/04/21/32).
+func DefaultWave3BrowserItems() []ComponentBrowserItem {
+	return []ComponentBrowserItem{
+		{Kind: "allocation_matrix", Title: "样本–检测矩阵", Subtitle: "独立样本 × 检测靶标与阴性对照隔离", Category: "实验设计"},
+		{Kind: "slide_rack", Title: "玻片与染色架", Subtitle: "切片/玻片/滴加区域与抗体面板映射", Category: "实验空间"},
+		{Kind: "proportional_timeline", Title: "比例时间线", Subtitle: "真实耗时比例 · 手操作/等待 · 跨天与超时", Category: "手稿结构"},
+		{Kind: "image_compare", Title: "多条件图像对照", Subtitle: "分面显微图 · 比例尺校准 · >2MiB 哈希归档", Category: "数据呈现"},
+	}
+}
+
+// DefaultAllBrowserItems returns Wave 1 + Wave 2 + Wave 3 items.
 func DefaultAllBrowserItems() []ComponentBrowserItem {
 	out := DefaultWave1BrowserItems()
 	out = append(out, DefaultWave2BrowserItems()...)
+	out = append(out, DefaultWave3BrowserItems()...)
 	return out
 }
 
@@ -218,6 +229,39 @@ func renderComponentThumb(tok tokens.Tokens, kind string) {
 			p.Text(ts, r.X+10, r.Y+8, tok.Accent)
 			p.Fill(ui.Rect{X: r.X + 30, Y: r.Y + 12, W: r.W - 44, H: 5}, tok.Text.Alpha(0.25), 2.5)
 			p.Fill(ui.Rect{X: r.X + 30, Y: r.Y + 23, W: r.W * 0.5, H: 4}, tok.BorderSubtle, 2)
+		case "allocation_matrix":
+			for rw := 0; rw < 3; rw++ {
+				y := r.Y + 8 + float32(rw)*10
+				p.Fill(ui.Rect{X: r.X + 10, Y: y - 2, W: 24, H: 4}, tok.TextMuted, 2)
+				for cl := 0; cl < 2; cl++ {
+					col := mid
+					if len(pal) > 0 {
+						col = pal[cl%len(pal)]
+					}
+					p.Fill(ui.Rect{X: r.X + 44 + float32(cl)*22, Y: y - 3, W: 14, H: 6}, col, 2)
+				}
+			}
+		case "slide_rack":
+			for sl := 0; sl < 3; sl++ {
+				x := r.X + 10 + float32(sl)*30
+				p.Fill(ui.Rect{X: x, Y: r.Y + 8, W: 24, H: 24}, tok.Surface, 3)
+				p.Border(ui.Rect{X: x, Y: r.Y + 8, W: 24, H: 24}, tok.BorderStrong, 1, 3)
+				col := mid
+				if len(pal) > 0 {
+					col = pal[sl%len(pal)]
+				}
+				p.Fill(ui.Rect{X: x + 6, Y: r.Y + 14, W: 12, H: 12}, col, 6)
+			}
+		case "proportional_timeline":
+			p.Fill(ui.Rect{X: r.X + 10, Y: r.Y + 14, W: (r.W - 20) * 0.14, H: 12}, tok.Accent, 2)
+			p.Fill(ui.Rect{X: r.X + 10 + (r.W-20)*0.16, Y: r.Y + 14, W: (r.W - 20) * 0.68, H: 12}, mist, 2)
+			p.Fill(ui.Rect{X: r.X + 10 + (r.W-20)*0.86, Y: r.Y + 14, W: (r.W - 20) * 0.14, H: 12}, mid, 2)
+		case "image_compare":
+			for cl := 0; cl < 3; cl++ {
+				x := r.X + 10 + float32(cl)*28
+				p.Fill(ui.Rect{X: x, Y: r.Y + 8, W: 22, H: 24}, tok.Text, 2)
+				p.Fill(ui.Rect{X: x + 10, Y: r.Y + 26, W: 8, H: 2}, tok.Canvas, 1)
+			}
 		default:
 			for row := 0; row < 2; row++ {
 				y := r.Y + 10 + float32(row)*14
