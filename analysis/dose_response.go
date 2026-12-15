@@ -35,6 +35,9 @@ type DoseResponseResult struct {
 	Top              float64
 	HillSlope        float64
 	R2               float64
+	MinDose          float64
+	MaxDose          float64
+	Residuals        []float64
 	Summary          []DoseResponseSummaryPoint
 	Warnings         []string
 }
@@ -109,9 +112,16 @@ func AnalyzeDoseResponse(points []DosePoint, group string) DoseResponseResult {
 	distinctPos := 0
 	maxAbsMean := 0.0
 	minMean, maxMean := math.Inf(1), math.Inf(-1)
+	minPosDose, maxPosDose := math.Inf(1), 0.0
 	for _, s := range res.Summary {
 		if s.Dose > 0 {
 			distinctPos++
+			if s.Dose < minPosDose {
+				minPosDose = s.Dose
+			}
+			if s.Dose > maxPosDose {
+				maxPosDose = s.Dose
+			}
 		}
 		if math.Abs(s.Mean) > maxAbsMean {
 			maxAbsMean = math.Abs(s.Mean)
@@ -123,6 +133,10 @@ func AnalyzeDoseResponse(points []DosePoint, group string) DoseResponseResult {
 			maxMean = s.Mean
 		}
 	}
+	if distinctPos > 0 {
+		res.MinDose = minPosDose
+		res.MaxDose = maxPosDose
+	}
 	if distinctPos < 4 {
 		return fail(fmt.Sprintf("insufficient doses: need >= 4 distinct positive doses, got %d", distinctPos))
 	}
@@ -133,15 +147,20 @@ func AnalyzeDoseResponse(points []DosePoint, group string) DoseResponseResult {
 	if !ok {
 		return fail(msg)
 	}
+	if prm.ec50 < minPosDose || prm.ec50 > maxPosDose {
+		return fail(fmt.Sprintf("IC50 (%.4g) outside tested dose range [%.4g, %.4g]: not reliably identifiable", prm.ec50, minPosDose, maxPosDose))
+	}
 	res.Converged = true
 	res.Bottom, res.Top, res.HillSlope = prm.bottom, prm.top, prm.hill
 	ic50 := prm.ec50
 	res.IC50 = &ic50
-	// R2 on individual points + fitted responses on summary.
+	// R2 and residuals on individual points + fitted responses on summary.
 	meanY := mean(fitY)
 	ssRes, ssTot := 0.0, 0.0
+	res.Residuals = make([]float64, len(fitX))
 	for i, x := range fitX {
 		r := fitY[i] - predict4PL(prm.bottom, prm.top, prm.ec50, prm.hill, x)
+		res.Residuals[i] = r
 		ssRes += r * r
 		ssTot += (fitY[i] - meanY) * (fitY[i] - meanY)
 	}

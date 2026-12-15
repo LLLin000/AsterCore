@@ -81,3 +81,74 @@ func TestAnalyzeRejectsUnusableInputs(t *testing.T) {
 		t.Fatalf("expected explicit cross-plate linkage to succeed, got=%+v err=%v", got, err)
 	}
 }
+
+func TestAnalyzeCCK8Wave2DrugBUnitVsWellAndBlankCorrection(t *testing.T) {
+	// Exact Wave 2 E2E CSV values: Control (Ctrl-01, Ctrl-02), Drug B (DrugB-01: 3 reps, DrugB-02: 2 reps + D7 excluded), Blank (3 wells)
+	cells := []Cell{
+		// Control
+		{PlateID: "p1", Group: "g-ctrl", SampleID: "Ctrl-01", Replicate: 1, Value: ptr(0.812), Status: Raw},
+		{PlateID: "p1", Group: "g-ctrl", SampleID: "Ctrl-01", Replicate: 2, Value: ptr(0.798), Status: Raw},
+		{PlateID: "p1", Group: "g-ctrl", SampleID: "Ctrl-01", Replicate: 3, Value: ptr(0.806), Status: Raw},
+		{PlateID: "p1", Group: "g-ctrl", SampleID: "Ctrl-02", Replicate: 1, Value: ptr(0.820), Status: Raw},
+		{PlateID: "p1", Group: "g-ctrl", SampleID: "Ctrl-02", Replicate: 2, Value: ptr(0.804), Status: Raw},
+		{PlateID: "p1", Group: "g-ctrl", SampleID: "Ctrl-02", Replicate: 3, Value: ptr(0.810), Status: Raw},
+		// Drug B (D7 excluded)
+		{PlateID: "p1", Group: "g-b", SampleID: "DrugB-01", Replicate: 1, Value: ptr(0.240), Status: Raw},
+		{PlateID: "p1", Group: "g-b", SampleID: "DrugB-01", Replicate: 2, Value: ptr(0.248), Status: Raw},
+		{PlateID: "p1", Group: "g-b", SampleID: "DrugB-01", Replicate: 3, Value: ptr(0.236), Status: Raw},
+		{PlateID: "p1", Group: "g-b", SampleID: "DrugB-02", Replicate: 1, Value: ptr(0.244), Status: Raw},
+		{PlateID: "p1", Group: "g-b", SampleID: "DrugB-02", Replicate: 2, Value: ptr(0.239), Status: Raw},
+		{PlateID: "p1", Group: "g-b", SampleID: "DrugB-02", Replicate: 3, Value: ptr(0.950), Status: Excluded},
+		// Blank
+		{PlateID: "p1", Group: "g-blank", SampleID: "Blank-01", Replicate: 1, Value: ptr(0.095), Status: Raw},
+		{PlateID: "p1", Group: "g-blank", SampleID: "Blank-01", Replicate: 2, Value: ptr(0.098), Status: Raw},
+		{PlateID: "p1", Group: "g-blank", SampleID: "Blank-01", Replicate: 3, Value: ptr(0.096), Status: Raw},
+	}
+
+	// 1. Explicit Blank group subtraction + experimental-unit aggregation
+	resBlank, err := AnalyzeCCK8WithOptions(cells, "g-ctrl", Provenance{BatchID: "b", EventID: "e"}, CCK8Options{
+		BlankMode:  "group",
+		BlankGroup: "g-blank",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resBlank.AggregationLevel != "experimental_unit" || resBlank.BlankMean == nil || math.Abs(*resBlank.BlankMean-0.096333333333) > 1e-9 {
+		t.Fatalf("unexpected blank/agg metadata: %+v", resBlank)
+	}
+	if len(resBlank.Groups) != 2 {
+		t.Fatalf("expected Blank excluded from treatment groups (2 groups), got %d: %+v", len(resBlank.Groups), resBlank.Groups)
+	}
+	drugB := resBlank.Groups[0]
+	if drugB.Group != "g-b" || drugB.UnitN != 2 || drugB.N != 2 || drugB.WellN != 5 || drugB.Excluded != 1 {
+		t.Fatalf("Drug B hierarchy mismatch: %+v", drugB)
+	}
+	// Unit means: (0.240+0.248+0.236)/3 = 0.24133333, (0.244+0.239)/2 = 0.2415 -> mean = 0.24141667, SD = 0.00011785
+	if math.Abs(drugB.Mean-0.2414166667) > 1e-6 || math.Abs(drugB.SD-0.0001178511) > 1e-6 {
+		t.Fatalf("Drug B unit-level Mean/SD mismatch: mean=%.8f sd=%.8f", drugB.Mean, drugB.SD)
+	}
+	if math.Abs(drugB.WellMean-0.24140) > 1e-6 || math.Abs(drugB.WellSD-0.004669047) > 1e-6 {
+		t.Fatalf("Drug B well-level Mean/SD mismatch: wellMean=%.8f wellSD=%.8f", drugB.WellMean, drugB.WellSD)
+	}
+	// Blank-subtracted viability = (0.24141667 - 0.09633333) / (0.80833333 - 0.09633333) = 0.2037687 (20.38%)
+	if math.Abs(drugB.RelativeActivity-0.2037687) > 1e-5 {
+		t.Fatalf("Drug B blank-corrected viability mismatch: got %.6f want ~0.203769", drugB.RelativeActivity)
+	}
+
+	// 2. Explicit already_subtracted (no double subtraction) -> 0.24141667 / 0.80833333 = 0.298660
+	nonBlank := cells[:12]
+	resAlready, err := AnalyzeCCK8WithOptions(nonBlank, "g-ctrl", Provenance{BatchID: "b", EventID: "e"}, CCK8Options{
+		BlankMode: "already_subtracted",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(resAlready.Groups[0].RelativeActivity-0.29865979) > 1e-5 {
+		t.Fatalf("already_subtracted viability mismatch: got %.6f want ~0.298660", resAlready.Groups[0].RelativeActivity)
+	}
+
+	// 3. Invalid blank mode or missing blank group must fail cleanly
+	if _, err := AnalyzeCCK8WithOptions(cells, "g-ctrl", Provenance{BatchID: "b", EventID: "e"}, CCK8Options{BlankMode: "group"}); err == nil {
+		t.Fatal("expected missing BlankGroup error")
+	}
+}

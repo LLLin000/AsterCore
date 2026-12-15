@@ -166,12 +166,19 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 					ui.Text(st.Metric).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
 				}
 				ui.Spacer()
-				if st.Converged {
+				if len(st.Points) == 0 {
+					wave1StatusBadge(tok, "待绑定数据", "draft")
+				} else if st.Converged {
 					wave1StatusBadge(tok, "已收敛", "success")
 				} else {
 					wave1StatusBadge(tok, "未收敛", "danger")
 				}
 			})
+
+			if len(st.Points) == 0 {
+				ui.Text("尚未录入标准点或绑定 Run 读数").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				return
+			}
 
 			if !st.Converged {
 				msg := "模型未收敛"

@@ -18,30 +18,36 @@ type SerialDilutionInput struct {
 	TargetStepVolumeUL float64
 	DeadVolumeUL       float64
 	Replicates         int
+	Mode               string // "" | "minimal_waste" | "equal_volume_discard"
 	TargetWells        []string
 }
 
 // SerialDilutionStep is one tube/well level.
 type SerialDilutionStep struct {
-	Index            int
-	Label            string
-	Concentration    float64
-	Unit             string
-	TransferInUL     float64
-	DiluentUL        float64
-	TotalMixUL       float64
-	RetainedUL       float64
-	TransferOutUL    float64
-	MicroPipetteWarn bool
-	MappedWells      []string
+	Index               int
+	Label               string
+	Concentration       float64
+	Unit                string
+	TransferInUL        float64
+	DiluentUL           float64
+	TotalMixUL          float64
+	RetainedUL          float64
+	AvailableForAssayUL float64
+	DeadVolumeUL        float64
+	TransferOutUL       float64
+	DiscardUL           float64
+	MicroPipetteWarn    bool
+	MappedWells         []string
 }
 
 // SerialDilutionResult is the reverse-calculated plan.
 type SerialDilutionResult struct {
 	Steps                 []SerialDilutionStep
+	Mode                  string
 	InitialStockNeededUL  float64
 	InitialStockDiluentUL float64
 	TotalDiluentUL        float64
+	TotalDiscardUL        float64
 	Warnings              []string
 	Valid                 bool
 	ErrorMsg              string
@@ -49,9 +55,12 @@ type SerialDilutionResult struct {
 
 func sdFinite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
-// ComputeSerialDilution reverse-calculates transfers from the last
-// active step backward so every active step retains at least
-// TargetStepVolumeUL*Replicates + DeadVolumeUL.
+// ComputeSerialDilution computes step-by-step volume-conserving transfers so every active step
+// retains at least AvailableForAssayUL + DeadVolumeUL.
+// Modes:
+//   - "minimal_waste" (default): reverse-calculates from last active step with 0 terminal discard.
+//   - "equal_volume_discard": every active step prepares retained*DF/(DF-1), transfers retained/(DF-1),
+//     and discards the excess transfer volume on the final active step so all retained volumes are equal.
 func ComputeSerialDilution(in SerialDilutionInput) SerialDilutionResult {
 	fail := func(msg string) SerialDilutionResult {
 		return SerialDilutionResult{Valid: false, ErrorMsg: msg}
@@ -79,22 +88,42 @@ func ComputeSerialDilution(in SerialDilutionInput) SerialDilutionResult {
 	case in.Replicates < 1:
 		return fail(fmt.Sprintf("Replicates must be >= 1, got %d", in.Replicates))
 	}
-	retained := in.TargetStepVolumeUL*float64(in.Replicates) + in.DeadVolumeUL
+	mode := in.Mode
+	if mode == "" {
+		mode = "minimal_waste"
+	}
+	if mode != "minimal_waste" && mode != "equal_volume_discard" {
+		return fail(fmt.Sprintf("unsupported serial dilution mode %q", mode))
+	}
+	availAssay := in.TargetStepVolumeUL * float64(in.Replicates)
+	retained := availAssay + in.DeadVolumeUL
 	n := in.Steps
-	// Reverse pass: transferOut[n-1]=0; total[i]=retained+transferOut[i];
-	// transferIn[i]=total[i]/DF (step 0 draws from stock at TopConc*DF);
-	// transferOut[i-1]=transferIn[i].
 	transferIn := make([]float64, n)
 	transferOut := make([]float64, n)
+	discard := make([]float64, n)
 	total := make([]float64, n)
-	for i := n - 1; i >= 0; i-- {
-		total[i] = retained + transferOut[i]
-		transferIn[i] = total[i] / in.DilutionFactor
-		if i > 0 {
-			transferOut[i-1] = transferIn[i]
+	if mode == "equal_volume_discard" {
+		stepTransfer := retained / (in.DilutionFactor - 1.0)
+		stepTotal := retained + stepTransfer
+		for i := 0; i < n; i++ {
+			total[i] = stepTotal
+			transferIn[i] = stepTransfer
+			if i < n-1 {
+				transferOut[i] = stepTransfer
+			} else {
+				discard[i] = stepTransfer
+			}
+		}
+	} else {
+		for i := n - 1; i >= 0; i-- {
+			total[i] = retained + transferOut[i]
+			transferIn[i] = total[i] / in.DilutionFactor
+			if i > 0 {
+				transferOut[i-1] = transferIn[i]
+			}
 		}
 	}
-	res := SerialDilutionResult{Valid: true}
+	res := SerialDilutionResult{Valid: true, Mode: mode}
 	wellIdx := 0
 	assignWells := func() []string {
 		var wells []string
@@ -109,7 +138,8 @@ func ComputeSerialDilution(in SerialDilutionInput) SerialDilutionResult {
 		st := SerialDilutionStep{
 			Index: i, Label: fmt.Sprintf("S%d", i+1), Concentration: conc, Unit: in.ConcUnit,
 			TransferInUL: transferIn[i], DiluentUL: total[i] - transferIn[i],
-			TotalMixUL: total[i], RetainedUL: retained, TransferOutUL: transferOut[i],
+			TotalMixUL: total[i], RetainedUL: retained, AvailableForAssayUL: availAssay,
+			DeadVolumeUL: in.DeadVolumeUL, TransferOutUL: transferOut[i], DiscardUL: discard[i],
 			MicroPipetteWarn: transferIn[i] > 0 && transferIn[i] < 2.0,
 			MappedWells:      assignWells(),
 		}
@@ -118,6 +148,7 @@ func ComputeSerialDilution(in SerialDilutionInput) SerialDilutionResult {
 		}
 		res.Steps = append(res.Steps, st)
 		res.TotalDiluentUL += st.DiluentUL
+		res.TotalDiscardUL += st.DiscardUL
 	}
 	res.InitialStockNeededUL = transferIn[0]
 	res.InitialStockDiluentUL = total[0] - transferIn[0]
@@ -125,7 +156,8 @@ func ComputeSerialDilution(in SerialDilutionInput) SerialDilutionResult {
 		zero := SerialDilutionStep{
 			Index: n, Label: "0 (blank)", Concentration: 0, Unit: in.ConcUnit,
 			TransferInUL: 0, DiluentUL: retained, TotalMixUL: retained,
-			RetainedUL: retained, TransferOutUL: 0, MappedWells: assignWells(),
+			RetainedUL: retained, AvailableForAssayUL: availAssay, DeadVolumeUL: in.DeadVolumeUL,
+			TransferOutUL: 0, DiscardUL: 0, MappedWells: assignWells(),
 		}
 		res.Steps = append(res.Steps, zero)
 		res.TotalDiluentUL += retained

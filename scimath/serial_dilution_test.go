@@ -94,3 +94,62 @@ func TestSerialDilutionInvalid(t *testing.T) {
 		t.Fatalf("replicate retained %+v", r.Steps)
 	}
 }
+
+func TestSerialDilutionVolumeConservationAndEqualVolumeDiscard(t *testing.T) {
+	// Exact reference from Wave 2 audit §6: DF=2, retained=200 uL, equal_volume_discard
+	ref := ComputeSerialDilution(SerialDilutionInput{
+		TopConc: 100, ConcUnit: "µg/mL", DilutionFactor: 2, Steps: 5,
+		TargetStepVolumeUL: 200, DeadVolumeUL: 0, Replicates: 1, Mode: "equal_volume_discard",
+	})
+	if !ref.Valid || len(ref.Steps) != 5 {
+		t.Fatalf("equal_volume_discard failed: %+v", ref)
+	}
+	for i, st := range ref.Steps {
+		if !sdApprox(st.TotalMixUL, 400) || !sdApprox(st.DiluentUL, 200) || !sdApprox(st.TransferInUL, 200) || !sdApprox(st.RetainedUL, 200) {
+			t.Fatalf("step %d conservation mismatch: %+v", i, st)
+		}
+		if i < 4 {
+			if !sdApprox(st.TransferOutUL, 200) || !sdApprox(st.DiscardUL, 0) {
+				t.Fatalf("step %d non-terminal transfer/discard mismatch: %+v", i, st)
+			}
+		} else {
+			if !sdApprox(st.TransferOutUL, 0) || !sdApprox(st.DiscardUL, 200) {
+				t.Fatalf("final step discard mismatch: %+v", st)
+			}
+		}
+	}
+	if !sdApprox(ref.TotalDiscardUL, 200) {
+		t.Fatalf("TotalDiscardUL=%v want 200", ref.TotalDiscardUL)
+	}
+
+	// Universal conservation invariants across DFs, dead volumes, and both modes
+	for _, mode := range []string{"minimal_waste", "equal_volume_discard"} {
+		for _, df := range []float64{2, 3, 5, 10} {
+			for _, dead := range []float64{0, 25} {
+				r := ComputeSerialDilution(SerialDilutionInput{
+					TopConc: 1000, ConcUnit: "µM", DilutionFactor: df, Steps: 6,
+					IncludeZero: true, TargetStepVolumeUL: 100, DeadVolumeUL: dead, Replicates: 2, Mode: mode,
+				})
+				if !r.Valid {
+					t.Fatalf("mode=%s df=%v dead=%v err=%s", mode, df, dead, r.ErrorMsg)
+				}
+				wantAssay := 200.0
+				wantRetained := wantAssay + dead
+				for i, st := range r.Steps {
+					if !sdApprox(st.TransferInUL+st.DiluentUL, st.TotalMixUL) {
+						t.Fatalf("mass balance fail in %s step %d: %+v", mode, i, st)
+					}
+					if !sdApprox(st.TotalMixUL-st.TransferOutUL-st.DiscardUL, st.RetainedUL) {
+						t.Fatalf("retained balance fail in %s step %d: %+v", mode, i, st)
+					}
+					if !sdApprox(st.RetainedUL, wantRetained) || !sdApprox(st.AvailableForAssayUL, wantAssay) || !sdApprox(st.DeadVolumeUL, dead) {
+						t.Fatalf("retained/assay/dead mismatch in %s step %d: %+v", mode, i, st)
+					}
+					if i > 0 && i < 6 && !sdApprox(r.Steps[i-1].TransferOutUL, st.TransferInUL) {
+						t.Fatalf("step %d->%d transfer mismatch: prevOut=%v curIn=%v", i-1, i, r.Steps[i-1].TransferOutUL, st.TransferInUL)
+					}
+				}
+			}
+		}
+	}
+}

@@ -110,3 +110,41 @@ func TestAggregateTimeSeriesExactAndSorted(t *testing.T) {
 	drApprox(t, "singleton sd", out[0].SD, 0, 1e-12)
 	drApprox(t, "singleton sem", out[0].SEM, 0, 1e-12)
 }
+
+func TestDoseResponseKnown4PLAndOutOfRangeIdentifiability(t *testing.T) {
+	// Known 4PL: Bottom=5, Top=100, IC50=25, Hill=1.2 across [0.5 .. 1000]
+	gen := func(d float64) float64 { return 5 + (100-5)/(1+math.Pow(d/25.0, 1.2)) }
+	var pts []DosePoint
+	for _, d := range []float64{0.5, 2, 10, 25, 100, 500, 1000} {
+		pts = append(pts,
+			DosePoint{Dose: d, Response: gen(d), Group: "test", Replicate: 1},
+			DosePoint{Dose: d, Response: gen(d), Group: "test", Replicate: 2},
+		)
+	}
+	res := AnalyzeDoseResponse(pts, "test")
+	if !res.Converged || res.IC50 == nil {
+		t.Fatalf("expected convergence, got %+v", res)
+	}
+	if math.Abs(*res.IC50-25.0)/25.0 > 0.01 {
+		t.Fatalf("expected IC50 within 1%% of 25.0, got %.6f", *res.IC50)
+	}
+	if res.R2 < 0.9999 || len(res.Residuals) != 14 {
+		t.Fatalf("expected R2>0.9999 and 14 residuals, got R2=%.6f len=%d", res.R2, len(res.Residuals))
+	}
+	for i, rr := range res.Residuals {
+		if math.Abs(rr) > 1e-2 {
+			t.Fatalf("residual[%d] too large: %v", i, rr)
+		}
+	}
+
+	// Out-of-range IC50 (true IC50=0.01 far below min tested dose 10, yet >20% drop across [10..1000]) must fail identifiability guard
+	outGen := func(d float64) float64 { return 5 + (100-5)/(1+math.Pow(d/0.01, 0.5)) }
+	var oobPts []DosePoint
+	for _, d := range []float64{0.5, 5, 50, 500} {
+		oobPts = append(oobPts, DosePoint{Dose: d, Response: outGen(d), Group: "oob"})
+	}
+	oob := AnalyzeDoseResponse(oobPts, "oob")
+	if oob.Converged || oob.IC50 != nil {
+		t.Fatalf("expected out-of-range unidentifiable IC50 rejection, got %+v", oob)
+	}
+}

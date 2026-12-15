@@ -324,8 +324,8 @@ rows:
 		t.Fatalf("expected cck8 summary for explicit CCK-8 OD450 table, got %+v", cSums)
 	}
 	for _, g := range cSums[0].CCK8.Groups {
-		if g.Group == "Drug" && g.N != 2 {
-			t.Fatalf("expected Drug N=2 after excluding B2=9999, got %+v", g)
+		if g.Group == "Drug" && (g.N != 1 || g.UnitN != 1 || g.WellN != 2) {
+			t.Fatalf("expected Drug UnitN=1 (Mouse-3) WellN=2 after excluding B2=9999, got %+v", g)
 		}
 	}
 }
