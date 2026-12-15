@@ -79,6 +79,30 @@ func TestBuiltinCapabilityCatalogAndJSON(t *testing.T) {
 	if !strings.Contains(Wave4CapabilityRegistrationsYAML(), "id: schedule.thermocycler") {
 		t.Fatal("Wave4CapabilityRegistrationsYAML missing schedule.thermocycler")
 	}
+
+	regs5 := Wave5CapabilityRegistrations()
+	if len(regs5) != 6 {
+		t.Fatalf("expected 6 Wave 5 capability registrations, got %d", len(regs5))
+	}
+	wantRefs5 := map[string]string{
+		"design.factorial_matrix":    "data_table@1/factorial_matrix",
+		"workflow.dag_subflow":       "subflow@1/workflow_dag",
+		"labware.aliquot_transfer":   "data_table@1/aliquot_transfer",
+		"qc.troubleshooting_gate":    "checklist@1/qc_gate",
+		"schedule.multiday_calendar": "timer@1/schedule_calendar",
+		"analysis.group_compare":     "data_table@1/group_compare",
+	}
+	for _, r := range regs5 {
+		if wantRefs5[r.ID] != r.SchemaRef {
+			t.Fatalf("Wave 5 capability %s schema_ref = %q, want %q", r.ID, r.SchemaRef, wantRefs5[r.ID])
+		}
+		if len(r.Supports) != 3 {
+			t.Fatalf("Wave 5 capability %s must support design/reading/run, got %v", r.ID, r.Supports)
+		}
+	}
+	if !strings.Contains(Wave5CapabilityRegistrationsYAML(), "id: analysis.group_compare") {
+		t.Fatal("Wave5CapabilityRegistrationsYAML missing analysis.group_compare")
+	}
 }
 
 func TestInteractiveSceneSchemaJSON(t *testing.T) {

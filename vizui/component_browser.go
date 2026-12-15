@@ -60,12 +60,25 @@ func DefaultWave4BrowserItems() []ComponentBrowserItem {
 	}
 }
 
-// DefaultAllBrowserItems returns Wave 1 + Wave 2 + Wave 3 + Wave 4 items.
+// DefaultWave5BrowserItems returns Wave 5 complex & longitudinal components (SC-08/18/19/20/22/27).
+func DefaultWave5BrowserItems() []ComponentBrowserItem {
+	return []ComponentBrowserItem{
+		{Kind: "factorial_matrix", Title: "多因素实验设计矩阵", Subtitle: "交叉条件格 · 独立 n 分离 · 随机区组排序", Category: "实验设计"},
+		{Kind: "workflow_dag", Title: "多分支流程拓扑 (DAG)", Subtitle: "Fork/Join 并行分支 · 关键路径 · 环路硬阻断", Category: "手稿结构"},
+		{Kind: "aliquot_transfer", Title: "1→N 样本分装映射", Subtitle: "死体积计入 · 体积守恒超支硬阻断", Category: "计算配制"},
+		{Kind: "qc_gate", Title: "质控决策树 (QC 门控)", Subtitle: "If/Else 条件分支 · 失败触发止损终止", Category: "手稿结构"},
+		{Kind: "schedule_calendar", Title: "跨天纵向日程表", Subtitle: "D0 基准锚点 · ±1d 联动下游顺延", Category: "手稿结构"},
+		{Kind: "group_compare", Title: "独立样本统计与 ΔΔCt", Subtitle: "单位级 Welch/ANOVA/MW · 防伪重复 · 盲态审计", Category: "数据呈现"},
+	}
+}
+
+// DefaultAllBrowserItems returns Wave 1 + Wave 2 + Wave 3 + Wave 4 + Wave 5 items.
 func DefaultAllBrowserItems() []ComponentBrowserItem {
 	out := DefaultWave1BrowserItems()
 	out = append(out, DefaultWave2BrowserItems()...)
 	out = append(out, DefaultWave3BrowserItems()...)
 	out = append(out, DefaultWave4BrowserItems()...)
+	out = append(out, DefaultWave5BrowserItems()...)
 	return out
 }
 

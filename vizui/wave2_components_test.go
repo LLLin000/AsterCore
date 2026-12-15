@@ -218,8 +218,8 @@ func TestWave2BrowserItemsSearchAndClick(t *testing.T) {
 			t.Fatalf("wave2 missing %q", want)
 		}
 	}
-	if len(DefaultAllBrowserItems()) != 19 {
-		t.Fatalf("expected 19 all items (Wave 1+2+3+4), got %d", len(DefaultAllBrowserItems()))
+	if len(DefaultAllBrowserItems()) != 25 {
+		t.Fatalf("expected 25 all items (Wave 1+2+3+4+5), got %d", len(DefaultAllBrowserItems()))
 	}
 	var inserted string
 	st := NewWave2ComponentBrowserState(func(kind string) { inserted = kind })
