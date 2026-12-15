@@ -129,3 +129,28 @@ func TestStandardCurveDegenerate(t *testing.T) {
 		t.Fatalf("excluded %+v", f)
 	}
 }
+
+func TestStandardCurveNoAcceptedRangeRejectsFallback(t *testing.T) {
+	// Strongly distorted non-linear points: OLS converges (positive slope) but ZERO standards recover within 80-120%.
+	// (y = [10, 10, 100]: linear fit gives slope ~1.05, intercept -8; bc(10)=17.1 (+71%), bc(20)=17.1 (-14% wait adjust))
+	pts := []StandardPoint{
+		{Concentration: 1, Signal: 100},
+		{Concentration: 2, Signal: 10},
+		{Concentration: 10, Signal: 10},
+		{Concentration: 11, Signal: 101},
+	}
+	fit := FitStandardCurve(pts, StandardCurveOLS)
+	if !fit.Converged {
+		t.Fatalf("expected OLS convergence even on distorted standards, got %+v", fit)
+	}
+	if fit.HasAcceptedRange || fit.AcceptedPointCount != 0 || fit.AcceptedMin != 0 || fit.AcceptedMax != 0 || fit.LLOQ != 0 || fit.ULOQ != 0 {
+		t.Fatalf("must NOT fabricate accepted range when 0 standards pass recovery, got %+v", fit)
+	}
+	if fit.CalibrationMin != 1 || fit.CalibrationMax != 11 {
+		t.Fatalf("expected CalibrationMin=1 CalibrationMax=11, got [%.2f, %.2f]", fit.CalibrationMin, fit.CalibrationMax)
+	}
+	out := BackCalculateUnknowns(fit, []UnknownSampleInput{{SampleID: "u1", Signal: 80, DilutionFactor: 2}})
+	if len(out) != 1 || out[0].RangeFlag != "no_accepted_range" || out[0].UndilutedConc != nil || out[0].StockConc != nil {
+		t.Fatalf("expected no_accepted_range with nil concentrations, got %+v", out)
+	}
+}

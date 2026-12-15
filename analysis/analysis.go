@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 )
 
 // CellStatus preserves the distinction between absent, invalid, and undetected data.
@@ -39,6 +40,8 @@ type ExperimentalUnitStat struct {
 	Mean           float64
 	SD             float64
 	CV             float64
+	SDEstimable    bool
+	CVEstimable    bool
 	Values         []float64
 }
 
@@ -67,8 +70,10 @@ type CCK8Group struct {
 	Excluded         int
 	Mean             float64
 	SD               float64
+	SDEstimable      bool
 	WellMean         float64
 	WellSD           float64
+	WellSDEstimable  bool
 	CorrectedMean    *float64
 	RelativeActivity float64
 	Units            []ExperimentalUnitStat
@@ -141,7 +146,7 @@ func AnalyzeCCK8WithOptions(cells []Cell, controlGroup string, source Provenance
 				cellLinkageExplicit = false
 			}
 		}
-		if c.SampleID != "" {
+		if strings.TrimSpace(c.SampleID) != "" && !(blankMode == "group" && c.Group == cfg.BlankGroup) {
 			hasSampleIDs = true
 		}
 	}
@@ -158,7 +163,7 @@ func AnalyzeCCK8WithOptions(cells []Cell, controlGroup string, source Provenance
 		values                                 []float64
 		units                                  map[string]*unitAccum
 		unitOrder                              []string
-		anonSeq                                int
+		anonRawCount                           int
 		missing, invalid, undetected, excluded int
 	}
 	groups := make(map[string]*accum)
@@ -184,22 +189,34 @@ func AnalyzeCCK8WithOptions(cells []Cell, controlGroup string, source Provenance
 			}
 			v := *c.Value
 			a.values = append(a.values, v)
-			ukey := c.SampleID
-			if ukey == "" {
-				a.anonSeq++
-				ukey = fmt.Sprintf("__well_%d", a.anonSeq)
-			} else if linkage == "independent_units" && c.PlateID != "" {
-				ukey = c.PlateID + "|" + c.SampleID
+			sid := strings.TrimSpace(c.SampleID)
+			if sid == "" {
+				a.anonRawCount++
+				continue
+			}
+			ukey := sid
+			if linkage == "independent_units" && c.PlateID != "" {
+				ukey = c.PlateID + "|" + sid
 			}
 			u := a.units[ukey]
 			if u == nil {
-				u = &unitAccum{sampleID: c.SampleID, plateID: c.PlateID}
+				u = &unitAccum{sampleID: sid, plateID: c.PlateID}
 				a.units[ukey] = u
 				a.unitOrder = append(a.unitOrder, ukey)
 			}
 			u.values = append(u.values, v)
 		default:
 			return CCK8Result{}, fmt.Errorf("unknown cell status %q", c.Status)
+		}
+	}
+	if hasSampleIDs {
+		for group, a := range groups {
+			if blankMode == "group" && group == cfg.BlankGroup {
+				continue
+			}
+			if a.anonRawCount > 0 {
+				return CCK8Result{}, fmt.Errorf("部分孔位缺失样本身份 (SampleID)，禁止将匿名孔静默计为独立实验单位（分组 %q 存在 %d 个匿名孔）", group, a.anonRawCount)
+			}
 		}
 	}
 
@@ -228,18 +245,44 @@ func AnalyzeCCK8WithOptions(cells []Cell, controlGroup string, source Provenance
 
 	aggLevel := "experimental_unit"
 	if !hasSampleIDs {
-		aggLevel = "well_fallback"
+		aggLevel = "well_only_qc"
 	}
 
 	buildGroup := func(group string, a *accum) (CCK8Group, []float64) {
+		wMean := mean(a.values)
+		wSD := sampleSD(a.values)
+		wSDEst := len(a.values) >= 2
+		if !hasSampleIDs {
+			return CCK8Group{
+				Group:           group,
+				N:               len(a.values),
+				UnitN:           0,
+				WellN:           len(a.values),
+				Missing:         a.missing,
+				Invalid:         a.invalid,
+				Undetected:      a.undetected,
+				Excluded:        a.excluded,
+				Mean:            wMean,
+				SD:              wSD,
+				SDEstimable:     wSDEst,
+				WellMean:        wMean,
+				WellSD:          wSD,
+				WellSDEstimable: wSDEst,
+			}, a.values
+		}
 		unitMeans := make([]float64, 0, len(a.unitOrder))
 		units := make([]ExperimentalUnitStat, 0, len(a.unitOrder))
 		for _, k := range a.unitOrder {
 			u := a.units[k]
 			um := mean(u.values)
-			usd := sampleSD(u.values)
+			uSDEst := len(u.values) >= 2
+			usd := 0.0
+			if uSDEst {
+				usd = sampleSD(u.values)
+			}
+			cvEst := uSDEst && um != 0
 			cv := 0.0
-			if um != 0 {
+			if cvEst {
 				cv = usd / math.Abs(um)
 			}
 			unitMeans = append(unitMeans, um)
@@ -250,27 +293,33 @@ func AnalyzeCCK8WithOptions(cells []Cell, controlGroup string, source Provenance
 				Mean:           um,
 				SD:             usd,
 				CV:             cv,
+				SDEstimable:    uSDEst,
+				CVEstimable:    cvEst,
 				Values:         append([]float64(nil), u.values...),
 			})
 		}
 		gMean := mean(unitMeans)
-		gSD := sampleSD(unitMeans)
-		wMean := mean(a.values)
-		wSD := sampleSD(a.values)
+		gSDEst := len(unitMeans) >= 2
+		gSD := 0.0
+		if gSDEst {
+			gSD = sampleSD(unitMeans)
+		}
 		return CCK8Group{
-			Group:      group,
-			N:          len(units),
-			UnitN:      len(units),
-			WellN:      len(a.values),
-			Missing:    a.missing,
-			Invalid:    a.invalid,
-			Undetected: a.undetected,
-			Excluded:   a.excluded,
-			Mean:       gMean,
-			SD:         gSD,
-			WellMean:   wMean,
-			WellSD:     wSD,
-			Units:      units,
+			Group:           group,
+			N:               len(units),
+			UnitN:           len(units),
+			WellN:           len(a.values),
+			Missing:         a.missing,
+			Invalid:         a.invalid,
+			Undetected:      a.undetected,
+			Excluded:        a.excluded,
+			Mean:            gMean,
+			SD:              gSD,
+			SDEstimable:     gSDEst,
+			WellMean:        wMean,
+			WellSD:          wSD,
+			WellSDEstimable: wSDEst,
+			Units:           units,
 		}, unitMeans
 	}
 

@@ -36,13 +36,19 @@ type StandardCurveFitResult struct {
 	Bottom            float64
 	EC50              float64
 	HillSlope         float64
-	R2                float64
-	RMSE              float64
-	LLOQ              float64
-	ULOQ              float64
-	Residuals         []float64
-	BackCalculated    []float64
-	RelativeErrorsPct []float64
+	R2                 float64
+	RMSE               float64
+	CalibrationMin     float64
+	CalibrationMax     float64
+	HasAcceptedRange   bool
+	AcceptedMin        float64
+	AcceptedMax        float64
+	AcceptedPointCount int
+	LLOQ               float64
+	ULOQ               float64
+	Residuals          []float64
+	BackCalculated     []float64
+	RelativeErrorsPct  []float64
 }
 
 // UnknownSampleInput is a diluted unknown to back-calculate.
@@ -304,8 +310,9 @@ func finalizeFit(fit *StandardCurveFitResult, xs, ys []float64, predict func(flo
 		fit.R2 = 1 - ssRes/ssTot
 	}
 	fit.RMSE = math.Sqrt(ssRes / float64(len(xs)))
-	// LLOQ/ULOQ: positive standards recovering within 80-120%.
-	lo, hi, found := 0.0, 0.0, false
+	// Calibration range vs recovery-accepted calibration range (80-120% back-calculated recovery).
+	// Never fabricate an accepted range when zero positive standards pass recovery.
+	lo, hi, acceptedN := 0.0, 0.0, 0
 	minP, maxP, hasP := 0.0, 0.0, false
 	for i, x := range xs {
 		if x > 0 {
@@ -319,19 +326,28 @@ func finalizeFit(fit *StandardCurveFitResult, xs, ys []float64, predict func(flo
 		}
 		bc := fit.BackCalculated[i]
 		if x > 0 && scFinite(bc) && bc >= 0.8*x && bc <= 1.2*x {
-			if !found || x < lo {
+			if acceptedN == 0 || x < lo {
 				lo = x
 			}
-			if !found || x > hi {
+			if acceptedN == 0 || x > hi {
 				hi = x
 			}
-			found = true
+			acceptedN++
 		}
 	}
-	if found {
+	if hasP {
+		fit.CalibrationMin, fit.CalibrationMax = minP, maxP
+	}
+	if acceptedN > 0 {
+		fit.HasAcceptedRange = true
+		fit.AcceptedMin, fit.AcceptedMax = lo, hi
+		fit.AcceptedPointCount = acceptedN
 		fit.LLOQ, fit.ULOQ = lo, hi
-	} else if hasP {
-		fit.LLOQ, fit.ULOQ = minP, maxP
+	} else {
+		fit.HasAcceptedRange = false
+		fit.AcceptedMin, fit.AcceptedMax = 0, 0
+		fit.AcceptedPointCount = 0
+		fit.LLOQ, fit.ULOQ = 0, 0
 	}
 }
 
@@ -454,6 +470,12 @@ func BackCalculateUnknowns(fit StandardCurveFitResult, unknowns []UnknownSampleI
 			out = append(out, r)
 			continue
 		}
+		// Reject back-calculation claims when a curve was fitted without any recovery-accepted range.
+		if !fit.HasAcceptedRange && (fit.CalibrationMax > 0 || (fit.LLOQ == 0 && fit.ULOQ == 0)) {
+			r.RangeFlag = "no_accepted_range"
+			out = append(out, r)
+			continue
+		}
 		if df < 0 || !scFinite(df) || !scFinite(u.Signal) {
 			r.RangeFlag = "out_of_domain"
 			out = append(out, r)
@@ -484,10 +506,14 @@ func BackCalculateUnknowns(fit StandardCurveFitResult, unknowns []UnknownSampleI
 		s := conc * df
 		r.UndilutedConc = &c
 		r.StockConc = &s
+		lo, hi := fit.AcceptedMin, fit.AcceptedMax
+		if lo == 0 && hi == 0 {
+			lo, hi = fit.LLOQ, fit.ULOQ
+		}
 		switch {
-		case fit.LLOQ > 0 && conc < fit.LLOQ:
+		case lo > 0 && conc < lo:
 			r.RangeFlag = "<LLOQ"
-		case fit.ULOQ > 0 && conc > fit.ULOQ:
+		case hi > 0 && conc > hi:
 			r.RangeFlag = ">ULOQ"
 		default:
 			r.RangeFlag = "ok"

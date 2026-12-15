@@ -42,10 +42,13 @@ type StandardCurveBlockState struct {
 	Model          string
 	Converged      bool
 	ConvergenceErr string
-	R2             float64
-	RMSE           float64
-	LLOQ           float64
-	ULOQ           float64
+	R2               float64
+	RMSE             float64
+	CalibrationMin   float64
+	CalibrationMax   float64
+	HasAcceptedRange *bool
+	LLOQ             float64
+	ULOQ             float64
 	EquationText   string
 	Points         []StandardPointSpec
 	Unknowns       []UnknownReadoutSpec
@@ -216,15 +219,27 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 			})
 
 			// Stats strip
+			accepted := (st.HasAcceptedRange != nil && *st.HasAcceptedRange) || (st.HasAcceptedRange == nil && (st.LLOQ > 0 || st.ULOQ > 0))
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
 				ui.Text(fmt.Sprintf("R² = %.4f", st.R2)).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.FontWeight(s.Semibold), s.TextColor(tok.Text), s.SingleLine(true))
 				ui.Text(fmt.Sprintf("RMSE = %s", formatFloatCleanZero(st.RMSE))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
-				rangeTxt := fmt.Sprintf("[%s – %s]", formatFloatCleanZero(st.LLOQ), formatFloatCleanZero(st.ULOQ))
-				if st.Unit != "" {
-					rangeTxt += " " + st.Unit
+				if st.CalibrationMax > 0 {
+					covTxt := fmt.Sprintf("校准覆盖 %s–%s", formatFloatCleanZero(st.CalibrationMin), formatFloatCleanZero(st.CalibrationMax))
+					if st.Unit != "" {
+						covTxt += " " + st.Unit
+					}
+					ui.Text(covTxt).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
 				}
-				ui.Text(rangeTxt).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.AccentText), s.SingleLine(true))
-				ui.Text(fmt.Sprintf("LLOQ %s · ULOQ %s", formatFloatCleanZero(st.LLOQ), formatFloatCleanZero(st.ULOQ))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+				if accepted {
+					rangeTxt := fmt.Sprintf("[%s – %s]", formatFloatCleanZero(st.LLOQ), formatFloatCleanZero(st.ULOQ))
+					if st.Unit != "" {
+						rangeTxt += " " + st.Unit
+					}
+					ui.Text(rangeTxt).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.AccentText), s.SingleLine(true))
+					ui.Text(fmt.Sprintf("校准接受范围 %s · %s", formatFloatCleanZero(st.LLOQ), formatFloatCleanZero(st.ULOQ))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+				} else {
+					wave1StatusBadge(tok, "无合格校准接受范围", "warning")
+				}
 			})
 			ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing4)*0.25), s.Background(tok.HairlineDivider))
 

@@ -152,3 +152,63 @@ func TestAnalyzeCCK8Wave2DrugBUnitVsWellAndBlankCorrection(t *testing.T) {
 		t.Fatal("expected missing BlankGroup error")
 	}
 }
+
+func TestAnalyzeCCK8MixedSampleIDAndSingleUnitSD(t *testing.T) {
+	// Mixed SampleID + anonymous well in same experiment must fail cleanly
+	mixed := []Cell{
+		{PlateID: "p1", Group: "g-ctrl", SampleID: "Ctrl-01", Value: ptr(1.0), Status: Raw},
+		{PlateID: "p1", Group: "g-ctrl", SampleID: "", Value: ptr(1.0), Status: Raw},
+	}
+	if _, err := AnalyzeCCK8WithOptions(mixed, "g-ctrl", Provenance{BatchID: "b", EventID: "e"}); err == nil {
+		t.Fatal("expected mixed SampleID + anonymous well rejection")
+	}
+
+	// All-anonymous cells fall back strictly to well_only_qc with UnitN=0 (never claiming biological UnitN)
+	anon := []Cell{
+		{PlateID: "p1", Group: "g-ctrl", Value: ptr(1.0), Status: Raw},
+		{PlateID: "p1", Group: "g-ctrl", Value: ptr(1.2), Status: Raw},
+		{PlateID: "p1", Group: "g-t", Value: ptr(0.55), Status: Raw},
+	}
+	resAnon, err := AnalyzeCCK8WithOptions(anon, "g-ctrl", Provenance{BatchID: "b", EventID: "e"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resAnon.AggregationLevel != "well_only_qc" {
+		t.Fatalf("expected well_only_qc when SampleID absent, got %q", resAnon.AggregationLevel)
+	}
+	for _, g := range resAnon.Groups {
+		if g.UnitN != 0 {
+			t.Fatalf("well_only_qc must report UnitN=0, got %+v", g)
+		}
+		if g.Group == "g-t" && (g.SDEstimable || g.WellSDEstimable) {
+			t.Fatalf("n=1 well_only_qc must mark SDEstimable=false, got %+v", g)
+		}
+		if g.Group == "g-ctrl" && (!g.SDEstimable || !g.WellSDEstimable) {
+			t.Fatalf("n=2 well_only_qc must mark SDEstimable=true, got %+v", g)
+		}
+	}
+
+	// Single unit (n=1) with single replicate: SDEstimable=false & CVEstimable=false
+	singleUnit := []Cell{
+		{PlateID: "p1", Group: "g-ctrl", SampleID: "Ctrl-01", Replicate: 1, Value: ptr(1.0), Status: Raw},
+		{PlateID: "p1", Group: "g-ctrl", SampleID: "Ctrl-02", Replicate: 1, Value: ptr(1.1), Status: Raw},
+		{PlateID: "p1", Group: "g-single", SampleID: "Single-01", Replicate: 1, Value: ptr(0.5), Status: Raw},
+	}
+	resSingle, err := AnalyzeCCK8WithOptions(singleUnit, "g-ctrl", Provenance{BatchID: "b", EventID: "e"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range resSingle.Groups {
+		if g.Group == "g-single" {
+			if g.UnitN != 1 || g.SDEstimable || g.WellSDEstimable {
+				t.Fatalf("single unit group must set SDEstimable=false, got %+v", g)
+			}
+			if g.Units[0].SDEstimable || g.Units[0].CVEstimable {
+				t.Fatalf("single replicate unit must set SDEstimable=false CVEstimable=false, got %+v", g.Units[0])
+			}
+		}
+		if g.Group == "g-ctrl" && !g.SDEstimable {
+			t.Fatalf("n=2 units must set SDEstimable=true, got %+v", g)
+		}
+	}
+}
