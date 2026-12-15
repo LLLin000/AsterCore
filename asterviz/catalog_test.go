@@ -103,6 +103,14 @@ func TestBuiltinCapabilityCatalogAndJSON(t *testing.T) {
 	if !strings.Contains(Wave5CapabilityRegistrationsYAML(), "id: analysis.group_compare") {
 		t.Fatal("Wave5CapabilityRegistrationsYAML missing analysis.group_compare")
 	}
+
+	regs6 := Wave6CapabilityRegistrations()
+	if len(regs6) != 10 {
+		t.Fatalf("expected 10 Wave 6 capability registrations, got %d", len(regs6))
+	}
+	if !strings.Contains(Wave6CapabilityRegistrationsYAML(), "id: diagram.conceptual_schematic") {
+		t.Fatal("Wave6CapabilityRegistrationsYAML missing diagram.conceptual_schematic")
+	}
 }
 
 func TestInteractiveSceneSchemaJSON(t *testing.T) {

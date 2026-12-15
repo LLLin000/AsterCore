@@ -72,13 +72,30 @@ func DefaultWave5BrowserItems() []ComponentBrowserItem {
 	}
 }
 
-// DefaultAllBrowserItems returns Wave 1 + Wave 2 + Wave 3 + Wave 4 + Wave 5 items.
+// DefaultWave6BrowserItems returns Wave 6 longtail capabilities (SC-02/03/06/10/15/16/17/29/31/33).
+func DefaultWave6BrowserItems() []ComponentBrowserItem {
+	return []ComponentBrowserItem{
+		{Kind: "cryo_box", Title: "冻存盒与样本架 (9×9)", Subtitle: "81 孔冻存管位置 · ParentSampleID 溯源", Category: "实验空间"},
+		{Kind: "culture_dish", Title: "培养皿与 Transwell 小室", Subtitle: "物理生长面积 cm² · Insert_ID 与 TEER", Category: "实验空间"},
+		{Kind: "animal_cage", Title: "动物笼位与采样分配", Subtitle: "独立 AnimalID · 笼容伦理上限守卫", Category: "实验空间"},
+		{Kind: "randomization_blinding", Title: "分层区组随机与盲码", Subtitle: "分层区组平衡 · 盲码脱敏导出与解盲", Category: "实验设计"},
+		{Kind: "centrifuge_calc", Title: "离心转速与 RCF 换算", Subtitle: "转子半径 RPM ↔ ×g · 最高转速警示", Category: "计算配制"},
+		{Kind: "molarity_calc", Title: "摩尔与质量体积配液", Subtitle: "MW / mM / % w/v / mg/mL 精确守恒换算", Category: "计算配制"},
+		{Kind: "reagent_budget", Title: "试剂与耗材预算校验", Subtitle: "关联 pantry:// 余量 · 缺口阻断提醒", Category: "计算配制"},
+		{Kind: "multilayer_stack", Title: "多层结构截面规划", Subtitle: "涂层/组织厚度 µm · 功能层总厚约束", Category: "手稿结构"},
+		{Kind: "quantitative_canvas", Title: "定量二维物理标尺画布", Subtitle: "1:1 mm/µm 标尺 · 未校定禁止物理读数", Category: "数据呈现"},
+		{Kind: "conceptual_schematic", Title: "自由概念示意图", Subtitle: "Schematic 非定量事实源插图", Category: "手稿结构"},
+	}
+}
+
+// DefaultAllBrowserItems returns Wave 1..6 items (35 total covering SC-01..SC-34).
 func DefaultAllBrowserItems() []ComponentBrowserItem {
 	out := DefaultWave1BrowserItems()
 	out = append(out, DefaultWave2BrowserItems()...)
 	out = append(out, DefaultWave3BrowserItems()...)
 	out = append(out, DefaultWave4BrowserItems()...)
 	out = append(out, DefaultWave5BrowserItems()...)
+	out = append(out, DefaultWave6BrowserItems()...)
 	return out
 }
 

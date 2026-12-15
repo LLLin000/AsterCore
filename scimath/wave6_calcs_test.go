@@ -1,0 +1,43 @@
+package scimath
+
+import (
+	"math"
+	"strings"
+	"testing"
+)
+
+func TestComputeCentrifuge_BidirectionalAndSafety(t *testing.T) {
+	// r = 100 mm = 10 cm, RPM = 10000 -> RCF = 1.118e-5 * 10 * 1e8 = 11180 x g
+	res := ComputeCentrifuge(CentrifugeInput{Mode: "rpm_to_rcf", RadiusMM: 100, RPM: 10000, MaxRotorRPM: 15000})
+	if !res.Valid || math.Abs(res.RCF-11180) > 0.1 || res.SafetyWarn != "" {
+		t.Fatalf("rpm_to_rcf mismatch: %+v", res)
+	}
+	inv := ComputeCentrifuge(CentrifugeInput{Mode: "rcf_to_rpm", RadiusMM: 100, RCF: 11180})
+	if !inv.Valid || math.Abs(inv.RPM-10000) > 0.1 {
+		t.Fatalf("rcf_to_rpm mismatch: %+v", inv)
+	}
+	over := ComputeCentrifuge(CentrifugeInput{Mode: "rpm_to_rcf", RadiusMM: 100, RPM: 16000, MaxRotorRPM: 14000})
+	if !over.Valid || !strings.Contains(over.SafetyWarn, "安全警示") {
+		t.Fatalf("expected max RPM safety warning, got %+v", over)
+	}
+	bad := ComputeCentrifuge(CentrifugeInput{Mode: "rpm_to_rcf", RadiusMM: 0, RPM: 5000})
+	if bad.Valid {
+		t.Fatalf("expected invalid radius rejection")
+	}
+}
+
+func TestComputeMolarity_Stoichiometry(t *testing.T) {
+	// NaCl MW=58.44, 150 mM in 500 mL -> 150 * 500 * 58.44 * 1e-3 = 4383 mg = 4.383 g
+	res := ComputeMolarity(MolarityInput{Mode: "mass_from_molarity", MWGPerMol: 58.44, MolarityMM: 150, VolumeML: 500})
+	if !res.Valid || math.Abs(res.MassMG-4383.0) > 0.01 || math.Abs(res.MassG-4.383) > 0.0001 {
+		t.Fatalf("mass_from_molarity mismatch: %+v", res)
+	}
+	inv := ComputeMolarity(MolarityInput{Mode: "molarity_from_mass", MWGPerMol: 58.44, MassMG: 4383.0, VolumeML: 500})
+	if !inv.Valid || math.Abs(inv.MolarityMM-150.0) > 0.01 {
+		t.Fatalf("molarity_from_mass mismatch: %+v", inv)
+	}
+	pct := ComputeMolarity(MolarityInput{Mode: "percent_wv", MWGPerMol: 100, PercentWV: 5, VolumeML: 200})
+	if !pct.Valid || math.Abs(pct.MassG-10.0) > 0.001 || math.Abs(pct.ConcMGPerML-50.0) > 0.001 {
+		t.Fatalf("percent_wv mismatch: %+v", pct)
+	}
+}
