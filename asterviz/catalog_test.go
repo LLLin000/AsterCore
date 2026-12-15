@@ -43,7 +43,7 @@ func TestBuiltinCapabilityCatalogAndJSON(t *testing.T) {
 	wantRefs := map[string]string{
 		"sample.assay_mapping":            "data_table@1/allocation_matrix",
 		"labware.slide_rack":              "plate@1/rack_1d",
-		"schedule.proportional_timeline":  "timer@1/cycle",
+		"schedule.proportional_timeline":  "timer@1/proportional_timeline",
 		"imaging.multi_condition_compare": "attachment@1/image_compare",
 	}
 	for _, r := range regs {

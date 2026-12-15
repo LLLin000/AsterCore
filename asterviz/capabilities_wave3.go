@@ -48,7 +48,7 @@ func Wave3CapabilityRegistrations() []ComponentCapabilityRegistration {
 			Version:     1,
 			Description: "Render duration-proportional multi-lane protocol timelines with hands-on/wait split, cross-day markers, live timer recovery, and Plan-vs-Actual overtime tracking.",
 			Operations:  []string{"inspect", "create", "update"},
-			SchemaRef:   "timer@1/cycle",
+			SchemaRef:   "timer@1/proportional_timeline",
 			Supports:    []string{"design", "reading", "run"},
 			SearchTerms: []string{"proportional timeline", "schedule", "incubation", "比例时间线", "耗时分布", "SC-21"},
 		},

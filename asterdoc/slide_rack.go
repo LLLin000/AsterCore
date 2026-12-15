@@ -621,3 +621,78 @@ func ValidateSlideRack(m SlideRackModel) []SlideRackDiagnostic {
 	}
 	return diags
 }
+
+// SlideRackSyncDiff previews region/panel/volume-scope changes between SC-09 allocation and an existing SC-04 slide rack.
+type SlideRackSyncDiff struct {
+	Changed        bool     `json:"changed"`
+	AddedRegions   int      `json:"addedRegions"`
+	RemovedRegions int      `json:"removedRegions"`
+	PrimaryDelta   int      `json:"primaryDelta"`
+	SecondaryDelta int      `json:"secondaryDelta"`
+	AffectedPanels []string `json:"affectedPanels,omitempty"`
+	Summary        string   `json:"summary"`
+}
+
+// DiffSlideRackAgainstAllocation computes the deterministic structural delta between an updated SC-09 matrix
+// and an existing SC-04 SlideRackModel without mutating either object.
+func DiffSlideRackAgainstAllocation(alloc AllocationMatrixModel, existing SlideRackModel, sectionsPerSlide int, regionMode string) SlideRackSyncDiff {
+	expected := GenerateSlideRackFromAllocation(alloc, sectionsPerSlide, regionMode)
+	regionKey := func(r StainingRegionSpec) string {
+		panels := append([]string(nil), r.PanelIDs...)
+		sort.Strings(panels)
+		return fmt.Sprintf("%s|%s|%s", strings.TrimSpace(r.SampleID), strings.ToLower(strings.TrimSpace(r.Role)), strings.Join(panels, ","))
+	}
+	curKeys := map[string]int{}
+	for _, r := range existing.Regions {
+		curKeys[regionKey(r)]++
+	}
+	expKeys := map[string]int{}
+	for _, r := range expected.Regions {
+		expKeys[regionKey(r)]++
+	}
+	panelSet := map[string]bool{}
+	added, removed := 0, 0
+	for k, n := range expKeys {
+		if diff := n - curKeys[k]; diff > 0 {
+			added += diff
+			if parts := strings.SplitN(k, "|", 3); len(parts) == 3 && parts[2] != "" {
+				for _, p := range strings.Split(parts[2], ",") {
+					panelSet[p] = true
+				}
+			}
+		}
+	}
+	for k, n := range curKeys {
+		if diff := n - expKeys[k]; diff > 0 {
+			removed += diff
+			if parts := strings.SplitN(k, "|", 3); len(parts) == 3 && parts[2] != "" {
+				for _, p := range strings.Split(parts[2], ",") {
+					panelSet[p] = true
+				}
+			}
+		}
+	}
+	curCounts := ComputeSlideRackCounts(existing)
+	expCounts := ComputeSlideRackCounts(expected)
+	pDelta := expCounts.TotalPrimaryRegions - curCounts.TotalPrimaryRegions
+	sDelta := expCounts.TotalSecondaryRegions - curCounts.TotalSecondaryRegions
+	var affected []string
+	for p := range panelSet {
+		affected = append(affected, p)
+	}
+	sort.Strings(affected)
+	changed := added > 0 || removed > 0 || pDelta != 0 || sDelta != 0
+	summary := "玻片与分配矩阵一致"
+	if changed {
+		summary = fmt.Sprintf("待同步差异：+%d / -%d 区域（一抗 %+d 区，二抗 %+d 区）", added, removed, pDelta, sDelta)
+	}
+	return SlideRackSyncDiff{
+		Changed:        changed,
+		AddedRegions:   added,
+		RemovedRegions: removed,
+		PrimaryDelta:   pDelta,
+		SecondaryDelta: sDelta,
+		AffectedPanels: affected,
+		Summary:        summary,
+	}
+}

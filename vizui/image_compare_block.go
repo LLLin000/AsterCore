@@ -241,6 +241,13 @@ func RenderImageCompareContent(tok tokens.Tokens, st *ImageCompareBlockState, mo
 			return
 		}
 
+		hasCalibratedScale := false
+		for _, sl := range m.Slots {
+			if sl.Status == "captured" && asterdoc.ComputeScaleBarSpec(sl).Valid {
+				hasCalibratedScale = true
+				break
+			}
+		}
 		// Header row
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			if !st.Embedded {
@@ -253,8 +260,10 @@ func RenderImageCompareContent(tok tokens.Tokens, st *ImageCompareBlockState, mo
 			if externalLargeN > 0 {
 				wave1StatusBadge(tok, fmt.Sprintf(">2 MiB 外置 %d", externalLargeN), "success")
 			}
-			if m.DefaultScaleBarUm > 0 {
+			if hasCalibratedScale && m.DefaultScaleBarUm > 0 {
 				wave1StatusBadge(tok, fmt.Sprintf("标尺 %.0f µm", m.DefaultScaleBarUm), "neutral")
+			} else if capturedN > 0 {
+				wave1StatusBadge(tok, "待校准比例尺", "warning")
 			}
 			ui.Spacer()
 			if !st.ReadOnly && st.Mode == "design" {
@@ -526,6 +535,8 @@ func renderImageSlotPanel(tok tokens.Tokens, st *ImageCompareBlockState, sl aste
 			}
 			if sl.UmPerPixel > 0 {
 				metaParts = append(metaParts, fmt.Sprintf("%.2f µm/px", sl.UmPerPixel))
+			} else {
+				metaParts = append(metaParts, "未校准比例尺")
 			}
 			if sl.SizeBytes > 0 {
 				metaParts = append(metaParts, fmt.Sprintf("%.2f MiB", float64(sl.SizeBytes)/float64(1<<20)))

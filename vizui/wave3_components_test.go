@@ -251,4 +251,22 @@ func TestWave3ImageCompareDesktopAndMobile(t *testing.T) {
 			t.Fatalf("expected confirmed slot overwrite guard, got status=%q notice=%q", st.Model.Slots[0].Status, st.StatusNotice)
 		}
 	}
+
+	// Uncalibrated image compare must NOT show fake calibrated scale bar pill
+	uncalModel := asterdoc.ImageCompareModel{
+		Title:             "未校准图组",
+		Conditions:        []string{"Control"},
+		Channels:          []string{"DAPI"},
+		DefaultScaleBarUm: 50,
+		Slots: []asterdoc.ImagePanelSlot{
+			{SlotID: "u-1", Condition: "Control", Channel: "DAPI", Status: "captured", WidthPx: 1024, UmPerPixel: 0, SHA256: "abc12345"},
+		},
+	}
+	stUncal := NewImageCompareBlockState("img-uncal", uncalModel)
+	ttU := ui.NewTesterWith(func() { RenderImageCompareBlock(tok, stUncal, false) }, 1120, 900, ui.TesterOptions{})
+	ttU.Frame()
+	assertHas(t, ttU, "待校准比例尺", "未校准比例尺")
+	if strings.Contains(strings.Join(ttU.Texts(), "\n"), "标尺 50 µm") {
+		t.Fatalf("uncalibrated model must NOT display calibrated 标尺 50 µm pill; texts=%v", ttU.Texts())
+	}
 }

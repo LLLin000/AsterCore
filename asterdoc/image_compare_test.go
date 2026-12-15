@@ -50,4 +50,24 @@ func TestImageCompareRoundTripScaleBarAndIntegrityGuards(t *testing.T) {
 	if !hasExpMismatch {
 		t.Fatalf("expected IMG-EXPOSURE-MISMATCH for 200ms vs 350ms on COL1, got %+v", diags)
 	}
+
+	// Uncalibrated image (UmPerPixel==0 or WidthPx==0) must NEVER emit fake quantitative scale bar geometry
+	uncal := ComputeScaleBarSpec(ImagePanelSlot{SlotID: "no-cal", ScaleBarUm: 50, WidthPx: 1024, UmPerPixel: 0, Status: "captured"})
+	if uncal.Valid || uncal.BarPixels != 0 || uncal.BarFraction != 0 || uncal.Label != "未校准比例尺" {
+		t.Fatalf("uncalibrated slot must forbid fake scale bar, got %+v", uncal)
+	}
+	uncalModel := ImageCompareModel{
+		Title: "未校准对照",
+		Slots: []ImagePanelSlot{{SlotID: "s1", Condition: "Control", Channel: "COL1", ScaleBarUm: 50, WidthPx: 1024, UmPerPixel: 0, SHA256: "abc", Status: "captured"}},
+	}
+	diagsUncal := ValidateImageCompare(uncalModel)
+	hasScaleMissing := false
+	for _, d := range diagsUncal {
+		if d.Code == "IMG-SCALE-MISSING" {
+			hasScaleMissing = true
+		}
+	}
+	if !hasScaleMissing {
+		t.Fatalf("expected IMG-SCALE-MISSING diagnostic when UmPerPixel==0, got %+v", diagsUncal)
+	}
 }

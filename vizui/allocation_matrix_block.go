@@ -18,9 +18,10 @@ type AllocationMatrixBlockState struct {
 	Density     string // "micro" | "small" | "medium" | "large"
 	Mode        string // "design" | "reading" | "run"
 	ReadOnly    bool
-	Model       asterdoc.AllocationMatrixModel
-	RunProgress map[string]string // "sampleID::assayKey" -> "pending" | "sampled" | "completed"
-	Rev         *ui.Signal[uint64]
+	Model          asterdoc.AllocationMatrixModel
+	RunProgress    map[string]string // "sampleID::assayKey" -> "pending" | "sampled" | "completed"
+	SyncDiffNotice string
+	Rev            *ui.Signal[uint64]
 	OnChange    func()
 	OnSyncSlide func(asterdoc.AllocationMatrixModel)
 }
@@ -247,6 +248,9 @@ func RenderAllocationMatrixContent(tok tokens.Tokens, st *AllocationMatrixBlockS
 			wave1StatusBadge(tok, fmt.Sprintf("独立阴性对照 %d", audit.ControlCount), "warning")
 			ui.Spacer()
 			if !st.ReadOnly && st.Mode == "design" && st.OnSyncSlide != nil {
+				if strings.TrimSpace(st.SyncDiffNotice) != "" {
+					wave1StatusBadge(tok, st.SyncDiffNotice, "warning")
+				}
 				wave1PillKey(tok, "sc09-sync-slide:"+st.ID, "同步生成玻片", false, func() {
 					st.OnSyncSlide(st.Model)
 				})
