@@ -50,11 +50,22 @@ func DefaultWave3BrowserItems() []ComponentBrowserItem {
 	}
 }
 
-// DefaultAllBrowserItems returns Wave 1 + Wave 2 + Wave 3 items.
+// DefaultWave4BrowserItems returns Wave 4 molecular biology components (SC-05/30/23/12).
+func DefaultWave4BrowserItems() []ComponentBrowserItem {
+	return []ComponentBrowserItem{
+		{Kind: "gel_lanes", Title: "电泳凝胶泳道", Subtitle: "SDS-PAGE(kDa)/琼脂糖(bp) 对数刻度 · 孔容阻塞", Category: "实验空间"},
+		{Kind: "wb_membrane_cut", Title: "WB 裁膜与条带", Subtitle: "kDa 裁膜安全边距 · 同宿主冲突 · ECL 归档", Category: "数据呈现"},
+		{Kind: "thermocycler", Title: "PCR / qPCR 热循环", Subtitle: "升降温总时长 · 热盖阻塞 · 光学采集", Category: "手稿结构"},
+		{Kind: "group_mastermix", Title: "Master Mix 配液", Subtitle: "保留加样顺序 · 模板单孔剥离 · 补水守恒", Category: "计算配制"},
+	}
+}
+
+// DefaultAllBrowserItems returns Wave 1 + Wave 2 + Wave 3 + Wave 4 items.
 func DefaultAllBrowserItems() []ComponentBrowserItem {
 	out := DefaultWave1BrowserItems()
 	out = append(out, DefaultWave2BrowserItems()...)
 	out = append(out, DefaultWave3BrowserItems()...)
+	out = append(out, DefaultWave4BrowserItems()...)
 	return out
 }
 
@@ -261,6 +272,27 @@ func renderComponentThumb(tok tokens.Tokens, kind string) {
 				x := r.X + 10 + float32(cl)*28
 				p.Fill(ui.Rect{X: x, Y: r.Y + 8, W: 22, H: 24}, tok.Text, 2)
 				p.Fill(ui.Rect{X: x + 10, Y: r.Y + 26, W: 8, H: 2}, tok.Canvas, 1)
+			}
+		case "gel_lanes":
+			for ln := 0; ln < 4; ln++ {
+				x := r.X + 10 + float32(ln)*22
+				p.Fill(ui.Rect{X: x, Y: r.Y + 7, W: 16, H: 26}, mist, 2)
+				p.Fill(ui.Rect{X: x + 2, Y: r.Y + 13 + float32((ln*5)%12), W: 12, H: 3}, tok.Accent, 1)
+			}
+		case "wb_membrane_cut":
+			p.Fill(ui.Rect{X: r.X + 10, Y: r.Y + 7, W: r.W - 20, H: 26}, tok.Surface, 3)
+			p.Border(ui.Rect{X: r.X + 10, Y: r.Y + 7, W: r.W - 20, H: 26}, tok.BorderStrong, 1, 3)
+			p.Line(r.X+8, r.Y+20, r.X+r.W-8, r.Y+20, 1.5, tok.Danger)
+			p.Fill(ui.Rect{X: r.X + 26, Y: r.Y + 12, W: 36, H: 3}, tok.Text, 1)
+			p.Fill(ui.Rect{X: r.X + 26, Y: r.Y + 25, W: 28, H: 3}, tok.Text, 1)
+		case "thermocycler":
+			pt := (&ui.Path{}).MoveTo(r.X+10, r.Y+28).LineTo(r.X+28, r.Y+10).LineTo(r.X+46, r.Y+10).LineTo(r.X+60, r.Y+22).LineTo(r.X+82, r.Y+22).LineTo(r.X+96, r.Y+14)
+			p.StrokePath(pt, 1.8, tok.Accent)
+		case "group_mastermix":
+			for rw := 0; rw < 3; rw++ {
+				y := r.Y + 9 + float32(rw)*9
+				p.Fill(ui.Rect{X: r.X + 10, Y: y, W: 6, H: 5}, tok.Accent, 2)
+				p.Fill(ui.Rect{X: r.X + 20, Y: y + 1, W: r.W - 34, H: 3}, mid, 1.5)
 			}
 		default:
 			for row := 0; row < 2; row++ {

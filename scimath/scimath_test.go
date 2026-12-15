@@ -24,6 +24,29 @@ func TestConvertAndDimensionalGuards(t *testing.T) {
 	if _, ok, same := Convert(12, "孔", "uL"); ok || same {
 		t.Fatalf("expected 孔 -> uL to be rejected")
 	}
+
+	// Wave 4 strict dimensional separation: kDa vs bp vs mm
+	if v, ok, same := Convert(50, "kDa", "Da"); !ok || !same || math.Abs(v-50000) > 1e-6 {
+		t.Fatalf("expected 50 kDa -> 50000 Da, got (%v, %v, %v)", v, ok, same)
+	}
+	if v, ok, same := Convert(1.5, "kb", "bp"); !ok || !same || math.Abs(v-1500) > 1e-6 {
+		t.Fatalf("expected 1.5 kb -> 1500 bp, got (%v, %v, %v)", v, ok, same)
+	}
+	if v, ok, same := Convert(25, "mm", "cm"); !ok || !same || math.Abs(v-2.5) > 1e-6 {
+		t.Fatalf("expected 25 mm -> 2.5 cm, got (%v, %v, %v)", v, ok, same)
+	}
+	for _, pair := range [][2]string{
+		{"kDa", "bp"},
+		{"bp", "kDa"},
+		{"kDa", "mm"},
+		{"mm", "kDa"},
+		{"bp", "mm"},
+		{"mm", "bp"},
+	} {
+		if _, ok, same := Convert(10, pair[0], pair[1]); ok || same {
+			t.Fatalf("expected cross-dimension conversion %s -> %s to be rejected", pair[0], pair[1])
+		}
+	}
 }
 
 func TestConvertConcWithMWAndDilutionC1V1(t *testing.T) {

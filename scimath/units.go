@@ -22,8 +22,10 @@ const (
 	DimVolume    Dimension = "volume"    // base: uL
 	DimMass      Dimension = "mass"      // base: ug
 	DimMassConc  Dimension = "mass_conc" // base: ng/mL
-	DimMolarConc Dimension = "molar"     // base: nM
-	DimTime      Dimension = "time"      // base: s
+	DimMolarConc         Dimension = "molar"               // base: nM
+	DimTime              Dimension = "time"                // base: s
+	DimMolecularWeight   Dimension = "molecular_weight"    // base: Da (protein mass, kDa/Da)
+	DimNucleicAcidLength Dimension = "nucleic_acid_length" // base: bp (nucleic acid length, bp/kb)
 )
 
 // NormalizeUnit standardizes micro-sign variants (µ, μ -> u) and trims whitespace.
@@ -92,8 +94,37 @@ func DimensionOf(unit string) (dim Dimension, scale float64, known bool) {
 	case "h", "hr", "hrs":
 		return DimTime, 3600, true
 
+	// Molecular weight (base: Da) - NEVER mix with bp or mm
+	case "Da", "da":
+		return DimMolecularWeight, 1, true
+	case "kDa", "kda":
+		return DimMolecularWeight, 1e3, true
+
+	// Nucleic acid length (base: bp) - NEVER mix with kDa or mm
+	case "bp":
+		return DimNucleicAcidLength, 1, true
+	case "kb", "kbp":
+		return DimNucleicAcidLength, 1e3, true
+
 	default:
 		return DimUnknown, 1, false
+	}
+}
+
+func physicalLengthScaleMM(u string) (float64, bool) {
+	switch strings.ToLower(NormalizeUnit(u)) {
+	case "nm":
+		return 1e-6, true
+	case "um":
+		return 1e-3, true
+	case "mm":
+		return 1, true
+	case "cm":
+		return 10, true
+	case "m":
+		return 1000, true
+	default:
+		return 0, false
 	}
 }
 
@@ -115,6 +146,14 @@ func Convert(val float64, fromUnit, toUnit string) (out float64, ok bool, sameDi
 			return 0, false, false
 		}
 		return val * s1 / s2, true, true
+	}
+	ls1, l1 := physicalLengthScaleMM(fu)
+	ls2, l2 := physicalLengthScaleMM(tu)
+	if l1 && l2 {
+		return val * ls1 / ls2, true, true
+	}
+	if l1 != l2 {
+		return 0, false, false
 	}
 	if k1 != k2 && (fu == "孔" || tu == "孔" || fu == "rpm" || tu == "rpm" || fu == "×g" || tu == "×g") {
 		return 0, false, false

@@ -1,0 +1,209 @@
+package vizui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterCore/scimath"
+	"github.com/LLLin000/AsterUI/tokens"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// MasterMixState drives SC-12 ordered multi-reagent Master Mix planning and step reordering.
+type MasterMixState struct {
+	ID         string
+	Model      asterdoc.MasterMixBlockModel
+	Doc        *asterdoc.Document
+	ReadOnly   bool
+	Rev        *ui.Signal[uint64]
+	OnChange   func()
+}
+
+func (st *MasterMixState) ensureRev() *ui.Signal[uint64] {
+	if st.Rev == nil {
+		st.Rev = ui.NewSignal(uint64(1))
+	}
+	return st.Rev
+}
+
+func (st *MasterMixState) touch(emit bool) {
+	bumpRev(st.ensureRev())
+	if emit && st.OnChange != nil {
+		st.OnChange()
+	}
+}
+
+// RenderMasterMixBlock renders SC-12 inside a surface container.
+func RenderMasterMixBlock(tok tokens.Tokens, st *MasterMixState, mobile bool) ui.Element {
+	if st == nil {
+		return ui.Column()
+	}
+	return ui.Column().Style(
+		s.Width(s.Fill),
+		s.Padding(float32(tok.Spacing12)),
+		s.Radius(float32(tok.PanelRadius)),
+		s.Background(tok.Surface),
+		s.BorderWidth(1),
+		s.BorderColor(tok.BorderSubtle),
+		s.Gap(float32(tok.Spacing12)),
+	).Children(func() {
+		RenderMasterMixContent(tok, st, mobile)
+	})
+}
+
+// RenderMasterMixContent renders SC-12 configuration pills, conservation summary, and ordered pipetting rows.
+func RenderMasterMixContent(tok tokens.Tokens, st *MasterMixState, mobile bool) {
+	if st == nil {
+		return
+	}
+	rev := st.ensureRev()
+	wave1Show(rev, func() {
+		plan, resolvedWells := asterdoc.EvalMasterMixBlock(st.Doc, st.Model)
+
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+			title := st.Model.Title
+			if title == "" {
+				title = "Master Mix 配制清单"
+			}
+			ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+			wave1StatusBadge(tok, fmt.Sprintf("N=%d 反应 · %.1f µL/反应 · 余量 +%.0f%%", plan.ReactionCount, plan.ReactionVolUL, plan.OveragePct), "accent")
+			if len(resolvedWells) > 0 {
+				wave1StatusBadge(tok, fmt.Sprintf("联动容器 %s (%d 孔)", st.Model.TargetRef.ContainerID, len(resolvedWells)), "success")
+			}
+			wave1StatusBadge(tok, fmt.Sprintf("单管母液分装 %.2f µL/孔 (总 %.1f µL)", plan.MasterMixPerWellUL, plan.MasterMixTotalUL), "neutral")
+		})
+
+		if !st.ReadOnly {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				for _, pct := range []float64{5, 10, 15} {
+					p := pct
+					wave1PillKey(tok, fmt.Sprintf("mm-ov:%s:%.0f", st.ID, p), fmt.Sprintf("+%.0f%% 余量", p), st.Model.OveragePct == p, func() {
+						st.Model.OveragePct = p
+						st.touch(true)
+					})
+				}
+				if st.Model.SourceMode != "bound" {
+					wave1PillKey(tok, "mm-n-inc:"+st.ID, "反应数 +4", false, func() {
+						st.Model.ReactionCount += 4
+						st.touch(true)
+					})
+				}
+			})
+		}
+
+		if plan.BlockingErr != "" {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+				s.Radius(float32(tok.ControlRadius)),
+				s.Background(tok.DangerBg),
+				s.BorderWidth(1),
+				s.BorderColor(tok.Danger.Alpha(0.45)),
+			).Children(func() {
+				ui.Text("体积守恒阻断：" + plan.BlockingErr).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.DangerText))
+			})
+		} else if plan.LowVolumeWarn {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+				s.Radius(float32(tok.ControlRadius)),
+				s.Background(tok.WarningBg),
+				s.BorderWidth(1),
+				s.BorderColor(tok.Warning.Alpha(0.45)),
+			).Children(func() {
+				ui.Text("微体积警示：部分组分总加样量 < 2.0 µL，建议先预稀释工作液或提高反应数/余量比例").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.WarningText))
+			})
+		}
+
+		// Preserved user StepOrder table
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Radius(float32(tok.ControlRadius)),
+			s.Background(tok.Canvas),
+			s.BorderWidth(1),
+			s.BorderColor(tok.BorderSubtle),
+		).Children(func() {
+			for idx, r := range plan.Rows {
+				i := idx
+				row := r
+				bg := tok.Canvas
+				if row.ExcludeFromMasterMix {
+					bg = tok.Elevated
+				} else if row.LowVolumeWarn {
+					bg = tok.WarningBg
+				}
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Wrap(true),
+					s.Align(s.Center),
+					s.Gap(float32(tok.Spacing8)),
+					s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+					s.Background(bg),
+				).Children(func() {
+					ui.Text(fmt.Sprintf("%d.", i+1)).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Accent))
+					ui.Text(row.Name).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+					ui.Text(fmt.Sprintf("单反应 %.2f µL", row.PerRxnUL)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
+					if row.ExcludeFromMasterMix {
+						wave1StatusBadge(tok, "单孔单独加入", "warning")
+					} else {
+						tone := "neutral"
+						if row.LowVolumeWarn {
+							tone = "warning"
+						}
+						wave1StatusBadge(tok, fmt.Sprintf("总量 %.2f µL", row.TotalUL), tone)
+					}
+					if row.Note != "" && !mobile {
+						ui.Text(row.Note).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+					}
+					if !st.ReadOnly && len(st.Model.Components) > 1 {
+						if i > 0 {
+							wave1PillKey(tok, fmt.Sprintf("mm-up:%s:%d", st.ID, i), "↑", false, func() {
+								swapMasterMixComponents(&st.Model.Components, row.ID, -1)
+								st.touch(true)
+							})
+						}
+						if i < len(plan.Rows)-1 {
+							wave1PillKey(tok, fmt.Sprintf("mm-dn:%s:%d", st.ID, i), "↓", false, func() {
+								swapMasterMixComponents(&st.Model.Components, row.ID, 1)
+								st.touch(true)
+							})
+						}
+					}
+				})
+				if i < len(plan.Rows)-1 {
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
+				}
+			}
+		})
+	})
+}
+
+func swapMasterMixComponents(comps *[]scimath.MasterMixComponent, id string, delta int) {
+	if comps == nil {
+		return
+	}
+	arr := *comps
+	pos := -1
+	for i := range arr {
+		if arr[i].StepOrder <= 0 {
+			arr[i].StepOrder = i + 1
+		}
+		if strings.TrimSpace(arr[i].ID) == strings.TrimSpace(id) {
+			pos = i
+		}
+	}
+	if pos < 0 {
+		return
+	}
+	target := pos + delta
+	if target < 0 || target >= len(arr) {
+		return
+	}
+	arr[pos], arr[target] = arr[target], arr[pos]
+	for i := range arr {
+		arr[i].StepOrder = i + 1
+	}
+	*comps = arr
+}
