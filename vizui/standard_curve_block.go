@@ -52,7 +52,12 @@ type StandardCurveBlockState struct {
 	EquationText   string
 	Points         []StandardPointSpec
 	Unknowns       []UnknownReadoutSpec
-	ReadOnly       bool
+	ReadOnly         bool
+	Compact          bool
+	Expanded         *ui.Signal[bool]
+	DebugMode        bool
+	HideHeaderToggle bool
+	CompactFooter    func()
 	Rev            *ui.Signal[uint64]
 	OnModelChange  func(string)
 	OnTogglePoint  func(idx int)
@@ -61,6 +66,9 @@ type StandardCurveBlockState struct {
 func (st *StandardCurveBlockState) ensure() {
 	if st.Rev == nil {
 		st.Rev = ui.NewSignal(uint64(1))
+	}
+	if st.Expanded == nil {
+		st.Expanded = ui.NewSignal(false)
 	}
 	if st.Model == "" {
 		st.Model = "ols"
@@ -90,6 +98,9 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 		return ui.Column()
 	}
 	st.ensure()
+	if st.Compact {
+		return renderStandardCurveCompact(tok, st, mobile)
+	}
 	mid, deep, _ := editorialSteelColors(tok)
 
 	// bounds from included/all points + unknowns conc
@@ -160,7 +171,7 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 	).Children(func() {
 		wave1Show(st.Rev, func() {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				title := st.Title
+				title := stripDebugTags(st.Title, st.DebugMode)
 				if title == "" {
 					title = "标准曲线"
 				}
@@ -456,4 +467,167 @@ func toggleStdPoint(st *StandardCurveBlockState, idx int) {
 		st.OnTogglePoint(idx)
 	}
 	bumpRev(st.Rev)
+}
+
+func renderStandardCurveCompact(tok tokens.Tokens, st *StandardCurveBlockState, mobile bool) ui.Element {
+	headerFn := func() compactZoomHeader {
+		title := st.Title
+		if title == "" {
+			title = "标准曲线"
+		}
+		badgeLbl, badgeTone := "待绑定数据", "draft"
+		if len(st.Points) > 0 {
+			if st.Converged {
+				badgeLbl, badgeTone = "已收敛", "success"
+			} else {
+				badgeLbl, badgeTone = "未收敛", "danger"
+			}
+		}
+		sub := strings.ToUpper(st.Model)
+		if st.Metric != "" {
+			sub = st.Metric + " · " + sub
+		}
+		if st.EquationText != "" {
+			sub += " · " + st.EquationText
+		}
+		return compactZoomHeader{
+			Title:            title,
+			Subtitle:         sub,
+			BadgeLabel:       badgeLbl,
+			BadgeTone:        badgeTone,
+			HideHeaderToggle: st.HideHeaderToggle,
+		}
+	}
+
+	return renderCompactZoomCard(
+		tok,
+		"w2-std-compact",
+		st.Rev,
+		headerFn,
+		st.Expanded,
+		st.ReadOnly,
+		func() bool { return st.DebugMode },
+		func() {
+			wave1Show(st.Rev, func() {
+				if len(st.Points) == 0 {
+					ui.Text("尚未录入标准点或绑定 Run 读数").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+					return
+				}
+				if !st.Converged {
+					msg := "模型未收敛"
+					if st.ConvergenceErr != "" {
+						msg += " · " + st.ConvergenceErr
+					}
+					ui.Row().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing8)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.DangerBg), s.BorderWidth(1), s.BorderColor(tok.Danger)).Children(func() {
+						ui.Text(msg).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Bold), s.TextColor(tok.DangerText))
+					})
+				}
+				accepted := (st.HasAcceptedRange != nil && *st.HasAcceptedRange) || (st.HasAcceptedRange == nil && (st.LLOQ > 0 || st.ULOQ > 0))
+				rangeStr := "无合格范围"
+				if accepted {
+					rangeStr = fmt.Sprintf("%s–%s", formatFloatCleanZero(st.LLOQ), formatFloatCleanZero(st.ULOQ))
+					if st.Unit != "" {
+						rangeStr += " " + st.Unit
+					}
+				}
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing16))).Children(func() {
+					compactMetricPair(tok, "R²", fmt.Sprintf("%.4f", st.R2), st.Converged)
+					compactMetricPair(tok, "RMSE", formatFloatCleanZero(st.RMSE), false)
+					compactMetricPair(tok, "定量范围", rangeStr, false)
+					if len(st.Unknowns) > 0 {
+						compactMetricPair(tok, "未知样", fmt.Sprintf("%d 项", len(st.Unknowns)), false)
+					}
+				})
+				// Proportional quantitative dynamic-range bar (LLOQ..ULOQ span)
+				minX, maxX := st.CalibrationMin, st.CalibrationMax
+				if maxX <= minX {
+					for _, p := range st.Points {
+						if p.X > maxX {
+							maxX = p.X
+						}
+						if minX == 0 || p.X < minX {
+							minX = p.X
+						}
+					}
+				}
+				if maxX > minX && accepted {
+					loFrac := (st.LLOQ - minX) / (maxX - minX)
+					hiFrac := (st.ULOQ - minX) / (maxX - minX)
+					if loFrac < 0 {
+						loFrac = 0
+					}
+					if hiFrac > 1 {
+						hiFrac = 1
+					}
+					renderCompactProportionalBar(tok, float32(tok.Spacing8),
+						compactBarSegment{Frac: loFrac, Color: tok.BorderSubtle},
+						compactBarSegment{Frac: hiFrac - loFrac, Color: tok.Accent},
+					)
+				} else {
+					renderCompactProportionalBar(tok, float32(tok.Spacing8), compactBarSegment{Frac: 0})
+				}
+				if len(st.Unknowns) > 0 {
+					limit := len(st.Unknowns)
+					if limit > 3 {
+						limit = 3
+					}
+					for _, u := range st.Unknowns[:limit] {
+						uu := u
+						flag := standardUnknownFlag(uu, st.LLOQ, st.ULOQ)
+						valStr := "—"
+						if uu.Conc != nil {
+							valStr = formatFloatCleanZero(*uu.Conc)
+							if st.Unit != "" {
+								valStr += " " + st.Unit
+							}
+						}
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+							ui.Text(firstNonEmpty(uu.Label, "Unknown")).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+							ui.Text(valStr).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
+							ui.Spacer()
+							if flag == "" {
+								wave1StatusBadge(tok, "量程内", "success")
+							} else if flag == "<LLOQ" {
+								wave1StatusBadge(tok, "<LLOQ", "warning")
+							} else {
+								wave1StatusBadge(tok, flag, "danger")
+							}
+						})
+					}
+				}
+			})
+		},
+		func() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				ui.Text("拟合模型").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				for _, m := range []struct{ id, label string }{{"ols", "OLS"}, {"wls_1_x", "1/x"}, {"wls_1_x2", "1/x²"}, {"4pl", "4PL"}} {
+					mm := m
+					wave1PillKey(tok, "w2-std-compact:model:"+mm.id, mm.label, st.Model == mm.id, func() {
+						st.Model = mm.id
+						if st.OnModelChange != nil {
+							st.OnModelChange(mm.id)
+						}
+						bumpRev(st.Rev)
+					})
+				}
+			})
+			if len(st.Points) > 0 {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+					for i, pt := range st.Points {
+						idx := i
+						p := pt
+						lbl := p.Label
+						if lbl == "" {
+							lbl = formatFloatCleanZero(p.X)
+						}
+						wave1PillKey(tok, fmt.Sprintf("w2-std-compact:pt:%d", idx), lbl, p.isIncluded(), func() {
+							toggleStdPoint(st, idx)
+						})
+					}
+				})
+			}
+			_ = mobile
+		},
+		st.CompactFooter,
+	)
 }

@@ -32,7 +32,12 @@ type CellSeedingBlockState struct {
 	TargetRef    asterdoc.OperationTargetRef
 	ResolveWells func() []asterdoc.PlateWellState
 	OpContext    *asterdoc.PlateOperationContext
-	ReadOnly     bool
+	ReadOnly         bool
+	Compact          bool
+	Expanded         *ui.Signal[bool]
+	DebugMode        bool
+	HideHeaderToggle bool
+	CompactFooter    func()
 	Rev          *ui.Signal[uint64]
 	OnChange     func()
 
@@ -41,6 +46,7 @@ type CellSeedingBlockState struct {
 	squareDraft        *ui.Signal[string]
 	deadDraft          *ui.Signal[string]
 	dilutDraft         *ui.Signal[string]
+	stockConcDraft     *ui.Signal[string]
 	targetCellsDr      *ui.Signal[string]
 	volPerWellDr       *ui.Signal[string]
 	overageDr          *ui.Signal[string]
@@ -54,6 +60,13 @@ type CellSeedingBlockState struct {
 	explicitParseErr   string
 }
 
+func formatOptionalStockConc(v *float64) string {
+	if v == nil || *v <= 0 {
+		return ""
+	}
+	return formatFloatCleanZero(*v)
+}
+
 func NewCellSeedingBlockState(title string, countIn scimath.CellCountInput, seedIn scimath.CellSeedingInput) *CellSeedingBlockState {
 	if strings.TrimSpace(title) == "" {
 		title = "细胞计数与接种"
@@ -63,11 +76,13 @@ func NewCellSeedingBlockState(title string, countIn scimath.CellCountInput, seed
 		Density:            "medium",
 		CountInput:         countIn,
 		SeedingInput:       seedIn,
+		Expanded:           ui.NewSignal(false),
 		Rev:                ui.NewSignal(uint64(1)),
 		bindingRev:         ui.NewSignal(uint64(1)),
 		squareDraft:        ui.NewSignal(formatIntSlice(countIn.SquareCounts)),
 		deadDraft:          ui.NewSignal(formatIntSlice(countIn.DeadCounts)),
 		dilutDraft:         ui.NewSignal(formatFloatClean(countIn.DilutionFactor)),
+		stockConcDraft:     ui.NewSignal(formatOptionalStockConc(seedIn.ActualStockCellsPerML)),
 		targetCellsDr:      ui.NewSignal(formatFloatClean(seedIn.TargetCellsPerWell)),
 		volPerWellDr:       ui.NewSignal(formatFloatClean(seedIn.VolumePerWellUL)),
 		overageDr:          ui.NewSignal(formatFloatCleanZero(seedIn.OveragePct)),
@@ -80,6 +95,9 @@ func (st *CellSeedingBlockState) ensureDrafts() {
 	if st.Rev == nil {
 		st.Rev = ui.NewSignal(uint64(1))
 	}
+	if st.Expanded == nil {
+		st.Expanded = ui.NewSignal(false)
+	}
 	if st.bindingRev == nil {
 		st.bindingRev = ui.NewSignal(uint64(1))
 	}
@@ -91,6 +109,9 @@ func (st *CellSeedingBlockState) ensureDrafts() {
 	}
 	if st.dilutDraft == nil {
 		st.dilutDraft = ui.NewSignal(formatFloatClean(st.CountInput.DilutionFactor))
+	}
+	if st.stockConcDraft == nil {
+		st.stockConcDraft = ui.NewSignal(formatOptionalStockConc(st.SeedingInput.ActualStockCellsPerML))
 	}
 	if st.targetCellsDr == nil {
 		st.targetCellsDr = ui.NewSignal(formatFloatClean(st.SeedingInput.TargetCellsPerWell))
@@ -126,6 +147,7 @@ func (st *CellSeedingBlockState) SyncFromExternal(countIn scimath.CellCountInput
 	st.squareDraft.Set(formatIntSlice(countIn.SquareCounts))
 	st.deadDraft.Set(formatIntSlice(countIn.DeadCounts))
 	st.dilutDraft.Set(formatFloatClean(countIn.DilutionFactor))
+	st.stockConcDraft.Set(formatOptionalStockConc(seedIn.ActualStockCellsPerML))
 	st.targetCellsDr.Set(formatFloatClean(seedIn.TargetCellsPerWell))
 	st.volPerWellDr.Set(formatFloatClean(seedIn.VolumePerWellUL))
 	st.overageDr.Set(formatFloatCleanZero(seedIn.OveragePct))
@@ -315,6 +337,10 @@ func RenderCellSeedingContent(tok tokens.Tokens, st *CellSeedingBlockState, mobi
 		return
 	}
 	st.ensureDrafts()
+	if st.Compact {
+		renderCellSeedingCompact(tok, st, mobile)
+		return
+	}
 	isCompact := func() bool {
 		if st.Rev != nil {
 			_ = st.Rev.Get()
@@ -331,6 +357,278 @@ func RenderCellSeedingContent(tok tokens.Tokens, st *CellSeedingBlockState, mobi
 		func() {
 			renderCellSeedingInner(tok, st, mobile)
 		},
+	)
+}
+
+func cellSeedingConcSource(st *CellSeedingBlockState, countRes scimath.CellCountResult) (float64, string, bool) {
+	if st != nil && st.SeedingInput.ActualStockCellsPerML != nil && *st.SeedingInput.ActualStockCellsPerML > 0 {
+		return *st.SeedingInput.ActualStockCellsPerML, "直接录入", true
+	}
+	if countRes.HasCount && countRes.ViableCellsPerML > 0 {
+		return countRes.ViableCellsPerML, "血球计数测算", true
+	}
+	return 0, "", false
+}
+
+func renderCellSeedingCompact(tok tokens.Tokens, st *CellSeedingBlockState, mobile bool) {
+	headerFn := func() compactZoomHeader {
+		title := strings.TrimSpace(st.Title)
+		if title == "" {
+			title = "细胞计数与接种"
+		}
+		countRes, seedRes, targetWells, targetErr := st.Evaluate()
+		_, _, hasLiveConc := cellSeedingConcSource(st, countRes)
+		badgeLabel, badgeTone := "待实测计数", "draft"
+		if targetErr != "" {
+			badgeLabel, badgeTone = "参数有误", "danger"
+		} else if hasLiveConc {
+			switch seedRes.Readiness {
+			case scimath.OpReadinessReady:
+				badgeLabel, badgeTone = "可执行", "ready"
+			case scimath.OpReadinessInvalidTooDilute:
+				badgeLabel, badgeTone = "浓度不足", "danger"
+			case scimath.OpReadinessInvalidInsufficientStock:
+				badgeLabel, badgeTone = "母液余量不足", "danger"
+			case scimath.OpReadinessInvalidInput:
+				badgeLabel, badgeTone = "参数有误", "danger"
+			}
+		}
+		sub := ""
+		if targetWells > 0 {
+			sub = fmt.Sprintf("%d 孔 · %s cells/孔 · %s/孔 · %.0f%% 余量",
+				targetWells,
+				formatFloatComma(st.SeedingInput.TargetCellsPerWell),
+				formatVolumeSmart(st.SeedingInput.VolumePerWellUL),
+				st.SeedingInput.OveragePct,
+			)
+		}
+		return compactZoomHeader{
+			Title:            title,
+			Subtitle:         sub,
+			BadgeLabel:       badgeLabel,
+			BadgeTone:        badgeTone,
+			IDTag:            st.ID,
+			HideHeaderToggle: st.HideHeaderToggle,
+		}
+	}
+
+	renderCompactZoomBody(
+		tok,
+		"sc14-compact:"+st.ID,
+		st.Rev,
+		headerFn,
+		st.Expanded,
+		st.ReadOnly,
+		func() bool { return st.DebugMode },
+		func() {
+			wave1Show(st.Rev, func() {
+				cRes, sRes, _, errNow := st.Evaluate()
+				conc, srcTag, hasConc := cellSeedingConcSource(st, cRes)
+				if errNow != "" {
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+						s.Radius(float32(tok.ControlRadius)),
+						s.Background(tok.DangerBg),
+						s.BorderWidth(1),
+						s.BorderColor(tok.Danger.Alpha(0.35)),
+					).Children(func() {
+						ui.Text(errNow).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.DangerText))
+					})
+					return
+				}
+
+				if !hasConc || sRes.Readiness == scimath.OpReadinessDraftWaitingCount {
+					// State A: strictly no fabricated stock/media volumes
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing16))).Children(func() {
+						compactMetricPair(tok, "原细胞悬液", "待计算", false)
+						compactMetricPair(tok, "培养基", "待计算", false)
+						compactMetricPair(tok, "总需求细胞", formatFloatComma(sRes.TotalCellsNeeded), false)
+						compactMetricPair(tok, "总混悬液", formatVolumeSmart(sRes.TotalSuspensionUL), false)
+					})
+					renderCompactProportionalBar(tok, float32(tok.Spacing8), compactBarSegment{Frac: 0})
+					ui.Text("等待活细胞浓度或血球计数结果").Style(
+						s.FontSize(float32(tok.TextMeta)),
+						s.TextColor(tok.TextMuted),
+					)
+					return
+				}
+
+				// State B: valid direct live concentration or hemocytometer reading
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+					ui.Text(formatConcScientific(conc)).Style(
+						s.FontSize(float32(tok.TextData)),
+						s.FontWeight(s.Bold),
+						s.FontFeatures("tnum"),
+						s.TextColor(tok.Text),
+					)
+					wave1StatusBadge(tok, srcTag, "neutral")
+					if cRes.ViabilityPct != nil && srcTag == "血球计数测算" {
+						ui.Text(fmt.Sprintf("活率 %.1f%%", *cRes.ViabilityPct)).Style(
+							s.FontSize(float32(tok.TextMeta)),
+							s.FontFeatures("tnum"),
+							s.TextColor(tok.TextMuted),
+						)
+					}
+				})
+
+				if sRes.Readiness != scimath.OpReadinessReady || sRes.StockSuspensionUL == nil || sRes.MediaVolumeUL == nil {
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+						s.Radius(float32(tok.ControlRadius)),
+						s.Background(tok.DangerBg),
+						s.BorderWidth(1),
+						s.BorderColor(tok.Danger.Alpha(0.35)),
+					).Children(func() {
+						ui.Text(sRes.ErrorMsg).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.DangerText))
+					})
+					return
+				}
+
+				frac := 0.0
+				if sRes.TotalSuspensionUL > 0 {
+					frac = *sRes.StockSuspensionUL / sRes.TotalSuspensionUL
+				}
+				renderCompactProportionalBar(tok, float32(tok.Spacing8), compactBarSegment{Frac: frac, Color: tok.Accent})
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing16))).Children(func() {
+					compactMetricPair(tok, "原细胞悬液", formatVolumeSmart(*sRes.StockSuspensionUL), true)
+					compactMetricPair(tok, "培养基", formatVolumeSmart(*sRes.MediaVolumeUL), false)
+					compactMetricPair(tok, "总混悬液", formatVolumeSmart(sRes.TotalSuspensionUL), false)
+				})
+				if sRes.MicroPipetteWarn && len(sRes.Warnings) > 0 {
+					ui.Text("微量移液提醒：" + sRes.Warnings[0]).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.WarningText))
+				}
+			})
+		},
+		func() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				ui.Text("活细胞浓度 (cells/mL)").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				wave1CompactInput("seed-conc:"+st.ID, st.stockConcDraft, "留空则按血球计数", 110, tok, func(raw string) {
+					trimmed := strings.TrimSpace(raw)
+					if trimmed == "" {
+						st.paramParseErr = ""
+						st.SeedingInput.ActualStockCellsPerML = nil
+						bumpRev(st.Rev)
+						if st.OnChange != nil {
+							st.OnChange()
+						}
+						return
+					}
+					v, err := strconv.ParseFloat(trimmed, 64)
+					if err != nil || v <= 0 {
+						st.paramParseErr = "实测原液浓度必须大于 0"
+						bumpRev(st.Rev)
+						return
+					}
+					st.paramParseErr = ""
+					st.SeedingInput.ActualStockCellsPerML = &v
+					bumpRev(st.Rev)
+					if st.OnChange != nil {
+						st.OnChange()
+					}
+				})
+			})
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				ui.Text("各大格活细胞").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				wave1CompactInput("seed-compact-sq:"+st.ID, st.squareDraft, "如 75, 76, 74, 75", 0, tok, func(raw string) {
+					sq, ok := parseIntCSV(raw)
+					if !ok {
+						st.countParseErr = "活细胞计数字段必须为非负整数"
+						bumpRev(st.Rev)
+						return
+					}
+					st.countParseErr = ""
+					st.CountInput.SquareCounts = sq
+					bumpRev(st.Rev)
+					if st.OnChange != nil {
+						st.OnChange()
+					}
+				})
+				ui.Text("稀释倍数").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				wave1CompactInput("seed-compact-dil:"+st.ID, st.dilutDraft, "1", 52, tok, func(raw string) {
+					df, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+					if err != nil || df <= 0 {
+						st.dilutParseErr = "稀释倍数必须大于 0"
+						bumpRev(st.Rev)
+						return
+					}
+					st.dilutParseErr = ""
+					st.CountInput.DilutionFactor = df
+					bumpRev(st.Rev)
+					if st.OnChange != nil {
+						st.OnChange()
+					}
+				})
+			})
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				ui.Text("每孔细胞").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				wave1CompactInput("seed-compact-target:"+st.ID, st.targetCellsDr, "5000", 72, tok, func(raw string) {
+					v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+					if err != nil || v <= 0 {
+						st.paramParseErr = "每孔目标细胞数必须大于 0"
+						bumpRev(st.Rev)
+						return
+					}
+					st.paramParseErr = ""
+					st.SeedingInput.TargetCellsPerWell = v
+					bumpRev(st.Rev)
+					if st.OnChange != nil {
+						st.OnChange()
+					}
+				})
+				ui.Text("单孔体积(µL)").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				wave1CompactInput("seed-compact-vol:"+st.ID, st.volPerWellDr, "100", 58, tok, func(raw string) {
+					v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+					if err != nil || v <= 0 {
+						st.paramParseErr = "单孔接种体积必须大于 0"
+						bumpRev(st.Rev)
+						return
+					}
+					st.paramParseErr = ""
+					st.SeedingInput.VolumePerWellUL = v
+					bumpRev(st.Rev)
+					if st.OnChange != nil {
+						st.OnChange()
+					}
+				})
+				ui.Text("余量(%)").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				wave1CompactInput("seed-compact-overage:"+st.ID, st.overageDr, "10", 48, tok, func(raw string) {
+					v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+					if err != nil || v < 0 {
+						st.paramParseErr = "配制余量百分比不能为负"
+						bumpRev(st.Rev)
+						return
+					}
+					st.paramParseErr = ""
+					st.SeedingInput.OveragePct = v
+					bumpRev(st.Rev)
+					if st.OnChange != nil {
+						st.OnChange()
+					}
+				})
+				if st.effectiveSourceMode() == "manual" {
+					ui.Text("孔数").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+					wave1CompactInput("seed-compact-wells:"+st.ID, st.manualCountDr, "12", 52, tok, func(raw string) {
+						n, ok := parseStrictPositiveInt(raw)
+						if !ok {
+							st.manualParseErr = "目标孔数必须为大于 0 的整数"
+							st.SeedingInput.TargetWellCount = 0
+							bumpRev(st.Rev)
+							return
+						}
+						st.manualParseErr = ""
+						st.SeedingInput.TargetWellCount = n
+						bumpRev(st.Rev)
+						if st.OnChange != nil {
+							st.OnChange()
+						}
+					})
+				}
+			})
+			_ = mobile
+		},
+		st.CompactFooter,
 	)
 }
 
@@ -356,7 +654,7 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 	st.ensureDrafts()
 	density := normalizeDensityTier(st.Density)
 	countRes, seedRes, targetWells, targetErr := st.Evaluate()
-	title := strings.TrimSpace(st.Title)
+	title := stripDebugTags(strings.TrimSpace(st.Title), st.DebugMode)
 	if title == "" {
 		title = "细胞计数与接种"
 	}
@@ -671,32 +969,38 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 				}
 				cRes, _, _, _ := st.Evaluate()
 				ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
-					if !cRes.HasCount {
-						msg := "等待血球计数板读数"
+					conc, srcTag, hasConc := cellSeedingConcSource(st, cRes)
+					if !hasConc {
+						msg := "等待活细胞浓度或血球计数结果"
 						if len(cRes.Warnings) > 0 && len(st.CountInput.SquareCounts) > 0 {
 							msg = strings.Join(cRes.Warnings, "；")
 						}
 						ui.Text(msg).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 					} else {
-						ui.Text(formatConcScientific(cRes.ViableCellsPerML)).Style(
-							s.FontSize(float32(tok.TextBody)),
-							s.FontWeight(s.Bold),
-							s.FontFeatures("tnum"),
-							s.TextColor(tok.Text),
-						)
-						viabText := "活率：未测死细胞"
-						if cRes.ViabilityPct != nil {
-							viabText = fmt.Sprintf("活率 %.1f%%", *cRes.ViabilityPct)
-						} else if len(st.CountInput.DeadCounts) > 0 {
-							viabText = "活率：无有效细胞"
-						}
-						totalText := "总密度：未测"
-						if cRes.TotalCellsPerML != nil {
-							totalText = "总密度 " + formatConcScientific(*cRes.TotalCellsPerML)
-						}
-						ui.Text(viabText+" · "+totalText).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
-						if cRes.LowViabilityWarn {
-							ui.Text("提示：活率低于设定警戒阈值").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.WarningText))
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+							ui.Text(formatConcScientific(conc)).Style(
+								s.FontSize(float32(tok.TextBody)),
+								s.FontWeight(s.Bold),
+								s.FontFeatures("tnum"),
+								s.TextColor(tok.Text),
+							)
+							wave1StatusBadge(tok, srcTag, "neutral")
+						})
+						if cRes.HasCount {
+							viabText := "活率：未测死细胞"
+							if cRes.ViabilityPct != nil {
+								viabText = fmt.Sprintf("活率 %.1f%%", *cRes.ViabilityPct)
+							} else if len(st.CountInput.DeadCounts) > 0 {
+								viabText = "活率：无有效细胞"
+							}
+							totalText := "总密度：未测"
+							if cRes.TotalCellsPerML != nil {
+								totalText = "总密度 " + formatConcScientific(*cRes.TotalCellsPerML)
+							}
+							ui.Text(viabText+" · "+totalText).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
+							if cRes.LowViabilityWarn {
+								ui.Text("提示：活率低于设定警戒阈值").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.WarningText))
+							}
 						}
 					}
 				})
@@ -816,8 +1120,13 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 							ui.Text("微量移液提醒：" + sRes.Warnings[0]).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.WarningText))
 						}
 					case scimath.OpReadinessDraftWaitingCount:
-						ui.Text("细胞悬液 —  +  培养基 —（录入计数后自动算出）").Style(
+						ui.Text("原细胞悬液 待计算 · 培养基 待计算").Style(
 							s.FontSize(float32(tok.TextData)),
+							s.FontWeight(s.Semibold),
+							s.TextColor(tok.TextMuted),
+						)
+						ui.Text("等待活细胞浓度或血球计数结果").Style(
+							s.FontSize(float32(tok.TextMeta)),
 							s.TextColor(tok.TextMuted),
 						)
 					default:

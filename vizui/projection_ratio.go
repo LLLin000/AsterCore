@@ -30,10 +30,7 @@ func editorialSteelColors(tok tokens.Tokens) (mid, deep, mist s.Color) {
 }
 
 func editorialPassColor(tok tokens.Tokens) s.Color {
-	if tok.Dark {
-		return s.Hex("#4ADE80")
-	}
-	return s.Hex("#15803D")
+	return tok.Success
 }
 
 func ratioDenomFromOption(opt string) string {

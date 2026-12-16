@@ -17,11 +17,12 @@ func multiToneColor(tok tokens.Tokens, toneIdx int) s.Color {
 			return toStyleColor(asterviz.EditorialSteelBlue)
 		}
 		return toStyleColor(asterviz.EditorialSteelDeep)
-	case 1: // BSA 10%: sage teal
-		if tok.Dark {
-			return s.Hex("#5D9A89")
+	case 1: // BSA 10%: sage teal / emerald
+		pal := tokens.CategoricalPalette(tok.Dark)
+		if len(pal) > 1 {
+			return pal[1]
 		}
-		return s.Hex("#4B8072")
+		return tok.Success
 	case 2: // Triton X-100 10%: warm amber (trace highlight)
 		return toStyleColor(asterviz.EditorialWarmAmber)
 	default: // ddH2O balance: soft neutral mist

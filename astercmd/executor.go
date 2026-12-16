@@ -280,7 +280,26 @@ func executeSingleOp(source, cmdID string, args map[string]any, plateFormat, exc
 		}
 		stepID := strings.TrimSpace(strArg(args, "step_id"))
 		fmtVal := intArg(args, "format", plateFormat)
-		blk := CleanStarterBlock(doc, firstNonEmptyStr(stepID, "plate"), "plate", fmtVal, excessPct)
+		preset := strings.TrimSpace(strArg(args, "preset"))
+		var blk map[string]any
+		if preset == "slide_rack" || preset == "gel_lanes" || preset == "cryo_box" || preset == "culture_dish" || preset == "animal_cage" {
+			switch preset {
+			case "slide_rack":
+				blk = defaultWave3Preset(doc, firstNonEmptyStr(stepID, "plate"), "slide_rack")
+			case "gel_lanes":
+				blk = defaultWave4Preset(doc, firstNonEmptyStr(stepID, "plate"), "gel_lanes")
+			default:
+				blk = defaultWave6Preset(doc, firstNonEmptyStr(stepID, "plate"), preset)
+			}
+			if nextSrc, ensureErr := ensurePlateGroupsDeclared(source, doc, blk); ensureErr == nil && nextSrc != "" && nextSrc != source {
+				source = nextSrc
+				if reparsed, pErr := asterdoc.Parse(source); pErr == nil {
+					doc = reparsed
+				}
+			}
+		} else {
+			blk = CleanStarterBlock(doc, firstNonEmptyStr(stepID, "plate"), "plate", fmtVal, excessPct)
+		}
 		if title := strings.TrimSpace(strArg(args, "title")); title != "" {
 			blk["title"] = title
 		}
@@ -522,7 +541,34 @@ func executeSingleOp(source, cmdID string, args map[string]any, plateFormat, exc
 			return "", "", "", "", &CommandError{Code: "INVALID_ARGS", Message: "kind 为必填"}
 		}
 		stepID := strings.TrimSpace(strArg(args, "step_id"))
-		blk := CleanStarterBlock(doc, firstNonEmptyStr(stepID, kind), kind, plateFormat, excessPct)
+		preset := strings.TrimSpace(strArg(args, "preset"))
+		var blk map[string]any
+		if (kind == "calculator" && preset == "group_mastermix") ||
+			(kind == "attachment" && preset == "wb_membrane_cut") ||
+			(kind == "timer" && preset == "thermocycler") {
+			blk = defaultWave4Preset(doc, firstNonEmptyStr(stepID, kind), preset)
+		} else if (kind == "data_table" && (preset == "allocation_matrix" || preset == "factorial_matrix" || preset == "aliquot_transfer" || preset == "group_compare")) ||
+			(kind == "subflow" && preset == "workflow_dag") ||
+			(kind == "checklist" && preset == "qc_gate") ||
+			(kind == "timer" && preset == "schedule_calendar") {
+			if preset == "allocation_matrix" {
+				blk = defaultWave3Preset(doc, firstNonEmptyStr(stepID, kind), preset)
+			} else {
+				blk = defaultWave5Preset(doc, firstNonEmptyStr(stepID, kind), preset)
+			}
+		} else if (kind == "data_table" && (preset == "randomization_blinding" || preset == "reagent_budget" || preset == "multilayer_stack")) ||
+			(kind == "calculator" && (preset == "centrifuge_calc" || preset == "molarity_calc")) ||
+			(kind == "attachment" && preset == "quantitative_canvas") ||
+			(kind == "figure" && preset == "conceptual_schematic") {
+			blk = defaultWave6Preset(doc, firstNonEmptyStr(stepID, kind), preset)
+		} else if kind == "calculator" && preset != "" {
+			blk = defaultExtendedCalculatorPreset(doc, firstNonEmptyStr(stepID, kind), preset)
+		} else if (kind == "timer" && preset == "proportional_timeline") ||
+			(kind == "attachment" && preset == "image_compare") {
+			blk = defaultWave3Preset(doc, firstNonEmptyStr(stepID, kind), preset)
+		} else {
+			blk = CleanStarterBlock(doc, firstNonEmptyStr(stepID, kind), kind, plateFormat, excessPct)
+		}
 		if title := strings.TrimSpace(strArg(args, "title")); title != "" {
 			blk["title"] = title
 		}
@@ -1186,4 +1232,139 @@ func firstNonEmptyStr(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func ensurePlateGroupsDeclared(source string, doc *asterdoc.Document, plateBlk map[string]any) (string, error) {
+	if doc == nil || plateBlk == nil {
+		return source, nil
+	}
+	groupIDs := []string{}
+	switch rg := plateBlk["groups"].(type) {
+	case map[string]any:
+		for gid := range rg {
+			groupIDs = append(groupIDs, gid)
+		}
+	case map[string][]string:
+		for gid := range rg {
+			groupIDs = append(groupIDs, gid)
+		}
+	}
+	if len(groupIDs) == 0 {
+		return source, nil
+	}
+	declared := map[string]bool{}
+	for _, g := range doc.GroupList() {
+		if g.ID != "" {
+			declared[g.ID] = true
+		}
+	}
+	// Derive biological n per group from distinct sample IDs bound to wells/lanes (never count Marker or blanks as biological n).
+	groupSampleSets := map[string]map[string]bool{}
+	rawSamplesAny, _ := plateBlk["samples"].(map[string]any)
+	rawSamplesStr, _ := plateBlk["samples"].(map[string]string)
+	sampleForSlot := func(slot string) string {
+		if rawSamplesStr != nil {
+			if v := strings.TrimSpace(rawSamplesStr[slot]); v != "" {
+				return v
+			}
+		}
+		if rawSamplesAny != nil {
+			if v, ok := rawSamplesAny[slot].(string); ok {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	}
+	collectGroupSamples := func(gid string, slots []string) {
+		if groupSampleSets[gid] == nil {
+			groupSampleSets[gid] = map[string]bool{}
+		}
+		for _, sl := range slots {
+			if sid := sampleForSlot(sl); sid != "" {
+				groupSampleSets[gid][sid] = true
+			}
+		}
+	}
+	switch rg := plateBlk["groups"].(type) {
+	case map[string]any:
+		for gid, v := range rg {
+			var slots []string
+			switch arr := v.(type) {
+			case []any:
+				for _, x := range arr {
+					slots = append(slots, fmt.Sprint(x))
+				}
+			case []string:
+				slots = arr
+			}
+			collectGroupSamples(gid, slots)
+		}
+	case map[string][]string:
+		for gid, slots := range rg {
+			collectGroupSamples(gid, slots)
+		}
+	}
+	var missing []map[string]any
+	for _, gid := range groupIDs {
+		if strings.TrimSpace(gid) == "" || declared[gid] {
+			continue
+		}
+		role := "treatment"
+		name := gid
+		lower := strings.ToLower(gid)
+		if strings.Contains(lower, "ctrl") || strings.Contains(lower, "neg") || lower == "ntc" {
+			role = "negative_control"
+			if lower == "ntc" {
+				name = "NTC"
+			} else {
+				name = "No-Primary Control"
+			}
+		} else if strings.EqualFold(gid, "marker") {
+			role = "standard"
+			name = "Marker"
+		} else if strings.EqualFold(gid, "control") {
+			role = "control"
+			name = "Control"
+		}
+		indN := len(groupSampleSets[gid])
+		if role == "standard" {
+			indN = 0
+		} else if indN == 0 {
+			indN = 1
+		}
+		missing = append(missing, map[string]any{
+			"id":                gid,
+			"name":              name,
+			"role":              role,
+			"independent_n":     indN,
+			"technical_repeats": 1,
+		})
+	}
+	if len(missing) == 0 {
+		return source, nil
+	}
+	if gtMod, owner := findGroupTable(doc, ""); gtMod != nil {
+		rows := anySliceCopy(gtMod.Data["rows"])
+		for _, r := range missing {
+			rows = append(rows, r)
+		}
+		props := map[string]any{"rows": rows}
+		if owner != "" {
+			return asterdoc.UpdateStepBlockInSource(source, owner, gtMod.ID, props)
+		}
+		return doc.UpdateModule(gtMod.ID, props)
+	}
+	rowsAny := make([]any, 0, len(missing))
+	for _, r := range missing {
+		rowsAny = append(rowsAny, r)
+	}
+	gtBlk := map[string]any{
+		"kind":   "group_table",
+		"id":     asterdoc.EnsureUniqueBlockID(doc, "grp-rack"),
+		"schema": 1,
+		"title":  "实验分组",
+		"rows":   rowsAny,
+	}
+	next, _, err := asterdoc.InsertTopLevelModuleInSource(source, -1, gtBlk)
+	return next, err
 }

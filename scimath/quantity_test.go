@@ -72,3 +72,34 @@ func TestParseAndFormatQuantity(t *testing.T) {
 		t.Fatalf("got %q", s)
 	}
 }
+
+func TestCellsUnitSupport(t *testing.T) {
+	// Cell seeding expression (B5 T24/T25): cells, cells/well, cells/mL, cells/uL
+	q, err := EvalQuantity("(48 wells * 10000 cells/well * (1 + 10%)) / (1000000 cells/mL)", nil)
+	if err != nil {
+		t.Fatalf("EvalQuantity cells seeding failed: %v", err)
+	}
+	s, err := q.Format("uL")
+	if err != nil || s != "528 uL" {
+		t.Fatalf("expected 528 uL, got %q (err=%v)", s, err)
+	}
+
+	q2, err := EvalQuantity("5000 cells + 3000 cells", nil)
+	if err != nil {
+		t.Fatalf("EvalQuantity cells sum failed: %v", err)
+	}
+	if s2, err := q2.Format("cells"); err != nil || s2 != "8000 cells" {
+		t.Fatalf("expected 8000 cells, got %q (err=%v)", s2, err)
+	}
+
+	if _, err := EvalQuantity("5000 cells + 10 mL", nil); err == nil {
+		t.Fatal("expected dimensional mismatch between cells and mL")
+	}
+
+	if c, ok, same := Convert(1e6, "cells/mL", "cells/uL"); !ok || !same || c != 1000 {
+		t.Fatalf("expected 1e6 cells/mL -> 1000 cells/uL, got (%v, %v, %v)", c, ok, same)
+	}
+	if _, ok, same := Convert(5000, "cells", "uL"); ok || same {
+		t.Fatal("expected cells -> uL conversion rejection")
+	}
+}

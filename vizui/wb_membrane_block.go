@@ -3,6 +3,7 @@ package vizui
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
@@ -127,9 +128,9 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 		for _, b := range st.Model.MarkerBands {
 			marks = append(marks, asterdoc.GelLadderBand{Size: b.KDa, Unit: "kDa", Rf: b.Rf})
 		}
-		memH := float32(160)
+		memH := float32(236)
 		if mobile {
-			memH = 140
+			memH = 216
 		}
 		ui.Box().Style(
 			s.Width(s.Fill),
@@ -139,47 +140,129 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 			s.BorderWidth(1),
 			s.BorderColor(tok.BorderSubtle),
 		).Draw(func(p *ui.Painter, r ui.Rect) {
-				leftW := float32(68)
-				mx := r.X + leftW
-				mw := r.W - leftW - 14
-				my := r.Y + 14
-				mh := r.H - 28
-				if mw <= 40 || mh <= 40 {
-					return
-				}
-				p.Fill(ui.Rect{X: mx, Y: my, W: mw, H: mh}, tok.Surface, 4)
-				p.Border(ui.Rect{X: mx, Y: my, W: mw, H: mh}, tok.BorderStrong, 1, 4)
+			leftW := float32(68)
+			mx := r.X + leftW
+			mw := r.W - leftW - 12
+			my := r.Y + 14
+			mh := r.H - 28
+			if mw <= 80 || mh <= 48 {
+				return
+			}
+			p.Fill(ui.Rect{X: mx, Y: my, W: mw, H: mh}, tok.Surface, 4)
+			p.Border(ui.Rect{X: mx, Y: my, W: mw, H: mh}, tok.BorderStrong, 1, 4)
 
-				for _, b := range st.Model.MarkerBands {
-					by := my + float32(b.Rf)*mh
-					p.Fill(ui.Rect{X: mx + 6, Y: by - 2, W: 26, H: 4}, tok.Accent, 2)
+			// Reserve dedicated non-overlapping columns:
+			// [Marker lane] | [Target band region] | [Right annotation rail with vertical relaxation]
+			annotW := float32(195)
+			if mobile || mw < 340 {
+				annotW = mw * 0.48
+			}
+			if annotW > mw-76 {
+				annotW = mw * 0.45
+			}
+			bandX0 := mx + 40
+			bandW := mw - 40 - annotW - 14
+			if bandW < 28 {
+				bandW = 28
+			}
+			labelX := bandX0 + bandW + 14
+
+			// 1. Marker bands + non-overlapping left kDa ticks
+			lineH := float32(tok.TextMeta) + 2
+			lastMarkerY := float32(-1e6)
+			sortedBands := append([]asterdoc.WBLadderBand(nil), st.Model.MarkerBands...)
+			sort.Slice(sortedBands, func(i, j int) bool { return sortedBands[i].Rf < sortedBands[j].Rf })
+			for _, b := range sortedBands {
+				by := my + float32(b.Rf)*mh
+				p.Fill(ui.Rect{X: mx + 6, Y: by - 2, W: 26, H: 4}, tok.Accent, 2)
+				if by-lastMarkerY >= lineH {
 					ts := p.ShapeText(fmt.Sprintf("%.0f kDa", b.KDa), s.FontSize(float32(tok.TextMeta)), 0)
-					p.Text(ts, r.X+6, by-7, tok.TextMuted)
-				}
-				for _, tgt := range st.Model.Targets {
-					if rf, ok := asterdoc.LogRfFromSize(marks, tgt.ExpectedKDa); ok {
-						by := my + float32(rf)*mh
-						p.Fill(ui.Rect{X: mx + 44, Y: by - 2, W: mw - 110, H: 4}, tok.Text, 2)
-						lbl := fmt.Sprintf("%s (%.0f kDa · %s)", tgt.Protein, tgt.ExpectedKDa, tgt.HostSpecies)
-						ts := p.ShapeText(lbl, s.FontSize(float32(tok.TextMeta)), 0)
-						p.Text(ts, mx+mw-175, by-13, tok.TextMuted)
+					ty := by - float32(ts.Height)*0.5
+					if ty < r.Y+2 {
+						ty = r.Y + 2
 					}
+					if ty+float32(ts.Height) > r.Y+r.H-2 {
+						ty = r.Y + r.H - 2 - float32(ts.Height)
+					}
+					p.Text(ts, r.X+6, ty, tok.TextMuted)
+					lastMarkerY = by
 				}
-				for _, cut := range st.Model.CutLines {
-					if rf, ok := asterdoc.LogRfFromSize(marks, cut.CutKDa); ok {
-						cy := my + float32(rf)*mh
-						col := tok.Warning
-						for _, tgt := range st.Model.Targets {
-							if math.Abs(cut.CutKDa-tgt.ExpectedKDa) < 5.0 {
-								col = tok.Danger
-								break
-							}
+			}
+
+			type memAnnot struct {
+				rawY   float32
+				label  string
+				col    s.Color
+				placed float32
+			}
+			var annots []memAnnot
+
+			// 2. Target bands (center lane) + collect right annotations
+			for _, tgt := range st.Model.Targets {
+				if rf, ok := asterdoc.LogRfFromSize(marks, tgt.ExpectedKDa); ok {
+					by := my + float32(rf)*mh
+					p.Fill(ui.Rect{X: bandX0, Y: by - 2, W: bandW, H: 4}, tok.Text, 2)
+					lbl := fmt.Sprintf("%s (%.0f kDa · %s)", tgt.Protein, tgt.ExpectedKDa, tgt.HostSpecies)
+					if mobile {
+						lbl = fmt.Sprintf("%s (%.0f kDa)", tgt.Protein, tgt.ExpectedKDa)
+					}
+					annots = append(annots, memAnnot{rawY: by, label: lbl, col: tok.Text})
+				}
+			}
+
+			// 3. Cut lines across membrane + collect right annotations
+			for _, cut := range st.Model.CutLines {
+				if rf, ok := asterdoc.LogRfFromSize(marks, cut.CutKDa); ok {
+					cy := my + float32(rf)*mh
+					col := tok.Warning
+					for _, tgt := range st.Model.Targets {
+						if math.Abs(cut.CutKDa-tgt.ExpectedKDa) < 5.0 {
+							col = tok.Danger
+							break
 						}
-						p.Line(mx-4, cy, mx+mw+4, cy, 2, col)
-						ts := p.ShapeText(fmt.Sprintf("✂ %.0f kDa", cut.CutKDa), s.FontSize(float32(tok.TextMeta)), 0)
-						p.Text(ts, mx+42, cy+2, col)
+					}
+					p.Line(mx-4, cy, bandX0+bandW+6, cy, 2, col)
+					annots = append(annots, memAnnot{
+						rawY:  cy,
+						label: fmt.Sprintf("✂ %.0f kDa", cut.CutKDa),
+						col:   col,
+					})
+				}
+			}
+
+			// 4. Deterministic vertical relaxation for right-rail labels so none overlap
+			if len(annots) > 0 {
+				sort.SliceStable(annots, func(i, j int) bool {
+					return annots[i].rawY < annots[j].rawY
+				})
+				minStep := float32(tok.TextMeta) + 5
+				minTop := my + 2
+				maxBot := my + mh - lineH
+				for i := range annots {
+					y := annots[i].rawY - lineH*0.5
+					if y < minTop {
+						y = minTop
+					}
+					if i > 0 && y < annots[i-1].placed+minStep {
+						y = annots[i-1].placed + minStep
+					}
+					annots[i].placed = y
+				}
+				if last := len(annots) - 1; annots[last].placed > maxBot {
+					annots[last].placed = maxBot
+					for i := last - 1; i >= 0; i-- {
+						if annots[i].placed > annots[i+1].placed-minStep {
+							annots[i].placed = annots[i+1].placed - minStep
+						}
 					}
 				}
+				for _, a := range annots {
+					ts := p.ShapeText(a.label, s.FontSize(float32(tok.TextMeta)), 0)
+					cyLabel := a.placed + float32(ts.Height)*0.5
+					p.Line(bandX0+bandW+4, a.rawY, labelX-4, cyLabel, 1, a.col.Alpha(0.55))
+					p.Text(ts, labelX, a.placed, a.col)
+				}
+			}
 		})
 
 		// Per-strip list: target proteins, antibody host, Reprobe toggle, and >2MiB ECL capture status

@@ -16,46 +16,30 @@ type markerVisualPalette struct {
 }
 
 func resolveMarkerPalette(tok tokens.Tokens, toneIdx int) markerVisualPalette {
+	pal := tokens.CategoricalPalette(tok.Dark)
+	pick := func(i int, fallback s.Color) s.Color {
+		if len(pal) > i {
+			return pal[i]
+		}
+		return fallback
+	}
+	fillMix := float32(0.14)
+	if tok.Dark {
+		fillMix = 0.20
+	}
+	var dot s.Color
 	switch toneIdx % 3 {
-	case 1: // Sage teal
-		if tok.Dark {
-			return markerVisualPalette{
-				Fill:   s.Hex("#1A2F2A"),
-				Border: s.Hex("#4B8072"),
-				Dot:    s.Hex("#78B3A2"),
-			}
-		}
-		return markerVisualPalette{
-			Fill:   s.Hex("#E6F2EE"),
-			Border: s.Hex("#89B8AA"),
-			Dot:    s.Hex("#5D9A89"),
-		}
+	case 1: // Sage teal / Emerald
+		dot = pick(1, tok.Success)
 	case 2: // Warm amber
-		if tok.Dark {
-			return markerVisualPalette{
-				Fill:   s.Hex("#32291B"),
-				Border: s.Hex("#9B7E4F"),
-				Dot:    s.Hex("#CFA96E"),
-			}
-		}
-		return markerVisualPalette{
-			Fill:   s.Hex("#F5EFE4"),
-			Border: s.Hex("#C7AE84"),
-			Dot:    s.Hex("#A88955"),
-		}
-	default: // Slate blue
-		if tok.Dark {
-			return markerVisualPalette{
-				Fill:   s.Hex("#1E2C3A"),
-				Border: s.Hex("#4F6F8A"),
-				Dot:    s.Hex("#7BA4C7"),
-			}
-		}
-		return markerVisualPalette{
-			Fill:   s.Hex("#E8EFF5"),
-			Border: s.Hex("#94B0C7"),
-			Dot:    s.Hex("#6D93B3"),
-		}
+		dot = pick(2, tok.Warning)
+	default: // Slate blue / Cobalt
+		dot = pick(0, tok.Accent)
+	}
+	return markerVisualPalette{
+		Fill:   tok.Surface.Mix(dot, fillMix),
+		Border: dot.Alpha(0.65),
+		Dot:    dot,
 	}
 }
 

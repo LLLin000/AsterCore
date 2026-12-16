@@ -128,6 +128,45 @@ func wave1GroupSwatch(tok tokens.Tokens, role string, colorIdx int) s.Color {
 	return pal[idx]
 }
 
+// WellRoleColor returns the registered scientific palette color for a well role
+// (sample | standard | ntc | blank | positive_control | negative_control | vehicle).
+func WellRoleColor(tok tokens.Tokens, role string) s.Color {
+	pal := tokens.CategoricalPalette(tok.Dark)
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "blank", "edge_pbs":
+		return tok.TextMuted.Alpha(0.42)
+	case "vehicle":
+		return tok.BorderStrong
+	case "standard":
+		if len(pal) > 3 {
+			return pal[3]
+		}
+		return tok.Accent
+	case "ntc", "negative_control":
+		if len(pal) > 4 {
+			return pal[4]
+		}
+		return tok.Danger
+	case "positive_control":
+		if len(pal) > 1 {
+			return pal[1]
+		}
+		return tok.Success
+	default:
+		if len(pal) > 0 {
+			return pal[0]
+		}
+		return tok.Accent
+	}
+}
+
+func contrastInkOnFill(tok tokens.Tokens) s.Color {
+	if tok.Dark {
+		return tok.Text
+	}
+	return tok.Surface
+}
+
 // RenderPairedReplicateDots renders paired biological-unit clusters of technical-replicate dots,
 // shared across AsterCore/vizui and AsterLab/mygo-run experimental group rows.
 func RenderPairedReplicateDots(tok tokens.Tokens, indN, techR int, col s.Color) {

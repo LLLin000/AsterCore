@@ -124,9 +124,9 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 		for _, stage := range st.Model.Stages {
 			flatSteps = append(flatSteps, stage.Steps...)
 		}
-		profH := float32(138)
+		profH := float32(168)
 		if mobile {
-			profH = 124
+			profH = 152
 		}
 		ui.Box().Style(
 			s.Width(s.Fill),
@@ -136,59 +136,153 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 			s.BorderWidth(1),
 			s.BorderColor(tok.BorderSubtle),
 		).Draw(func(p *ui.Painter, r ui.Rect) {
-				if len(flatSteps) == 0 {
-					return
-				}
-				padX := float32(18)
-				plotX := r.X + padX
-				plotW := r.W - padX*2
-				plotY := r.Y + 18
-				plotH := r.H - 36
-				if plotW <= 30 || plotH <= 30 {
-					return
-				}
-				tempY := func(tempC float64) float32 {
-					clamped := math.Max(0, math.Min(100, tempC))
-					return plotY + plotH - float32(clamped/100.0)*plotH
-				}
-				// Heated lid dashed-style reference line
-				lidY := plotY + 2
-				p.Line(plotX, lidY, plotX+plotW, lidY, 1, tok.BorderStrong)
-				lidTs := p.ShapeText(fmt.Sprintf("Lid %.0f°C", st.Model.LidTempC), s.FontSize(float32(tok.TextMeta)), 0)
-				p.Text(lidTs, plotX+4, r.Y+3, tok.TextMuted)
+			if len(flatSteps) == 0 {
+				return
+			}
+			padX := float32(14)
+			plotX := r.X + padX
+			plotW := r.W - padX*2
+			plotY := r.Y + 26
+			plotH := r.H - 48
+			if plotW <= 30 || plotH <= 30 {
+				return
+			}
+			tempY := func(tempC float64) float32 {
+				clamped := math.Max(0, math.Min(100, tempC))
+				return plotY + plotH - float32(clamped/100.0)*plotH
+			}
+			// Heated lid reference line
+			lidY := plotY - 4
+			p.Line(plotX, lidY, plotX+plotW, lidY, 1, tok.BorderStrong)
+			lidTs := p.ShapeText(fmt.Sprintf("Lid %.0f°C", st.Model.LidTempC), s.FontSize(float32(tok.TextMeta)), 0)
+			p.Text(lidTs, plotX+2, r.Y+4, tok.TextMuted)
 
-				stepW := plotW / float32(len(flatSteps))
-				path := &ui.Path{}
-				for idx, step := range flatSteps {
-					sx := plotX + float32(idx)*stepW
-					ex := sx + stepW - 4
-					sy := tempY(step.TempC)
-					if idx == 0 {
-						path.MoveTo(sx, sy)
-					} else {
-						path.LineTo(sx, sy)
+			stepW := plotW / float32(len(flatSteps))
+			path := &ui.Path{}
+			type placedRect struct {
+				x0, y0, x1, y1 float32
+			}
+			var placed []placedRect
+			overlaps := func(a placedRect) bool {
+				for _, b := range placed {
+					if a.x0 < b.x1+4 && a.x1+4 > b.x0 && a.y0 < b.y1+2 && a.y1+2 > b.y0 {
+						return true
 					}
-					path.LineTo(ex, sy)
-
-					lbl := fmt.Sprintf("%.0f°C", step.TempC)
-					if !step.InfiniteHold {
-						lbl = fmt.Sprintf("%.0f°C·%ds", step.TempC, step.DurationSec)
-					}
-					if step.PlateRead {
-						lbl += " [读]"
-					}
-					col := tok.Text
-					if step.PlateRead {
-						col = tok.Accent
-					}
-					ts := p.ShapeText(lbl, s.FontSize(float32(tok.TextMeta)), 0)
-					labelY := sy - 14
-					if labelY < r.Y+14 {
-						labelY = sy + 4
-					}
-					p.Text(ts, sx+2, labelY, col)
 				}
-				p.StrokePath(path, 2.2, tok.Accent)
+				return false
+			}
+			type stepLabelItem struct {
+				tempLine string
+				durLine  string
+				single   string
+				sx       float32
+				ex       float32
+				sy       float32
+				col      s.Color
+				read     bool
+			}
+			items := make([]stepLabelItem, 0, len(flatSteps))
+			for idx, step := range flatSteps {
+				sx := plotX + float32(idx)*stepW
+				ex := sx + stepW - 4
+				sy := tempY(step.TempC)
+				if idx == 0 {
+					path.MoveTo(sx, sy)
+				} else {
+					path.LineTo(sx, sy)
+					p.Line(sx-2, plotY, sx-2, plotY+plotH, 1, tok.BorderSubtle.Alpha(0.5))
+				}
+				path.LineTo(ex, sy)
+
+				dur := "∞"
+				if !step.InfiniteHold {
+					dur = fmt.Sprintf("%ds", step.DurationSec)
+				}
+				tempStr := fmt.Sprintf("%.0f°C", step.TempC)
+				single := tempStr + "·" + dur
+				if step.PlateRead {
+					single += " [读]"
+					dur += "·读"
+				}
+				col := tok.Text
+				if step.PlateRead {
+					col = tok.Accent
+				}
+				items = append(items, stepLabelItem{
+					tempLine: tempStr,
+					durLine:  dur,
+					single:   single,
+					sx:       sx,
+					ex:       ex,
+					sy:       sy,
+					col:      col,
+					read:     step.PlateRead,
+				})
+			}
+			p.StrokePath(path, 2.2, tok.Accent)
+
+			for _, it := range items {
+				cx := (it.sx + it.ex) * 0.5
+				if it.read {
+					p.Fill(ui.Rect{X: cx - 3, Y: it.sy - 3, W: 6, H: 6}, tok.Accent, 3)
+				}
+				singleTs := p.ShapeText(it.single, s.FontSize(float32(tok.TextMeta)), 0)
+				twoLines := float32(singleTs.Width) > (it.ex-it.sx)+2
+				var w, h float32
+				l1 := singleTs
+				l2 := singleTs
+				if twoLines {
+					l1 = p.ShapeText(it.tempLine, s.FontSize(float32(tok.TextMeta)), 0)
+					l2 = p.ShapeText(it.durLine, s.FontSize(float32(tok.TextMeta)), 0)
+					w = float32(math.Max(float64(l1.Width), float64(l2.Width)))
+					h = float32(l1.Height + l2.Height)
+				} else {
+					w = float32(singleTs.Width)
+					h = float32(singleTs.Height)
+				}
+				tx := cx - w*0.5
+				if tx < plotX {
+					tx = plotX
+				}
+				if tx+w > plotX+plotW {
+					tx = plotX + plotW - w
+				}
+				minY := lidY + 4
+				maxY := r.Y + r.H - h - 2
+				cands := []float32{
+					it.sy - h - 5,
+					it.sy + 6,
+					it.sy - h - float32(tok.TextMeta) - 9,
+					it.sy + float32(tok.TextMeta) + 9,
+				}
+				chosenY := cands[0]
+				if chosenY < minY {
+					chosenY = it.sy + 6
+				}
+				for _, cy := range cands {
+					if cy < minY || cy > maxY {
+						continue
+					}
+					candRect := placedRect{x0: tx, y0: cy, x1: tx + w, y1: cy + h}
+					if !overlaps(candRect) {
+						chosenY = cy
+						break
+					}
+				}
+				if chosenY < minY {
+					chosenY = minY
+				}
+				if chosenY > maxY {
+					chosenY = maxY
+				}
+				placed = append(placed, placedRect{x0: tx, y0: chosenY, x1: tx + w, y1: chosenY + h})
+				if twoLines {
+					p.Text(l1, tx+(w-float32(l1.Width))*0.5, chosenY, it.col)
+					p.Text(l2, tx+(w-float32(l2.Width))*0.5, chosenY+float32(l1.Height), tok.TextMuted)
+				} else {
+					p.Text(singleTs, tx, chosenY, it.col)
+				}
+			}
 		})
 
 		// Stage breakdown rows

@@ -10,19 +10,17 @@ import (
 )
 
 func plateGroupColor(tok tokens.Tokens, toneIdx int) s.Color {
+	pal := tokens.CategoricalPalette(tok.Dark)
 	switch toneIdx % 4 {
 	case 0: // Ctrl: neutral slate
-		if tok.Dark {
-			return s.Hex("#64748B")
-		}
-		return s.Hex("#94A3B8")
+		return tok.TextMuted
 	case 1: // Low: soft steel mist
 		return toStyleColor(asterviz.EditorialSteelLight)
 	case 2: // Mid: steel blue
 		return toStyleColor(asterviz.EditorialSteelBlue)
-	default: // High: deep steel / amber-slate
-		if tok.Dark {
-			return s.Hex("#5D9A89")
+	default: // High: deep steel / emerald
+		if tok.Dark && len(pal) > 1 {
+			return pal[1]
 		}
 		return toStyleColor(asterviz.EditorialSteelDeep)
 	}
@@ -90,7 +88,7 @@ func renderPlateCompact(tok tokens.Tokens, data asterviz.PlateProjectionData, mo
 
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(mobile), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
 			wells := data.Wells
-			ui.Box().Style(s.Width(104), s.Height(64), s.Radius(4), s.Background(tok.Elevated), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle)).Draw(func(p *ui.Painter, r ui.Rect) {
+			ui.Box().Style(s.Width(104), s.Height(64), s.Radius(tok.InnerControlRadius(2)), s.Background(tok.Elevated), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle)).Draw(func(p *ui.Painter, r ui.Rect) {
 				pad := float32(6)
 				cellW := (r.W - pad*2) / 12
 				cellH := (r.H - pad*2) / 8
@@ -202,7 +200,7 @@ func renderPlateGridCore(
 			} else {
 				emptyRing := tok.BorderSubtle
 				if tok.Dark {
-					emptyRing = s.Hex("#475569")
+					emptyRing = tok.BorderStrong
 				}
 				p.Fill(wr, tok.Surface, wellR)
 				p.Border(wr, emptyRing, 1, wellR)

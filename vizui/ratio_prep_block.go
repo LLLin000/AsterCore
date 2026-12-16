@@ -31,9 +31,14 @@ type RatioPrepBlockState struct {
 	TargetRef    asterdoc.OperationTargetRef
 	ResolveWells func() []asterdoc.PlateWellState
 	OpContext    *asterdoc.PlateOperationContext
-	ReadOnly     bool
-	Rev          *ui.Signal[uint64]
-	OnChange     func()
+	ReadOnly         bool
+	Compact          bool
+	Expanded         *ui.Signal[bool]
+	DebugMode        bool
+	HideHeaderToggle bool
+	CompactFooter    func()
+	Rev           *ui.Signal[uint64]
+	OnChange      func()
 
 	bindingRev         *ui.Signal[uint64]
 	ratioDenomDraft    *ui.Signal[string]
@@ -64,6 +69,7 @@ func NewRatioPrepBlockState(title, stockLabel, diluentLabel string, in scimath.R
 		DiluentLabel:       diluentLabel,
 		TotalLabel:         "工作液",
 		Input:              in,
+		Expanded:           ui.NewSignal(false),
 		Rev:                ui.NewSignal(uint64(1)),
 		bindingRev:         ui.NewSignal(uint64(1)),
 		ratioDenomDraft:    ui.NewSignal(formatFloatCleanZero(in.RatioDenom)),
@@ -77,6 +83,9 @@ func NewRatioPrepBlockState(title, stockLabel, diluentLabel string, in scimath.R
 func (st *RatioPrepBlockState) ensureDrafts() {
 	if st.Rev == nil {
 		st.Rev = ui.NewSignal(uint64(1))
+	}
+	if st.Expanded == nil {
+		st.Expanded = ui.NewSignal(false)
 	}
 	if st.bindingRev == nil {
 		st.bindingRev = ui.NewSignal(uint64(1))
@@ -200,6 +209,10 @@ func RenderRatioPrepContent(tok tokens.Tokens, st *RatioPrepBlockState, mobile b
 		return
 	}
 	st.ensureDrafts()
+	if st.Compact {
+		renderRatioPrepCompact(tok, st, mobile)
+		return
+	}
 	isCompact := func() bool {
 		if st.Rev != nil {
 			_ = st.Rev.Get()
@@ -216,6 +229,157 @@ func RenderRatioPrepContent(tok tokens.Tokens, st *RatioPrepBlockState, mobile b
 		func() {
 			renderRatioPrepInner(tok, st, mobile)
 		},
+	)
+}
+
+func renderRatioPrepCompact(tok tokens.Tokens, st *RatioPrepBlockState, mobile bool) {
+	headerFn := func() compactZoomHeader {
+		title := strings.TrimSpace(st.Title)
+		if title == "" {
+			title = "工作液配制"
+		}
+		res, targetCount, _ := st.Evaluate()
+		ratioStr := fmt.Sprintf("1:%s", formatFloatCleanZero(st.Input.RatioDenom))
+		badgeTone := "accent"
+		if !res.Valid {
+			badgeTone = "danger"
+		}
+		unitWord := "孔"
+		if st.effectiveSourceMode() != "manual" {
+			for _, opt := range st.ContainerOptions {
+				if opt.ID == st.TargetRef.ContainerID && opt.Topology == "rack_1d" {
+					unitWord = "区域"
+					break
+				}
+			}
+		}
+		sub := fmt.Sprintf("%d %s · %s/%s · %.0f%% 余量",
+			targetCount, unitWord, formatVolumeSmart(st.Input.VolumePerTargetUL), unitWord, st.Input.OveragePct)
+		if targetCount <= 0 {
+			sub = fmt.Sprintf("%s/%s · %.0f%% 余量", formatVolumeSmart(st.Input.VolumePerTargetUL), unitWord, st.Input.OveragePct)
+		}
+		return compactZoomHeader{
+			Title:            title,
+			Subtitle:         sub,
+			BadgeLabel:       ratioStr,
+			BadgeTone:        badgeTone,
+			IDTag:            st.ID,
+			HideHeaderToggle: st.HideHeaderToggle,
+		}
+	}
+
+	renderCompactZoomBody(
+		tok,
+		"sc11-compact:"+st.ID,
+		st.Rev,
+		headerFn,
+		st.Expanded,
+		st.ReadOnly,
+		func() bool { return st.DebugMode },
+		func() {
+			wave1Show(st.Rev, func() {
+				rNow, _, _ := st.Evaluate()
+				if !rNow.Valid {
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+						s.Radius(float32(tok.ControlRadius)),
+						s.Background(tok.DangerBg),
+						s.BorderWidth(1),
+						s.BorderColor(tok.Danger.Alpha(0.35)),
+					).Children(func() {
+						ui.Text("无效配液比例：" + rNow.ErrorMsg).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.DangerText))
+					})
+					return
+				}
+				frac := 0.0
+				if rNow.TotalVolumeUL > 0 {
+					frac = rNow.StockVolumeUL / rNow.TotalVolumeUL
+				}
+				renderCompactProportionalBar(tok, float32(tok.Spacing8), compactBarSegment{Frac: frac, Color: tok.Accent})
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing16))).Children(func() {
+					compactMetricPair(tok, st.StockLabel, formatVolumeSmart(rNow.StockVolumeUL), true)
+					compactMetricPair(tok, st.DiluentLabel, formatVolumeSmart(rNow.DiluentVolumeUL), false)
+					compactMetricPair(tok, st.TotalLabel, formatVolumeSmart(rNow.TotalVolumeUL), false)
+				})
+				if rNow.MicroPipetteWarn {
+					ui.Text(fmt.Sprintf("微量移液提醒：母液取用量 %s 较小，建议二次稀释", formatVolumeSmart(rNow.StockVolumeUL))).Style(
+						s.FontSize(float32(tok.TextMeta)),
+						s.TextColor(tok.WarningText),
+					)
+				}
+			})
+		},
+		func() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				ui.Text("稀释比例 1 :").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				wave1CompactInput("ratio-compact-denom:"+st.ID, st.ratioDenomDraft, "50", 58, tok, func(raw string) {
+					val, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+					if err != nil || val <= 1 {
+						st.ratioParseErr = "稀释分母必须大于 1"
+						st.Input.RatioDenom = val
+						bumpRev(st.Rev)
+						return
+					}
+					st.ratioParseErr = ""
+					st.Input.RatioDenom = val
+					bumpRev(st.Rev)
+					if st.OnChange != nil {
+						st.OnChange()
+					}
+				})
+				ui.Text("单孔用量(µL)").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				wave1CompactInput("ratio-compact-vol:"+st.ID, st.volTargetDraft, "100", 58, tok, func(raw string) {
+					val, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+					if err != nil || val <= 0 {
+						st.paramParseErr = "单孔用量必须大于 0"
+						bumpRev(st.Rev)
+						return
+					}
+					st.paramParseErr = ""
+					st.Input.VolumePerTargetUL = val
+					bumpRev(st.Rev)
+					if st.OnChange != nil {
+						st.OnChange()
+					}
+				})
+				ui.Text("余量(%)").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				wave1CompactInput("ratio-compact-overage:"+st.ID, st.overageDraft, "10", 48, tok, func(raw string) {
+					val, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+					if err != nil || val < 0 {
+						st.paramParseErr = "配制余量百分比不能为负"
+						bumpRev(st.Rev)
+						return
+					}
+					st.paramParseErr = ""
+					st.Input.OveragePct = val
+					bumpRev(st.Rev)
+					if st.OnChange != nil {
+						st.OnChange()
+					}
+				})
+				if st.effectiveSourceMode() == "manual" {
+					ui.Text("孔数").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+					wave1CompactInput("ratio-compact-wells:"+st.ID, st.manualCountDraft, "12", 52, tok, func(raw string) {
+						n, ok := parseStrictPositiveInt(raw)
+						if !ok {
+							st.manualParseErr = "目标孔数必须为大于 0 的整数"
+							st.Input.TargetCount = 0
+							bumpRev(st.Rev)
+							return
+						}
+						st.manualParseErr = ""
+						st.Input.TargetCount = n
+						bumpRev(st.Rev)
+						if st.OnChange != nil {
+							st.OnChange()
+						}
+					})
+				}
+			})
+			_ = mobile
+		},
+		st.CompactFooter,
 	)
 }
 
@@ -241,7 +405,7 @@ func RenderRatioPrepBlock(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile bool) {
 	st.ensureDrafts()
 	density := normalizeDensityTier(st.Density)
-	title := strings.TrimSpace(st.Title)
+	title := stripDebugTags(strings.TrimSpace(st.Title), st.DebugMode)
 	if title == "" {
 		title = "工作液配制"
 	}

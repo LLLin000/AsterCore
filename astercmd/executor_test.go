@@ -1,6 +1,7 @@
 package astercmd
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -142,6 +143,9 @@ func TestAllSlashInsertCommandsValidateCleanlyOnBlankDoc(t *testing.T) {
 		args := map[string]any{}
 		if entry.CommandID == "block.insert" {
 			args["kind"] = entry.Kind
+			if entry.Preset != "" {
+				args["preset"] = entry.Preset
+			}
 		}
 		if entry.CommandID == "step.create" {
 			args["preset"] = entry.Preset
@@ -158,6 +162,118 @@ func TestAllSlashInsertCommandsValidateCleanlyOnBlankDoc(t *testing.T) {
 		if !res.OK {
 			t.Fatalf("slash %s (%s kind=%s preset=%s) failed on blank doc: %v",
 				entry.Slash, entry.CommandID, entry.Kind, entry.Preset, res.Error)
+		}
+	}
+}
+
+func TestWave3To6PresetsAndSchemas(t *testing.T) {
+	blank := "---\nasterml: \"2.1\"\ntitle: Wave 3-6 预设验证\n---\n\n"
+
+	// Verify registry schemas expose preset fields
+	reg := DefaultRegistry()
+	if desc, ok := reg.Describe("plate.create"); !ok || desc.InputSchema["preset"].Type != "string" {
+		t.Fatalf("plate.create schema should document preset field: %+v", desc)
+	}
+	if desc, ok := reg.Describe("block.insert"); !ok || desc.InputSchema["preset"].Type != "string" {
+		t.Fatalf("block.insert schema should document preset field: %+v", desc)
+	}
+
+	// Verify Wave 3/4/6 plate presets + auto-declared groups
+	for _, preset := range []string{"slide_rack", "gel_lanes", "cryo_box", "culture_dish", "animal_cage"} {
+		res := ExecuteBatch(blank, BatchRequest{
+			Mode: ModeEdit,
+			Operations: []Operation{
+				{CommandID: "plate.create", Args: map[string]any{"preset": preset}},
+			},
+		})
+		if !res.OK {
+			t.Fatalf("plate.create preset=%s failed: %v", preset, res.Error)
+		}
+		doc, err := asterdoc.Parse(res.NextSource)
+		if err != nil {
+			t.Fatalf("plate.create preset=%s produced unparseable doc: %v", preset, err)
+		}
+		if preset == "slide_rack" || preset == "gel_lanes" {
+			if len(doc.GroupList()) == 0 {
+				t.Fatalf("expected ensurePlateGroupsDeclared to declare groups for %s", preset)
+			}
+		}
+	}
+
+	// Verify Wave 4 linked gel -> wb_membrane_cut
+	resGelWB := ExecuteBatch(blank, BatchRequest{
+		Mode: ModeEdit,
+		Operations: []Operation{
+			{CommandID: "plate.create", Args: map[string]any{"preset": "gel_lanes"}},
+			{CommandID: "block.insert", Args: map[string]any{"kind": "attachment", "preset": "wb_membrane_cut"}},
+		},
+	})
+	if !resGelWB.OK {
+		t.Fatalf("linked gel -> wb_membrane_cut batch failed: %v", resGelWB.Error)
+	}
+
+	// Verify Wave 3-6 block.insert presets
+	blockCases := []struct {
+		kind   string
+		preset string
+	}{
+		// Wave 3
+		{"data_table", "allocation_matrix"},
+		{"timer", "proportional_timeline"},
+		{"attachment", "image_compare"},
+		// Wave 4
+		{"calculator", "group_mastermix"},
+		{"attachment", "wb_membrane_cut"},
+		{"timer", "thermocycler"},
+		// Wave 5
+		{"data_table", "factorial_matrix"},
+		{"data_table", "aliquot_transfer"},
+		{"data_table", "group_compare"},
+		{"subflow", "workflow_dag"},
+		{"checklist", "qc_gate"},
+		{"timer", "schedule_calendar"},
+		// Wave 6
+		{"data_table", "randomization_blinding"},
+		{"data_table", "reagent_budget"},
+		{"data_table", "multilayer_stack"},
+		{"calculator", "centrifuge_calc"},
+		{"calculator", "molarity_calc"},
+		{"attachment", "quantitative_canvas"},
+		{"figure", "conceptual_schematic"},
+		// Calculator semantic presets
+		{"calculator", "seeding"},
+		{"calculator", "ratio_dilution"},
+		{"calculator", "serial_dilution"},
+		{"calculator", "standard_curve"},
+		{"calculator", "dose_response"},
+	}
+
+	for _, tc := range blockCases {
+		res := ExecuteBatch(blank, BatchRequest{
+			Mode:        ModeEdit,
+			PlateFormat: 12,
+			ExcessPct:   10,
+			Operations: []Operation{
+				{CommandID: "block.insert", Args: map[string]any{"kind": tc.kind, "preset": tc.preset}},
+			},
+		})
+		if !res.OK {
+			t.Fatalf("block.insert kind=%s preset=%s failed: %v", tc.kind, tc.preset, res.Error)
+		}
+		doc, err := asterdoc.Parse(res.NextSource)
+		if err != nil {
+			t.Fatalf("block.insert kind=%s preset=%s produced invalid AsterML: %v", tc.kind, tc.preset, err)
+		}
+		if tc.kind == "calculator" && (tc.preset == "seeding" || tc.preset == "ratio_dilution" || tc.preset == "serial_dilution" || tc.preset == "standard_curve" || tc.preset == "dose_response") {
+			foundMode := ""
+			for _, m := range doc.Modules {
+				if m.Kind == "calculator" {
+					foundMode = fmt.Sprint(m.Data["mode"])
+				}
+			}
+			if foundMode != tc.preset {
+				t.Fatalf("calculator preset %q produced mode=%q, want %q", tc.preset, foundMode, tc.preset)
+			}
 		}
 	}
 }

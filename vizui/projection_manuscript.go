@@ -84,7 +84,7 @@ func RenderTimelineStrip(
 					if i == 0 {
 						col = toStyleColor(asterviz.EditorialSteelLight)
 						if tok.Dark {
-							col = s.Hex("#475569")
+							col = tok.BorderStrong
 						}
 					} else if i == 1 {
 						col = mid
@@ -94,7 +94,7 @@ func RenderTimelineStrip(
 						lbl := fmt.Sprintf("%s · %s", m.Label, m.DurationText)
 						ts := p.ShapeText(lbl, s.FontSize(float32(tok.TextMeta)), 0)
 						if float32(ts.Width)+10 <= w {
-							p.Text(ts, x+(w-float32(ts.Width))*0.5, barY+(barH-float32(ts.Height))*0.5, s.Hex("#FFFFFF"))
+							p.Text(ts, x+(w-float32(ts.Width))*0.5, barY+(barH-float32(ts.Height))*0.5, contrastInkOnFill(tok))
 						}
 					}
 					cumMin += m.DurationMin
@@ -116,7 +116,7 @@ func RenderTimelineStrip(
 					if i == 0 {
 						col = toStyleColor(asterviz.EditorialSteelLight)
 						if tok.Dark {
-							col = s.Hex("#475569")
+							col = tok.BorderStrong
 						}
 					} else if i == 1 {
 						col = mid

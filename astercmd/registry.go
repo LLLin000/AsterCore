@@ -157,6 +157,7 @@ func buildDefaultRegistry() *Registry {
 				"title":     {Type: "string", Description: "孔板标题"},
 				"format":    {Type: "int", Description: "板型：4 | 6 | 12 | 24 | 48 | 96 | 384", Default: 12},
 				"topology":  {Type: "string", Description: "拓扑：plate | dish | rack_1d | cohort", Default: "plate"},
+				"preset":    {Type: "string", Description: "可选容器预设：slide_rack | gel_lanes | cryo_box | culture_dish | animal_cage"},
 				"step_id":   {Type: "string", Description: "可选：插入到指定步骤内部"},
 				"at_offset": {Type: "int", Description: "可选：顶层插入字节偏移"},
 			},
@@ -204,6 +205,7 @@ func buildDefaultRegistry() *Registry {
 			Description: "在顶层正文或指定步骤内插入任意通用内容模块（param_table / data_table / checklist / timer / calculator / figure / attachment / prose / subflow / group_table / plate）",
 			InputSchema: map[string]FieldSpec{
 				"kind":      {Type: "string", Required: true, Description: "模块类型 kind"},
+				"preset":    {Type: "string", Description: "可选 Wave 3–6 或计算器预设（如 seeding / ratio_dilution / serial_dilution / standard_curve / dose_response / thermocycler / group_mastermix / wb_membrane_cut / allocation_matrix / proportional_timeline / image_compare / factorial_matrix / workflow_dag / aliquot_transfer / qc_gate / schedule_calendar / group_compare / randomization_blinding / centrifuge_calc / molarity_calc / reagent_budget / multilayer_stack / quantitative_canvas / conceptual_schematic）"},
 				"step_id":   {Type: "string", Description: "目标步骤 ID；为空则作为顶层模块插入"},
 				"index":     {Type: "int", Description: "步骤内插入索引，-1 追加到末尾", Default: -1},
 				"at_offset": {Type: "int", Description: "顶层插入字节偏移"},
@@ -405,6 +407,11 @@ func (r *Registry) SlashEntries(contextName string, mode ExecMode) []SlashEntry 
 
 	add(SlashEntry{CommandID: "group.create", Label: "实验分组", Detail: "对照组与处理组定义，联动孔板与数据表", Slash: "/group", Kind: "group_table", SearchTerms: "group fenzu 分组表 对照 处理"}, false)
 	add(SlashEntry{CommandID: "plate.create", Label: "孔板布局", Detail: "可视化排板涂色，自动同步分组与计算器", Slash: "/plate", Kind: "plate", SearchTerms: "plate kongban 孔板 96 12 培养皿 dish"}, false)
+	add(SlashEntry{CommandID: "block.insert", Label: "细胞计数与接种", Detail: "血球计数板实测与孔板接种悬液换算", Slash: "/seeding", Kind: "calculator", Preset: "seeding", SearchTerms: "seeding cell count 细胞计数 接种"}, false)
+	add(SlashEntry{CommandID: "block.insert", Label: "工作液比例配制", Detail: "1:N 比例稀释条与关联孔数配制换算", Slash: "/ratio", Kind: "calculator", Preset: "ratio_dilution", SearchTerms: "ratio dilution 比例 配液 稀释"}, false)
+	add(SlashEntry{CommandID: "block.insert", Label: "连续梯度稀释", Detail: "系列稀释移液梯度与微体积警报", Slash: "/serial", Kind: "calculator", Preset: "serial_dilution", SearchTerms: "serial dilution xili 连续梯度 稀释"}, false)
+	add(SlashEntry{CommandID: "block.insert", Label: "标准曲线拟合与反算", Detail: "标准曲线拟合模型与未知样反算", Slash: "/stdcurve", Kind: "calculator", Preset: "standard_curve", SearchTerms: "stdcurve standard curve biaozhun 标准曲线 拟合"}, false)
+	add(SlashEntry{CommandID: "block.insert", Label: "剂量响应 / IC50 曲线", Detail: "多臂剂量响应与 IC50 收敛守卫", Slash: "/ic50", Kind: "calculator", Preset: "dose_response", SearchTerms: "ic50 dose response jiliang 剂量 IC50"}, false)
 	add(SlashEntry{CommandID: "block.insert", Label: "计算器", Detail: "LaTeX 公式实时配液、稀释与预混计算", Slash: "/calc", Kind: "calculator", SearchTerms: "calc jisuan 计算器 稀释 配液 公式"}, false)
 	add(SlashEntry{CommandID: "block.insert", Label: "计时器", Detail: "倒计时、秒表与多阶段循环提醒", Slash: "/timer", Kind: "timer", SearchTerms: "timer jishi 计时器 孵育 倒计时"}, false)
 	add(SlashEntry{CommandID: "block.insert", Label: "数据表", Detail: "实验读数录入、Excel 粘贴与分组统计", Slash: "/table", Kind: "data_table", SearchTerms: "table data shuju 数据表 读数"}, false)

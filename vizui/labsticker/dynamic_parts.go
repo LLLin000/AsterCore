@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/LLLin000/AsterUI/tokens"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -18,39 +19,26 @@ type LiquidPalette struct {
 	Stroke   style.Color
 }
 
+func makeLiquidPalette(base style.Color) LiquidPalette {
+	light := tokens.LightTokens()
+	return LiquidPalette{
+		Top:      base.Mix(light.Surface, 0.58),
+		Mid:      base,
+		Bottom:   base.Mix(light.Text, 0.24),
+		Meniscus: base.Mix(light.Surface, 0.78),
+		Stroke:   base.Mix(light.Text, 0.34),
+	}
+}
+
 var (
 	// LiquidPBS is a clear ice-blue buffer palette matching BioArt reagent bottles.
-	LiquidPBS = LiquidPalette{
-		Top:      style.Hex("#BAE6FD"),
-		Mid:      style.Hex("#38BDF8"),
-		Bottom:   style.Hex("#0284C7"),
-		Meniscus: style.Hex("#E0F2FE"),
-		Stroke:   style.Hex("#0369A1"),
-	}
+	LiquidPBS = makeLiquidPalette(tokens.GradientRampColor(0.42, false))
 	// LiquidStockBlue is a concentrated royal-blue stock solution palette.
-	LiquidStockBlue = LiquidPalette{
-		Top:      style.Hex("#60A5FA"),
-		Mid:      style.Hex("#2563EB"),
-		Bottom:   style.Hex("#1D4ED8"),
-		Meniscus: style.Hex("#93C5FD"),
-		Stroke:   style.Hex("#1E40AF"),
-	}
+	LiquidStockBlue = makeLiquidPalette(tokens.CategoricalPalette(false)[0])
 	// LiquidDMEM is a phenol-red rose culture media palette.
-	LiquidDMEM = LiquidPalette{
-		Top:      style.Hex("#FECDD3"),
-		Mid:      style.Hex("#FB7185"),
-		Bottom:   style.Hex("#E11D48"),
-		Meniscus: style.Hex("#FFE4E6"),
-		Stroke:   style.Hex("#BE123C"),
-	}
+	LiquidDMEM = makeLiquidPalette(tokens.CategoricalPalette(false)[4])
 	// LiquidAmber is a rich amber LB / broth palette.
-	LiquidAmber = LiquidPalette{
-		Top:      style.Hex("#FDE68A"),
-		Mid:      style.Hex("#F59E0B"),
-		Bottom:   style.Hex("#D97706"),
-		Meniscus: style.Hex("#FEF3C7"),
-		Stroke:   style.Hex("#B45309"),
-	}
+	LiquidAmber = makeLiquidPalette(tokens.CategoricalPalette(false)[2])
 )
 
 // DynamicLiquidOpts controls live liquid height, optional two-tier stock/solvent banding,
@@ -130,7 +118,7 @@ func drawEllipticalMeniscus(p *ui.Painter, cx, y, rx, ry float32, pal LiquidPale
 		QuadTo(cx, y+ry*1.35, cx-rx, y).
 		Close()
 	p.FillPath(m, pal.Meniscus.Alpha(0.95))
-	p.StrokePath(m, 1.3, style.Hex("#FFFFFF").Alpha(0.68))
+	p.StrokePath(m, 1.3, tokens.LightTokens().Surface.Alpha(0.68))
 }
 
 // DrawDynamicVessel renders a 4-layer BioArt laboratory vessel:

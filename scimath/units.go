@@ -26,6 +26,8 @@ const (
 	DimTime              Dimension = "time"                // base: s
 	DimMolecularWeight   Dimension = "molecular_weight"    // base: Da (protein mass, kDa/Da)
 	DimNucleicAcidLength Dimension = "nucleic_acid_length" // base: bp (nucleic acid length, bp/kb)
+	DimCellCount         Dimension = "cell_count"          // base: cells
+	DimCellConc          Dimension = "cell_conc"           // base: cells/mL
 )
 
 // NormalizeUnit standardizes micro-sign variants (µ, μ -> u) and trims whitespace.
@@ -105,6 +107,16 @@ func DimensionOf(unit string) (dim Dimension, scale float64, known bool) {
 		return DimNucleicAcidLength, 1, true
 	case "kb", "kbp":
 		return DimNucleicAcidLength, 1e3, true
+
+	// Cell counts & suspension concentrations
+	case "cell", "cells":
+		return DimCellCount, 1, true
+	case "cells/L", "cells/l", "cell/L", "cell/l":
+		return DimCellConc, 1e-3, true
+	case "cells/mL", "cells/ml", "cell/mL", "cell/ml":
+		return DimCellConc, 1, true
+	case "cells/uL", "cells/ul", "cell/uL", "cell/ul":
+		return DimCellConc, 1e3, true
 
 	default:
 		return DimUnknown, 1, false

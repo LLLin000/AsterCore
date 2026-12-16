@@ -12,7 +12,22 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var markSteelBlue = s.Hex("#477EA8")
+var markSteelBlue = toStyleColor(asterviz.EditorialSteelBlue)
+
+func markMetaFontSize(tok tokens.Tokens) float32 {
+	if tok.TextMeta >= 11 {
+		return float32(tok.TextMeta)
+	}
+	return 11
+}
+
+func markCompactFontSize(tok tokens.Tokens) float32 {
+	sz := tok.TextMeta - 2
+	if sz < 11 {
+		return 11
+	}
+	return float32(sz)
+}
 
 func markText(p *ui.Painter, txt string, x, y, size float32, c s.Color) {
 	if txt != "" {
@@ -336,7 +351,7 @@ func renderSlideAllocationCanvas(tok tokens.Tokens, st *SceneCardState, sc *aste
 		markPanel(tok, canvasH, func(p *ui.Painter, r ui.Rect) {
 			p.Fill(r, tok.Elevated, 8)
 			p.StrokePath(markRectPath(r, 8), 1, tok.BorderSubtle)
-			markText(p, "Selected "+selected, r.X+12, r.Y+18, 10, tok.TextMuted)
+			markText(p, "Selected "+selected, r.X+12, r.Y+18, markCompactFontSize(tok), tok.TextMuted)
 			pad := float32(12)
 			top := r.Y + 28
 			availH := r.H - 28 - 22
@@ -420,7 +435,7 @@ func renderSlideAllocationCanvas(tok tokens.Tokens, st *SceneCardState, sc *aste
 						p.FillPath(markCirclePath(ccx, ccy, rad), palette[m%len(palette)].Alpha(0.55))
 						p.StrokePath(markCirclePath(ccx, ccy, rad), 0.8, palette[m%len(palette)].Alpha(0.85))
 					}
-					markTextCentered(p, fmt.Sprintf("M%d", m+1), rect.X+rect.W/2, rect.Y+rect.H-10, 8, tok.TextMuted)
+					markTextCentered(p, fmt.Sprintf("M%d", m+1), rect.X+rect.W/2, rect.Y+rect.H-10, markCompactFontSize(tok), tok.TextMuted)
 				}
 				if hasControlSlides {
 					sx := slidesX0 + float32(markers)*(slideW+gap)
@@ -431,7 +446,7 @@ func renderSlideAllocationCanvas(tok tokens.Tokens, st *SceneCardState, sc *aste
 					ccy := rect.Y + rect.H*0.42
 					p.FillPath(markCirclePath(ccx, ccy, rect.W*0.14), markSteelBlue.Alpha(0.35))
 					p.StrokePath(markCirclePath(ccx, ccy, rect.W*0.14), 1, markSteelBlue.Alpha(0.8))
-					markTextCentered(p, "Ctrl", rect.X+rect.W/2, rect.Y+rect.H-10, 8, tok.TextMuted)
+					markTextCentered(p, "Ctrl", rect.X+rect.W/2, rect.Y+rect.H-10, markCompactFontSize(tok), tok.TextMuted)
 				}
 				nodeCol := palette[sIdx%len(palette)]
 				if isSel {
@@ -442,9 +457,9 @@ func renderSlideAllocationCanvas(tok tokens.Tokens, st *SceneCardState, sc *aste
 				if isSel {
 					p.StrokePath(markCirclePath(ncx, rowCy, 18), 1.6, markSteelBlue)
 				}
-				markTextCentered(p, smp, ncx, rowCy, 9, s.Hex("#FFFFFF"))
+				markTextCentered(p, smp, ncx, rowCy, markCompactFontSize(tok), contrastInkOnFill(tok))
 			}
-			markText(p, sub, r.X+12, r.Y+r.H-10, 9, tok.TextMuted)
+			markText(p, sub, r.X+12, r.Y+r.H-12, markCompactFontSize(tok), tok.TextMuted)
 		})
 	})
 }
@@ -497,10 +512,10 @@ func renderPlateGridMark(tok tokens.Tokens, comp asterviz.ComponentDecl, sc *ast
 			x0 := r.X + 30
 			y0 := r.Y + 22
 			for c := 0; c != cols; c++ {
-				markTextCentered(p, strconv.Itoa(c+1), x0+cell*(float32(c)+0.5), y0-4, 8, tok.TextMuted)
+				markTextCentered(p, strconv.Itoa(c+1), x0+cell*(float32(c)+0.5), y0-4, markCompactFontSize(tok), tok.TextMuted)
 			}
 			for row := 0; row != rows; row++ {
-				markTextCentered(p, string(rune('A'+row)), r.X+16, y0+cell*(float32(row)+0.5), 8, tok.TextMuted)
+				markTextCentered(p, string(rune('A'+row)), r.X+16, y0+cell*(float32(row)+0.5), markCompactFontSize(tok), tok.TextMuted)
 			}
 			wellR := cell * 0.36
 			for idx := 0; idx != count; idx++ {
@@ -511,9 +526,9 @@ func renderPlateGridMark(tok tokens.Tokens, comp asterviz.ComponentDecl, sc *ast
 				alpha := float32(0.25 + 0.55*markPseudo(idx, col+3))
 				p.FillPath(markCirclePath(cx, cy, wellR), palette[col%len(palette)].Alpha(alpha))
 				p.StrokePath(markCirclePath(cx, cy, wellR), 1, tok.BorderStrong)
-				p.FillPath(markCirclePath(cx-wellR*0.3, cy-wellR*0.3, wellR*0.28), s.Hex("#FFFFFF").Alpha(0.45))
+				p.FillPath(markCirclePath(cx-wellR*0.3, cy-wellR*0.3, wellR*0.28), tok.SpecularRim)
 			}
-			markText(p, sub, r.X+12, r.Y+r.H-8, 9, tok.TextMuted)
+			markText(p, sub, r.X+12, r.Y+r.H-12, markCompactFontSize(tok), tok.TextMuted)
 		})
 	})
 }
@@ -595,7 +610,7 @@ func renderDeclarativeChartMark(tok tokens.Tokens, comp asterviz.ComponentDecl, 
 			p.Fill(r, tok.Elevated, 8)
 			p.StrokePath(markRectPath(r, 8), 1, tok.BorderSubtle)
 			if len(points) == 0 {
-				markTextCentered(p, "No data", r.X+r.W/2, r.Y+r.H/2, 11, tok.TextMuted)
+				markTextCentered(p, "No data", r.X+r.W/2, r.Y+r.H/2, markCompactFontSize(tok), tok.TextMuted)
 				return
 			}
 			left := r.X + 42
@@ -609,7 +624,7 @@ func renderDeclarativeChartMark(tok tokens.Tokens, comp asterviz.ComponentDecl, 
 				frac := float32(gi) / 4
 				gy := bottom - frac*plotH
 				p.Line(left, gy, right, gy, 0.8, tok.BorderSubtle)
-				markTextRight(p, strconv.FormatFloat(scaleMax*float64(frac), 'g', -1, 64), left-4, gy-3, 8, tok.TextMuted)
+				markTextRight(p, strconv.FormatFloat(scaleMax*float64(frac), 'g', -1, 64), left-4, gy-5, markCompactFontSize(tok), tok.TextMuted)
 			}
 			p.Line(left, bottom, right, bottom, 1.4, tok.BorderStrong)
 			p.Line(left, top, left, bottom, 1.4, tok.BorderStrong)
@@ -629,8 +644,8 @@ func renderDeclarativeChartMark(tok tokens.Tokens, comp asterviz.ComponentDecl, 
 					cy := bottom - float32(pt.value/scaleMax)*plotH
 					p.FillPath(markCirclePath(cx, cy, 4), palette[i%len(palette)])
 					p.StrokePath(markCirclePath(cx, cy, 4), 1.4, tok.Surface)
-					markTextCentered(p, strconv.FormatFloat(pt.value, 'g', -1, 64), cx, cy-10, 9, tok.Text)
-					markTextCentered(p, markTruncate(pt.label, 10), cx, bottom+14, 9, tok.TextMuted)
+					markTextCentered(p, strconv.FormatFloat(pt.value, 'g', -1, 64), cx, cy-11, markCompactFontSize(tok), tok.Text)
+					markTextCentered(p, markTruncate(pt.label, 10), cx, bottom+14, markCompactFontSize(tok), tok.TextMuted)
 				}
 			} else {
 				for i, pt := range points {
@@ -642,12 +657,12 @@ func renderDeclarativeChartMark(tok tokens.Tokens, comp asterviz.ComponentDecl, 
 					}
 					rect := ui.Rect{X: cx - bw/2, Y: bottom - h, W: bw, H: h}
 					p.Fill(rect, palette[i%len(palette)], 4)
-					markTextCentered(p, strconv.FormatFloat(pt.value, 'g', -1, 64), cx, rect.Y-6, 9, tok.Text)
-					markTextCentered(p, markTruncate(pt.label, 10), cx, bottom+14, 9, tok.TextMuted)
+					markTextCentered(p, strconv.FormatFloat(pt.value, 'g', -1, 64), cx, rect.Y-8, markCompactFontSize(tok), tok.Text)
+					markTextCentered(p, markTruncate(pt.label, 10), cx, bottom+14, markCompactFontSize(tok), tok.TextMuted)
 				}
 			}
 			if unit != "" {
-				markText(p, unit, left, top-4, 9, tok.TextMuted)
+				markText(p, unit, left, top-6, markCompactFontSize(tok), tok.TextMuted)
 			}
 		})
 	})
@@ -713,15 +728,15 @@ func renderTimelineMark(tok tokens.Tokens, comp asterviz.ComponentDecl, sc *aste
 				frac := float32(qi) / 4
 				gx := x0 + frac*(x1-x0)
 				p.Line(gx, top-6, gx, r.Y+r.H-22, 0.8, tok.BorderSubtle)
-				markTextCentered(p, strconv.Itoa(qi*25), gx, top-12, 8, tok.TextMuted)
+				markTextCentered(p, strconv.Itoa(qi*25), gx, top-14, markCompactFontSize(tok), tok.TextMuted)
 			}
 			for li, lane := range lanes {
 				rowY := top + float32(li)*36
 				cy := rowY + 11
-				markText(p, markTruncate(lane, 12), r.X+10, cy-3, 9, tok.Text)
-				track := ui.Rect{X: x0, Y: cy - 8, W: x1 - x0, H: 16}
-				p.Fill(track, tok.Surface, 8)
-				p.StrokePath(markRectPath(track, 8), 0.9, tok.BorderSubtle)
+				markText(p, markTruncate(lane, 12), r.X+10, cy-5, markCompactFontSize(tok), tok.Text)
+				track := ui.Rect{X: x0, Y: cy - 9, W: x1 - x0, H: 18}
+				p.Fill(track, tok.Surface, 9)
+				p.StrokePath(markRectPath(track, 9), 0.9, tok.BorderSubtle)
 				for seg := 0; seg != 2; seg++ {
 					sFrac := 0.05 + 0.5*markPseudo(li, seg*2+1)
 					if seg == 1 {
@@ -733,23 +748,23 @@ func renderTimelineMark(tok tokens.Tokens, comp asterviz.ComponentDecl, sc *aste
 					}
 					sx := x0 + float32(sFrac)*(x1-x0)
 					ex := x0 + float32(eFrac)*(x1-x0)
-					segRect := ui.Rect{X: sx, Y: cy - 6, W: ex - sx, H: 12}
+					segRect := ui.Rect{X: sx, Y: cy - 7, W: ex - sx, H: 14}
 					col := palette[li%len(palette)]
 					if seg == 1 {
 						col = markSteelBlue
 					}
-					p.Fill(segRect, col.Alpha(0.85), 6)
+					p.Fill(segRect, col.Alpha(0.85), 7)
 					p.FillPath(markCirclePath(sx, cy, 4), tok.Surface)
 					p.StrokePath(markCirclePath(sx, cy, 4), 1.6, col)
 					p.FillPath(markCirclePath(ex, cy, 4), tok.Surface)
 					p.StrokePath(markCirclePath(ex, cy, 4), 1.6, col)
-					if segRect.W > 56 {
-						markText(p, fmt.Sprintf("Step %d", seg+1), sx+7, cy-3, 8, s.Hex("#FFFFFF"))
+					if segRect.W > 64 {
+						markText(p, fmt.Sprintf("Step %d", seg+1), sx+7, cy-5, markCompactFontSize(tok), contrastInkOnFill(tok))
 					}
 				}
-				markTextRight(p, fmt.Sprintf("%d%%", 20+int(60*markPseudo(li, 21))), x1, cy+14, 8, tok.TextMuted)
+				markTextRight(p, fmt.Sprintf("%d%%", 20+int(60*markPseudo(li, 21))), x1, cy+13, markCompactFontSize(tok), tok.TextMuted)
 			}
-			markText(p, sub, r.X+12, r.Y+r.H-8, 9, tok.TextMuted)
+			markText(p, sub, r.X+12, r.Y+r.H-12, markCompactFontSize(tok), tok.TextMuted)
 		})
 	})
 }

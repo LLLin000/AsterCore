@@ -31,18 +31,27 @@ type DoseResponseArm struct {
 }
 
 type DoseResponseBlockState struct {
-	Title        string
-	Mode         string // "dose_response" | "kinetic"
-	XLabel       string
-	YLabel       string
-	Arms         []DoseResponseArm
-	Rev          *ui.Signal[uint64]
-	OnToggleMode func(string)
+	Title         string
+	Mode          string // "dose_response" | "kinetic"
+	XLabel        string
+	YLabel        string
+	Arms          []DoseResponseArm
+	ReadOnly         bool
+	Compact          bool
+	Expanded         *ui.Signal[bool]
+	DebugMode        bool
+	HideHeaderToggle bool
+	CompactFooter    func()
+	Rev           *ui.Signal[uint64]
+	OnToggleMode  func(string)
 }
 
 func (st *DoseResponseBlockState) ensure() {
 	if st.Rev == nil {
 		st.Rev = ui.NewSignal(uint64(1))
+	}
+	if st.Expanded == nil {
+		st.Expanded = ui.NewSignal(false)
 	}
 	if st.Mode == "" {
 		st.Mode = "dose_response"
@@ -78,6 +87,9 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 		return ui.Column()
 	}
 	st.ensure()
+	if st.Compact {
+		return renderDoseResponseCompact(tok, st, mobile)
+	}
 	isDose := st.Mode != "kinetic"
 
 	// bounds
@@ -117,7 +129,7 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 	).Children(func() {
 		wave1Show(st.Rev, func() {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				title := st.Title
+				title := stripDebugTags(st.Title, st.DebugMode)
 				if title == "" {
 					if isDose {
 						title = "剂量–反应"
@@ -325,4 +337,123 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 			}
 		})
 	})
+}
+
+func renderDoseResponseCompact(tok tokens.Tokens, st *DoseResponseBlockState, mobile bool) ui.Element {
+	headerFn := func() compactZoomHeader {
+		isDose := st.Mode != "kinetic"
+		title := st.Title
+		if title == "" {
+			if isDose {
+				title = "剂量–反应"
+			} else {
+				title = "动力学曲线"
+			}
+		}
+		xl := st.XLabel
+		if xl == "" {
+			xl = "浓度"
+		}
+		yl := st.YLabel
+		if yl == "" {
+			yl = "响应"
+		}
+		sub := fmt.Sprintf("%d 组臂 · %s → %s", len(st.Arms), xl, yl)
+		badgeLbl, badgeTone := "待绑定数据", "draft"
+		if len(st.Arms) > 0 {
+			if st.HasNonConverged() {
+				badgeLbl, badgeTone = "部分未收敛", "warning"
+			} else {
+				badgeLbl, badgeTone = "已收敛", "success"
+			}
+		}
+		return compactZoomHeader{
+			Title:            title,
+			Subtitle:         sub,
+			BadgeLabel:       badgeLbl,
+			BadgeTone:        badgeTone,
+			HideHeaderToggle: st.HideHeaderToggle,
+		}
+	}
+
+	return renderCompactZoomCard(
+		tok,
+		"w2-dose-compact",
+		st.Rev,
+		headerFn,
+		st.Expanded,
+		st.ReadOnly,
+		func() bool { return st.DebugMode },
+		func() {
+			wave1Show(st.Rev, func() {
+				isDose := st.Mode != "kinetic"
+				if len(st.Arms) == 0 {
+					ui.Text("尚未录入剂量数据或绑定 Run 读数").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+					return
+				}
+				if st.HasNonConverged() {
+					ui.Row().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing8)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.WarningBg), s.BorderWidth(1), s.BorderColor(tok.Warning)).Children(func() {
+						ui.Text("模型未收敛 · 禁止捏造 IC50").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Bold), s.TextColor(tok.WarningText))
+					})
+				}
+				for _, a := range st.Arms {
+					arm := a
+					col := doseArmColor(tok, arm.ColorIdx)
+					ic50 := arm.IC50Text
+					if isDose && !arm.Converged {
+						ic50 = "未收敛"
+					}
+					if strings.TrimSpace(ic50) == "" {
+						ic50 = "—"
+					}
+					ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+							ui.Box().Style(s.Width(float32(tok.Spacing8)), s.Height(float32(tok.Spacing8)), s.Radius(float32(tok.PillRadius)), s.Background(col), s.NoShrink(true))
+							ui.Text(arm.GroupName).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+							if isDose {
+								ui.Text("IC50 " + ic50).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
+							} else {
+								ui.Text(ic50).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
+							}
+							ui.Spacer()
+							ui.Text(fmt.Sprintf("R² = %.3f", arm.R2)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
+						})
+						r2Frac := arm.R2
+						if r2Frac < 0 {
+							r2Frac = 0
+						}
+						if r2Frac > 1 {
+							r2Frac = 1
+						}
+						if isDose && !arm.Converged {
+							renderCompactProportionalBar(tok, float32(tok.Spacing4)+2, compactBarSegment{Frac: r2Frac, Color: tok.Warning})
+						} else {
+							renderCompactProportionalBar(tok, float32(tok.Spacing4)+2, compactBarSegment{Frac: r2Frac, Color: col})
+						}
+					})
+				}
+			})
+		},
+		func() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				ui.Text("曲线模式").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				wave1PillKey(tok, "w2-dose-compact:mode-dose", "剂量–反应", st.Mode != "kinetic", func() {
+					st.Mode = "dose_response"
+					if st.OnToggleMode != nil {
+						st.OnToggleMode("dose_response")
+					}
+					bumpRev(st.Rev)
+				})
+				wave1PillKey(tok, "w2-dose-compact:mode-kinetic", "动力学", st.Mode == "kinetic", func() {
+					st.Mode = "kinetic"
+					if st.OnToggleMode != nil {
+						st.OnToggleMode("kinetic")
+					}
+					bumpRev(st.Rev)
+				})
+			})
+			_ = mobile
+		},
+		st.CompactFooter,
+	)
 }

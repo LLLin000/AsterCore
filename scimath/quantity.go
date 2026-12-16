@@ -48,7 +48,13 @@ type Quantity struct {
 
 // Coherent with Volume base uL (1e-6 L) and MolarConc base nM (1e-9 mol/L): 1 nM * 1 uL = 1e-15 mol = 1 fmol.
 var amountScales = map[string]float64{"fmol": 1, "pmol": 1e3, "nmol": 1e6, "umol": 1e9, "mmol": 1e12, "mol": 1e15}
-var countUnits = map[string]bool{"well": true, "wells": true, "group": true, "groups": true}
+var countUnits = map[string]bool{
+	"well": true, "wells": true,
+	"group": true, "groups": true,
+	"cell": true, "cells": true,
+	"cells/well": true, "cell/well": true,
+	"cells/wells": true, "cell/wells": true,
+}
 
 func dimOfFamily(d Dimension) Dim {
 	switch d {
@@ -85,6 +91,10 @@ func unitInfo(unit string) (Dim, float64, error) {
 		if dim == DimMassConc {
 			// DimensionOf uses ng/mL (1e-6 ug/uL); rescale to coherent ug/uL.
 			scale *= 1e-6
+		}
+		if dim == DimCellConc {
+			// DimensionOf uses cells/mL (1e-3 cells/uL); rescale to coherent cells/uL.
+			return Dim{Volume: -1}, scale * 1e-3, nil
 		}
 		return dimOfFamily(dim), scale, nil
 	}

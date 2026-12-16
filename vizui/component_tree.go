@@ -679,7 +679,7 @@ func renderCheckbox(tok tokens.Tokens, st *SceneCardState, sc *asterviz.Interact
 	).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			ui.Box().Style(
-				s.Width(16), s.Height(16), s.Radius(3),
+				s.Width(16), s.Height(16), s.Radius(tok.InnerControlRadius(3)),
 				s.Background(boxBg), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle),
 				s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 			).Children(func() {
@@ -816,7 +816,7 @@ func renderLegacyPlateGrid(tok tokens.Tokens, comp asterviz.ComponentDecl, sc *a
 			}
 			ui.Row().Style(s.Gap(4)).Children(func() {
 				for i := rowStart; i < rowEnd; i++ {
-					ui.Box().Style(s.Width(16), s.Height(16), s.Radius(4), s.Background(tok.Surface), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle))
+					ui.Box().Style(s.Width(16), s.Height(16), s.Radius(tok.InnerControlRadius(2)), s.Background(tok.Surface), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle))
 				}
 			})
 		}
@@ -1180,7 +1180,7 @@ func renderGroupStripComp(tok tokens.Tokens, comp asterviz.ComponentDecl, sc *as
 				grp := g
 				col := plateGroupColor(tok, i)
 				ui.Column().Style(s.Grow(1), s.MinWidth(90), s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
-					ui.Box().Style(s.Width(s.Fill), s.Height(8), s.Radius(4), s.Background(col))
+					ui.Box().Style(s.Width(s.Fill), s.Height(8), s.Radius(tok.InnerControlRadius(2)), s.Background(col))
 					ui.Text(grp).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 				})
 			}

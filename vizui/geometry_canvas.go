@@ -10,21 +10,19 @@ import (
 )
 
 func geometryToneColor(tok tokens.Tokens, tone int) s.Color {
+	pal := tokens.CategoricalPalette(tok.Dark)
 	switch tone % 4 {
 	case 0: // Steel blue
 		return toStyleColor(asterviz.EditorialSteelBlue)
 	case 1: // Sage teal
-		if tok.Dark {
-			return s.Hex("#5D9A89")
+		if len(pal) > 1 {
+			return pal[1]
 		}
-		return s.Hex("#4B8072")
+		return tok.Success
 	case 2: // Warm amber
 		return toStyleColor(asterviz.EditorialWarmAmber)
 	default: // Slate
-		if tok.Dark {
-			return s.Hex("#94A3B8")
-		}
-		return s.Hex("#64748B")
+		return tok.TextMuted
 	}
 }
 

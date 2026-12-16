@@ -212,3 +212,40 @@ func TestAnalyzeCCK8MixedSampleIDAndSingleUnitSD(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalyzeQPCRUndetectedAndExcludedGraceful(t *testing.T) {
+	cells := []Cell{
+		{Group: "ctrl", SampleID: "CTRL-1", Gene: "GAPDH", Replicate: 1, Value: ptr(20.0), Status: Raw},
+		{Group: "ctrl", SampleID: "CTRL-1", Gene: "VEGFA", Replicate: 1, Value: ptr(24.0), Status: Raw},
+		{Group: "treat", SampleID: "TREAT-1", Gene: "GAPDH", Replicate: 1, Value: ptr(20.0), Status: Raw},
+		{Group: "treat", SampleID: "TREAT-1", Gene: "VEGFA", Replicate: 1, Value: ptr(22.0), Status: Raw},
+		// Outlier replicate excluded on TREAT-1 must not break or bias mean
+		{Group: "treat", SampleID: "TREAT-1", Gene: "VEGFA", Replicate: 2, Value: ptr(39.5), Status: Excluded},
+		// TREAT-3 has valid GAPDH but VEGFA completely undetected (B5 T30)
+		{Group: "treat", SampleID: "TREAT-3", Gene: "GAPDH", Replicate: 1, Value: ptr(20.0), Status: Raw},
+		{Group: "treat", SampleID: "TREAT-3", Gene: "VEGFA", Replicate: 1, Value: nil, Status: Undetected},
+		// TREAT-4 has all target replicates excluded
+		{Group: "treat", SampleID: "TREAT-4", Gene: "GAPDH", Replicate: 1, Value: ptr(20.5), Status: Raw},
+		{Group: "treat", SampleID: "TREAT-4", Gene: "VEGFA", Replicate: 1, Value: ptr(38.0), Status: Excluded},
+	}
+	res, err := AnalyzeQPCR(cells, "VEGFA", "GAPDH", "CTRL-1", Provenance{BatchID: "b1", EventID: "e1"})
+	if err != nil {
+		t.Fatalf("AnalyzeQPCR failed on undetected/excluded wells: %v", err)
+	}
+	if len(res.Groups) != 4 {
+		t.Fatalf("expected 4 sample groups, got %d: %+v", len(res.Groups), res.Groups)
+	}
+	byID := map[string]QPCRGroup{}
+	for _, g := range res.Groups {
+		byID[g.SampleID] = g
+	}
+	if g := byID["TREAT-1"]; g.Status != "valid" || math.Abs(g.FoldChange-4.0) > 1e-9 || g.Excluded != 1 || g.TargetReplicates != 1 {
+		t.Fatalf("TREAT-1 mismatch: %+v", g)
+	}
+	if g := byID["TREAT-3"]; g.Status != "undetected" || g.Undetected != 1 || g.TargetReplicates != 0 || g.ReferenceReplicates != 1 || g.ReferenceCq != 20.0 || g.FoldChange != 0 {
+		t.Fatalf("TREAT-3 undetected mismatch: %+v", g)
+	}
+	if g := byID["TREAT-4"]; g.Status != "excluded" || g.Excluded != 1 || g.TargetReplicates != 0 || g.ReferenceReplicates != 1 || g.FoldChange != 0 {
+		t.Fatalf("TREAT-4 excluded mismatch: %+v", g)
+	}
+}

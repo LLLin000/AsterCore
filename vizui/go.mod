@@ -15,3 +15,8 @@ require (
 	golang.org/x/text v0.43.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
+
+replace (
+	github.com/LLLin000/AsterCore => ..
+	github.com/LLLin000/AsterUI => ../../AsterUI
+)

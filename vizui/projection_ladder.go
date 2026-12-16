@@ -13,10 +13,10 @@ import (
 func ladderToneColor(tok tokens.Tokens, norm float64) (fill s.Color, text s.Color) {
 	mid, deep, mist := editorialSteelColors(tok)
 	if norm >= 0.72 {
-		return deep, s.Hex("#FFFFFF")
+		return deep, tok.AccentText
 	}
 	if norm >= 0.45 {
-		return mid.Alpha(0.75), s.Hex("#FFFFFF")
+		return mid.Alpha(0.75), contrastInkOnFill(tok)
 	}
 	if norm >= 0.25 {
 		if tok.Dark {

@@ -386,6 +386,9 @@ type QPCRGroup struct {
 	Missing             int
 	Invalid             int
 	Undetected          int
+	Excluded            int
+	Status              string // "valid" | "undetected" | "excluded" | "insufficient"
+	Note                string
 }
 
 type QPCRResult struct {
@@ -406,8 +409,8 @@ func AnalyzeQPCR(cells []Cell, targetGene, referenceGene, calibratorSample strin
 	}
 	type key struct{ sample, gene string }
 	type accum struct {
-		values                       []float64
-		missing, invalid, undetected int
+		values                                 []float64
+		missing, invalid, undetected, excluded int
 	}
 	values := make(map[key]*accum)
 	for _, c := range cells {
@@ -424,6 +427,8 @@ func AnalyzeQPCR(cells []Cell, targetGene, referenceGene, calibratorSample strin
 			a.invalid++
 		case Undetected:
 			a.undetected++
+		case Excluded:
+			a.excluded++
 		case Raw:
 			if c.Value == nil || math.IsNaN(*c.Value) || math.IsInf(*c.Value, 0) {
 				a.invalid++
@@ -447,25 +452,92 @@ func AnalyzeQPCR(cells []Cell, targetGene, referenceGene, calibratorSample strin
 	result := QPCRResult{Provenance: source, ReferenceGene: referenceGene, CalibratorSample: calibratorSample}
 	samples := make(map[string]bool)
 	for k := range values {
-		if k.gene == targetGene {
+		if k.gene == targetGene || k.gene == referenceGene {
 			samples[k.sample] = true
 		}
+	}
+	counts := func(a *accum) (int, int, int, int) {
+		if a == nil {
+			return 0, 0, 0, 0
+		}
+		return a.missing, a.invalid, a.undetected, a.excluded
 	}
 	for sample := range samples {
 		target, hasTarget := get(sample, targetGene)
 		ref, hasRef := get(sample, referenceGene)
+		rawTarget := values[key{sample, targetGene}]
+		rawRef := values[key{sample, referenceGene}]
+		mT, iT, uT, eT := counts(rawTarget)
+		mR, iR, uR, eR := counts(rawRef)
+
 		if !hasTarget || !hasRef {
-			return QPCRResult{}, fmt.Errorf("sample %q lacks valid target or reference Cq", sample)
+			status := "insufficient"
+			var reasons []string
+			if uT > 0 && !hasTarget {
+				status = "undetected"
+				reasons = append(reasons, fmt.Sprintf("%s undetected (%d)", targetGene, uT))
+			} else if eT > 0 && !hasTarget {
+				if status == "insufficient" {
+					status = "excluded"
+				}
+				reasons = append(reasons, fmt.Sprintf("%s excluded (%d)", targetGene, eT))
+			} else if !hasTarget {
+				reasons = append(reasons, fmt.Sprintf("%s lacks valid Cq", targetGene))
+			}
+			if uR > 0 && !hasRef {
+				if status == "insufficient" {
+					status = "undetected"
+				}
+				reasons = append(reasons, fmt.Sprintf("%s undetected (%d)", referenceGene, uR))
+			} else if eR > 0 && !hasRef {
+				if status == "insufficient" {
+					status = "excluded"
+				}
+				reasons = append(reasons, fmt.Sprintf("%s excluded (%d)", referenceGene, eR))
+			} else if !hasRef {
+				reasons = append(reasons, fmt.Sprintf("%s lacks valid Cq", referenceGene))
+			}
+			g := QPCRGroup{
+				SampleID:          sample,
+				TargetGene:        targetGene,
+				CalibratorDeltaCq: calDelta,
+				Missing:           mT + mR,
+				Invalid:           iT + iR,
+				Undetected:        uT + uR,
+				Excluded:          eT + eR,
+				Status:            status,
+				Note:              strings.Join(reasons, "; "),
+			}
+			if hasTarget {
+				g.TargetCq = mean(target.values)
+				g.TargetReplicates = len(target.values)
+			}
+			if hasRef {
+				g.ReferenceCq = mean(ref.values)
+				g.ReferenceReplicates = len(ref.values)
+			}
+			result.Groups = append(result.Groups, g)
+			continue
 		}
 		delta := mean(target.values) - mean(ref.values)
 		dd := delta - calDelta
-		counts := func(a *accum) (int, int, int) { return a.missing, a.invalid, a.undetected }
-		g := QPCRGroup{SampleID: sample, TargetGene: targetGene, TargetCq: mean(target.values), ReferenceCq: mean(ref.values), DeltaCq: delta, CalibratorDeltaCq: calDelta, DeltaDeltaCq: dd, FoldChange: math.Pow(2, -dd), TargetReplicates: len(target.values), ReferenceReplicates: len(ref.values)}
-		g.Missing, g.Invalid, g.Undetected = counts(target)
-		m, i, u := counts(ref)
-		g.Missing += m
-		g.Invalid += i
-		g.Undetected += u
+		g := QPCRGroup{
+			SampleID:            sample,
+			TargetGene:          targetGene,
+			TargetCq:            mean(target.values),
+			ReferenceCq:         mean(ref.values),
+			DeltaCq:             delta,
+			CalibratorDeltaCq:   calDelta,
+			DeltaDeltaCq:        dd,
+			FoldChange:          math.Pow(2, -dd),
+			TargetReplicates:    len(target.values),
+			ReferenceReplicates: len(ref.values),
+			Missing:             mT + mR,
+			Invalid:             iT + iR,
+			Undetected:          uT + uR,
+			Excluded:            eT + eR,
+			Status:              "valid",
+		}
 		result.Groups = append(result.Groups, g)
 	}
 	sortQPCR(result.Groups)
