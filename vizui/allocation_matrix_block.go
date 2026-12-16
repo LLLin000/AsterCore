@@ -238,15 +238,21 @@ func RenderAllocationMatrixContent(tok tokens.Tokens, st *AllocationMatrixBlockS
 			return
 		}
 
-		// Header row with separated KPI badges
+		// Header row with clean title + single KPI badge + quiet inline metadata
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-			if !st.Embedded {
-				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.TextColor(tok.Text))
-			}
-			wave1StatusBadge(tok, fmt.Sprintf("独立样本 n=%d", audit.IndependentSampleCount), "accent")
-			wave1StatusBadge(tok, fmt.Sprintf("检测单元 %d", audit.AssayUnitCount), "neutral")
-			wave1StatusBadge(tok, fmt.Sprintf("独立阴性对照 %d", audit.ControlCount), "warning")
-			ui.Spacer()
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+					if !st.Embedded {
+						ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+					}
+					wave1StatusBadge(tok, fmt.Sprintf("独立样本 n=%d", audit.IndependentSampleCount), "accent")
+				})
+				ui.Text(fmt.Sprintf("检测单元 %d · 独立阴性对照 %d", audit.AssayUnitCount, audit.ControlCount)).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.FontFeatures("tnum"),
+					s.TextColor(tok.TextMuted),
+				)
+			})
 			if !st.ReadOnly && st.Mode == "design" && st.OnSyncSlide != nil {
 				if strings.TrimSpace(st.SyncDiffNotice) != "" {
 					wave1StatusBadge(tok, st.SyncDiffNotice, "warning")
@@ -268,14 +274,13 @@ func RenderAllocationMatrixContent(tok tokens.Tokens, st *AllocationMatrixBlockS
 						s.MinWidth(136),
 						s.Align(s.Center),
 						s.Gap(float32(tok.Spacing8)),
-						s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
-						s.Radius(float32(tok.ControlRadius)),
-						s.Background(tok.Elevated),
-						s.BorderWidth(1),
-						s.BorderColor(tok.BorderSubtle),
+						s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+						s.Radius(tok.InnerPanelRadius(tok.Spacing4)),
+						s.Background(tok.RecessedWell),
+						s.BorderWidth(0),
 					).Children(func() {
 						ui.Box().Style(s.Width(8), s.Height(8), s.Radius(float32(tok.PillRadius)), s.Background(pal.Dot))
-						ui.Text(a.Label).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+						ui.Text(a.Label).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.Text))
 						ui.Spacer()
 						ui.Text(fmt.Sprintf("%d 样本 + %d 对照", nS, nC)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
 					})
@@ -342,7 +347,7 @@ func RenderAllocationMatrixContent(tok tokens.Tokens, st *AllocationMatrixBlockS
 func renderAllocationDesktopMatrix(tok tokens.Tokens, st *AllocationMatrixBlockState) {
 	ui.Column().Style(
 		s.Width(s.Fill),
-		s.Radius(float32(tok.ControlRadius)),
+		s.Radius(tok.InnerPanelRadius(tok.Spacing4)),
 		s.BorderWidth(1),
 		s.BorderColor(tok.BorderSubtle),
 		s.Background(tok.Canvas),
@@ -356,10 +361,10 @@ func renderAllocationDesktopMatrix(tok tokens.Tokens, st *AllocationMatrixBlockS
 			s.Gap(float32(tok.Spacing8)),
 		).Children(func() {
 			ui.Box().Style(s.Width(136), s.NoShrink(true)).Children(func() {
-				ui.Text("独立样本").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted))
+				ui.Text("独立样本").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.TextMuted))
 			})
 			ui.Box().Style(s.Width(96), s.NoShrink(true)).Children(func() {
-				ui.Text("分组").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted))
+				ui.Text("分组").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.TextMuted))
 			})
 			for _, a := range st.Model.Assays {
 				assay := a
@@ -384,7 +389,7 @@ func renderAllocationDesktopMatrix(tok tokens.Tokens, st *AllocationMatrixBlockS
 				s.Gap(float32(tok.Spacing8)),
 			).Children(func() {
 				ui.Box().Style(s.Width(136), s.NoShrink(true)).Children(func() {
-					ui.Text(row.SampleID).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.SingleLine(true))
+					ui.Text(row.SampleID).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Medium), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.SingleLine(true))
 				})
 				ui.Box().Style(s.Width(96), s.NoShrink(true)).Children(func() {
 					grp := row.Group
@@ -398,9 +403,9 @@ func renderAllocationDesktopMatrix(tok tokens.Tokens, st *AllocationMatrixBlockS
 					pal := resolveMarkerPalette(tok, aIdx)
 					assigned := row.Assignments != nil && row.Assignments[assay.Key]
 					cellLabel := "—"
-					bg := tok.Elevated
-					bd := tok.BorderSubtle
+					bg := tok.RecessedWell
 					fg := tok.TextMuted
+					fw := s.Regular
 					if assigned {
 						cellLabel = "● 已分配"
 						if st.Mode == "run" {
@@ -415,8 +420,8 @@ func renderAllocationDesktopMatrix(tok tokens.Tokens, st *AllocationMatrixBlockS
 							}
 						}
 						bg = pal.Fill
-						bd = pal.Border
 						fg = tok.Text
+						fw = s.Medium
 					}
 					btn := ui.ButtonBase().Key(fmt.Sprintf("sc09-cell:%s:%d:%s", st.ID, sIdx, assay.Key)).
 						Label(fmt.Sprintf("%s × %s", row.SampleID, assay.Label)).
@@ -426,13 +431,12 @@ func renderAllocationDesktopMatrix(tok tokens.Tokens, st *AllocationMatrixBlockS
 							s.Height(float32(tok.Spacing24)),
 							s.Radius(float32(tok.ControlRadius)),
 							s.Background(bg),
-							s.BorderWidth(1),
-							s.BorderColor(bd),
+							s.BorderWidth(0),
 							s.Align(s.Center),
 							s.Justify(s.Center),
 						)
 					btn.Children(func() {
-						ui.Text(cellLabel).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(fg), s.SingleLine(true))
+						ui.Text(cellLabel).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(fw), s.TextColor(fg), s.SingleLine(true))
 					})
 					if !st.ReadOnly && (st.Mode == "design" || (st.Mode == "run" && assigned)) {
 						btn.OnClick(func() {
@@ -502,11 +506,10 @@ func renderAllocationMobileCards(tok tokens.Tokens, st *AllocationMatrixBlockSta
 func renderAllocationControlBand(tok tokens.Tokens, st *AllocationMatrixBlockState, audit asterdoc.AllocationAuditSummary, mobile bool) {
 	ui.Column().Style(
 		s.Width(s.Fill),
-		s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
-		s.Radius(float32(tok.ControlRadius)),
-		s.Background(tok.Elevated),
-		s.BorderWidth(1),
-		s.BorderColor(tok.BorderStrong),
+		s.Padding(float32(tok.Spacing12)),
+		s.Radius(tok.InnerPanelRadius(tok.Spacing4)),
+		s.Background(tok.RecessedWell),
+		s.BorderWidth(0),
 		s.Gap(float32(tok.Spacing8)),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {

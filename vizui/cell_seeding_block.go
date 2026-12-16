@@ -32,12 +32,14 @@ type CellSeedingBlockState struct {
 	TargetRef    asterdoc.OperationTargetRef
 	ResolveWells func() []asterdoc.PlateWellState
 	OpContext    *asterdoc.PlateOperationContext
-	ReadOnly         bool
-	Compact          bool
-	Expanded         *ui.Signal[bool]
-	DebugMode        bool
-	HideHeaderToggle bool
-	CompactFooter    func()
+	ReadOnly            bool
+	Compact             bool
+	Expanded            *ui.Signal[bool]
+	DebugMode           bool
+	HideHeaderToggle    bool
+	ReplaceCompactBadge bool
+	CompactHeaderExtra  func()
+	CompactFooter       func()
 	Rev          *ui.Signal[uint64]
 	OnChange     func()
 
@@ -403,12 +405,14 @@ func renderCellSeedingCompact(tok tokens.Tokens, st *CellSeedingBlockState, mobi
 			)
 		}
 		return compactZoomHeader{
-			Title:            title,
-			Subtitle:         sub,
-			BadgeLabel:       badgeLabel,
-			BadgeTone:        badgeTone,
-			IDTag:            st.ID,
-			HideHeaderToggle: st.HideHeaderToggle,
+			Title:               title,
+			Subtitle:            sub,
+			BadgeLabel:          badgeLabel,
+			BadgeTone:           badgeTone,
+			IDTag:               st.ID,
+			HideHeaderToggle:    st.HideHeaderToggle,
+			ReplaceCompactBadge: st.ReplaceCompactBadge,
+			CompactHeaderExtra:  st.CompactHeaderExtra,
 		}
 	}
 
@@ -440,13 +444,13 @@ func renderCellSeedingCompact(tok tokens.Tokens, st *CellSeedingBlockState, mobi
 
 				if !hasConc || sRes.Readiness == scimath.OpReadinessDraftWaitingCount {
 					// State A: strictly no fabricated stock/media volumes
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing16))).Children(func() {
+					renderCompactMetricStrip(tok, func() {
 						compactMetricPair(tok, "原细胞悬液", "待计算", false)
 						compactMetricPair(tok, "培养基", "待计算", false)
 						compactMetricPair(tok, "总需求细胞", formatFloatComma(sRes.TotalCellsNeeded), false)
 						compactMetricPair(tok, "总混悬液", formatVolumeSmart(sRes.TotalSuspensionUL), false)
 					})
-					renderCompactProportionalBar(tok, float32(tok.Spacing8), compactBarSegment{Frac: 0})
+					renderCompactProportionalBar(tok, float32(tok.Spacing8)*0.75, compactBarSegment{Frac: 0})
 					ui.Text("等待活细胞浓度或血球计数结果").Style(
 						s.FontSize(float32(tok.TextMeta)),
 						s.TextColor(tok.TextMuted),
@@ -458,7 +462,7 @@ func renderCellSeedingCompact(tok tokens.Tokens, st *CellSeedingBlockState, mobi
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 					ui.Text(formatConcScientific(conc)).Style(
 						s.FontSize(float32(tok.TextData)),
-						s.FontWeight(s.Bold),
+						s.FontWeight(s.Semibold),
 						s.FontFeatures("tnum"),
 						s.TextColor(tok.Text),
 					)
@@ -490,8 +494,8 @@ func renderCellSeedingCompact(tok tokens.Tokens, st *CellSeedingBlockState, mobi
 				if sRes.TotalSuspensionUL > 0 {
 					frac = *sRes.StockSuspensionUL / sRes.TotalSuspensionUL
 				}
-				renderCompactProportionalBar(tok, float32(tok.Spacing8), compactBarSegment{Frac: frac, Color: tok.Accent})
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing16))).Children(func() {
+				renderCompactProportionalBar(tok, float32(tok.Spacing8)*0.75, compactBarSegment{Frac: frac, Color: tok.Accent})
+				renderCompactMetricStrip(tok, func() {
 					compactMetricPair(tok, "原细胞悬液", formatVolumeSmart(*sRes.StockSuspensionUL), true)
 					compactMetricPair(tok, "培养基", formatVolumeSmart(*sRes.MediaVolumeUL), false)
 					compactMetricPair(tok, "总混悬液", formatVolumeSmart(sRes.TotalSuspensionUL), false)
@@ -731,7 +735,7 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 		}
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			if !st.Embedded {
-				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.TextColor(tok.Text))
+				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			}
 			wave1StatusBadge(tok, badgeLbl, badgeTn)
 			ui.Spacer()

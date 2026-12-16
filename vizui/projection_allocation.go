@@ -74,11 +74,10 @@ func drawDashedRect(p *ui.Painter, r ui.Rect, col s.Color, strokeW float32) {
 }
 
 func drawAssaySlidePill(p *ui.Painter, r ui.Rect, pal markerVisualPalette, selected bool, tok tokens.Tokens) {
-	p.Fill(r, pal.Fill, 4)
+	rad := float32(tok.Spacing4) + 2
+	p.Fill(r, pal.Fill, rad)
 	if selected {
-		p.Border(r, toStyleColor(asterviz.EditorialSteelBlue), 1.6, 4)
-	} else {
-		p.Border(r, pal.Border, 1, 4)
+		p.Border(r, pal.Dot, 1.5, rad)
 	}
 	cy := r.Y + r.H*0.5
 	dotR := float32(3.5)
@@ -86,7 +85,6 @@ func drawAssaySlidePill(p *ui.Painter, r ui.Rect, pal markerVisualPalette, selec
 	x2 := r.X + r.W*0.64
 	p.Fill(ui.Rect{X: x1 - dotR, Y: cy - dotR, W: dotR * 2, H: dotR * 2}, pal.Dot, dotR)
 	p.Fill(ui.Rect{X: x2 - dotR, Y: cy - dotR, W: dotR * 2, H: dotR * 2}, pal.Dot, dotR)
-	_ = tok
 }
 
 // RenderAllocationProjection renders a sample × marker allocation matrix across
@@ -170,7 +168,7 @@ func renderAllocationCompact(tok tokens.Tokens, data asterviz.AllocationMatrixDa
 			ui.Spacer()
 			ui.Text(fmt.Sprintf("%d slides", data.TotalSlides)).Style(
 				s.FontSize(float32(tok.TextData)),
-				s.FontWeight(s.Bold),
+				s.FontWeight(s.Semibold),
 				s.FontFeatures("tnum"),
 				s.TextColor(tok.Text),
 			)
@@ -188,14 +186,13 @@ func renderAllocationCompact(tok tokens.Tokens, data asterviz.AllocationMatrixDa
 					s.Align(s.Center),
 					s.Gap(float32(tok.Spacing8)),
 					s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
-					s.Background(tok.Elevated),
-					s.Radius(float32(tok.ControlRadius)),
-					s.BorderWidth(1),
-					s.BorderColor(tok.BorderSubtle),
+					s.Background(tok.RecessedWell),
+					s.Radius(tok.InnerPanelRadius(tok.Spacing4)),
+					s.BorderWidth(0),
 				).Children(func() {
 					ui.Text(mk.Label).Style(
 						s.FontSize(float32(tok.TextMeta)),
-						s.FontWeight(s.Semibold),
+						s.FontWeight(s.Medium),
 						s.TextColor(tok.Text),
 					)
 					ui.Box().Style(s.Grow(1), s.MinWidth(40), s.Height(14)).Draw(func(p *ui.Painter, r ui.Rect) {
@@ -298,7 +295,7 @@ func renderAllocationMatrixCore(
 							if tok.Dark {
 								col = toStyleColor(asterviz.EditorialSteelLight)
 							}
-							weight = s.Bold
+							weight = s.Semibold
 						}
 						ui.Text(sid).Style(
 							s.FontSize(float32(tok.TextData)),
@@ -386,7 +383,7 @@ func renderAllocationMatrixCore(
 			}
 			ui.Text(totalTxt).Style(
 				s.FontSize(float32(tok.TextBody)),
-				s.FontWeight(s.Bold),
+				s.FontWeight(s.Semibold),
 				s.FontFeatures("tnum"),
 				s.TextColor(tok.Text),
 			)
@@ -420,7 +417,7 @@ func renderAllocationOperate(tok tokens.Tokens, st *SceneCardState, data astervi
 				})
 				ui.Text(fmt.Sprintf("%d", len(data.Samples))).Style(
 					s.FontSize(float32(tok.TextData)),
-					s.FontWeight(s.Bold),
+					s.FontWeight(s.Semibold),
 					s.FontFeatures("tnum"),
 					s.TextColor(tok.Text),
 				)
@@ -443,17 +440,19 @@ func renderAllocationOperate(tok tokens.Tokens, st *SceneCardState, data astervi
 					active := len(data.Markers) == mk
 					bg := tok.Elevated
 					bd := tok.BorderSubtle
+					bw := float32(1)
 					fg := tok.TextMuted
 					if active {
 						bg = mid.Alpha(0.14)
-						bd = mid
+						bd = s.Transparent
+						bw = 0
 						fg = deep
 					}
 					btn := ui.ButtonBase().Style(
 						s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
 						s.Radius(float32(tok.ControlRadius)),
 						s.Background(bg),
-						s.BorderWidth(1),
+						s.BorderWidth(bw),
 						s.BorderColor(bd),
 					)
 					btn.Label(fmt.Sprintf("Markers %d", mk))
@@ -465,7 +464,7 @@ func renderAllocationOperate(tok tokens.Tokens, st *SceneCardState, data astervi
 					btn.Children(func() {
 						ui.Text(fmt.Sprintf("%d", mk)).Style(
 							s.FontSize(float32(tok.TextMeta)),
-							s.FontWeight(s.Semibold),
+							s.FontWeight(s.Medium),
 							s.FontFeatures("tnum"),
 							s.TextColor(fg),
 						)
@@ -475,17 +474,19 @@ func renderAllocationOperate(tok tokens.Tokens, st *SceneCardState, data astervi
 
 			ctrlBg := tok.Elevated
 			ctrlBd := tok.BorderSubtle
+			ctrlBw := float32(1)
 			ctrlFg := tok.TextMuted
 			if data.IncludeControlPerMarker {
 				ctrlBg = mid.Alpha(0.12)
-				ctrlBd = mid
+				ctrlBd = s.Transparent
+				ctrlBw = 0
 				ctrlFg = deep
 			}
 			ctrlBtn := ui.ButtonBase().Style(
 				s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
 				s.Radius(float32(tok.ControlRadius)),
 				s.Background(ctrlBg),
-				s.BorderWidth(1),
+				s.BorderWidth(ctrlBw),
 				s.BorderColor(ctrlBd),
 			)
 			ctrlBtn.Label("Toggle Control Slides")
@@ -501,7 +502,7 @@ func renderAllocationOperate(tok tokens.Tokens, st *SceneCardState, data astervi
 				}
 				ui.Text(lbl).Style(
 					s.FontSize(float32(tok.TextMeta)),
-					s.FontWeight(s.Semibold),
+					s.FontWeight(s.Medium),
 					s.TextColor(ctrlFg),
 				)
 			})

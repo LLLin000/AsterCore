@@ -52,12 +52,14 @@ type StandardCurveBlockState struct {
 	EquationText   string
 	Points         []StandardPointSpec
 	Unknowns       []UnknownReadoutSpec
-	ReadOnly         bool
-	Compact          bool
-	Expanded         *ui.Signal[bool]
-	DebugMode        bool
-	HideHeaderToggle bool
-	CompactFooter    func()
+	ReadOnly            bool
+	Compact             bool
+	Expanded            *ui.Signal[bool]
+	DebugMode           bool
+	HideHeaderToggle    bool
+	ReplaceCompactBadge bool
+	CompactHeaderExtra  func()
+	CompactFooter       func()
 	Rev            *ui.Signal[uint64]
 	OnModelChange  func(string)
 	OnTogglePoint  func(idx int)
@@ -175,7 +177,7 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 				if title == "" {
 					title = "标准曲线"
 				}
-				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.TextColor(tok.Text))
+				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 				if st.Metric != "" {
 					ui.Text(st.Metric).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
 				}
@@ -491,11 +493,13 @@ func renderStandardCurveCompact(tok tokens.Tokens, st *StandardCurveBlockState, 
 			sub += " · " + st.EquationText
 		}
 		return compactZoomHeader{
-			Title:            title,
-			Subtitle:         sub,
-			BadgeLabel:       badgeLbl,
-			BadgeTone:        badgeTone,
-			HideHeaderToggle: st.HideHeaderToggle,
+			Title:               title,
+			Subtitle:            sub,
+			BadgeLabel:          badgeLbl,
+			BadgeTone:           badgeTone,
+			HideHeaderToggle:    st.HideHeaderToggle,
+			ReplaceCompactBadge: st.ReplaceCompactBadge,
+			CompactHeaderExtra:  st.CompactHeaderExtra,
 		}
 	}
 
@@ -530,7 +534,7 @@ func renderStandardCurveCompact(tok tokens.Tokens, st *StandardCurveBlockState, 
 						rangeStr += " " + st.Unit
 					}
 				}
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing16))).Children(func() {
+				renderCompactMetricStrip(tok, func() {
 					compactMetricPair(tok, "R²", fmt.Sprintf("%.4f", st.R2), st.Converged)
 					compactMetricPair(tok, "RMSE", formatFloatCleanZero(st.RMSE), false)
 					compactMetricPair(tok, "定量范围", rangeStr, false)
@@ -559,12 +563,12 @@ func renderStandardCurveCompact(tok tokens.Tokens, st *StandardCurveBlockState, 
 					if hiFrac > 1 {
 						hiFrac = 1
 					}
-					renderCompactProportionalBar(tok, float32(tok.Spacing8),
+					renderCompactProportionalBar(tok, float32(tok.Spacing8)*0.75,
 						compactBarSegment{Frac: loFrac, Color: tok.BorderSubtle},
 						compactBarSegment{Frac: hiFrac - loFrac, Color: tok.Accent},
 					)
 				} else {
-					renderCompactProportionalBar(tok, float32(tok.Spacing8), compactBarSegment{Frac: 0})
+					renderCompactProportionalBar(tok, float32(tok.Spacing8)*0.75, compactBarSegment{Frac: 0})
 				}
 				if len(st.Unknowns) > 0 {
 					limit := len(st.Unknowns)
@@ -582,8 +586,8 @@ func renderStandardCurveCompact(tok tokens.Tokens, st *StandardCurveBlockState, 
 							}
 						}
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-							ui.Text(firstNonEmpty(uu.Label, "Unknown")).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-							ui.Text(valStr).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
+							ui.Text(firstNonEmpty(uu.Label, "Unknown")).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.Text))
+							ui.Text(valStr).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
 							ui.Spacer()
 							if flag == "" {
 								wave1StatusBadge(tok, "量程内", "success")

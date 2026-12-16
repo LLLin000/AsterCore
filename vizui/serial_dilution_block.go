@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/scimath"
+	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -37,12 +38,14 @@ type SerialDilutionBlockState struct {
 	Density        string
 	Steps          []SerialDilutionStepSpec
 	ValidationErr  string
-	ReadOnly         bool
-	Compact          bool
-	Expanded         *ui.Signal[bool]
-	DebugMode        bool
-	HideHeaderToggle bool
-	CompactFooter    func()
+	ReadOnly            bool
+	Compact             bool
+	Expanded            *ui.Signal[bool]
+	DebugMode           bool
+	HideHeaderToggle    bool
+	ReplaceCompactBadge bool
+	CompactHeaderExtra  func()
+	CompactFooter       func()
 	Rev           *ui.Signal[uint64]
 	OnChange      func()
 
@@ -185,10 +188,10 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 				title = "系列稀释"
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.TextColor(tok.Text))
+				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 				ui.Spacer()
 				if st.DilutionFactor > 0 {
-					ui.Text(fmt.Sprintf("1:%s", formatFloatCleanZero(st.DilutionFactor))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+					ui.Text(fmt.Sprintf("1:%s", formatFloatCleanZero(st.DilutionFactor))).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
 				}
 				if st.HasMicroWarn() {
 					wave1StatusBadge(tok, "< 2 µL", "warning")
@@ -196,13 +199,13 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 			})
 
 			if st.ValidationErr != "" {
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.DangerBg), s.BorderWidth(1), s.BorderColor(tok.Danger)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Danger.Alpha(0.10)), s.BorderWidth(0)).Children(func() {
 					ui.Text(st.ValidationErr).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.DangerText))
 				})
 			}
 			if st.HasMicroWarn() {
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.WarningBg), s.BorderWidth(1), s.BorderColor(tok.Warning)).Children(func() {
-					ui.Text("微体积警报 (< 2 µL)").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Bold), s.TextColor(tok.WarningText))
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Warning.Alpha(0.08)), s.BorderWidth(0)).Children(func() {
+					ui.Text("微体积警报 (< 2 µL)").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.WarningText))
 					ui.Text("移液体积过小，误差显著放大，请改用中间稀释。").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.WarningText))
 				})
 			}
@@ -241,17 +244,19 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 							st.DeadVolumeUL = f
 						}
 					})
-					// density pills
-					for _, d := range []string{"micro", "compact", "body", "operate"} {
-						lbl := d
-						wave1PillKey(tok, "w2-serial:density:"+d, lbl, st.Density == d, func() {
-							dd := d
-							st.Density = dd
-							bumpRev(st.Rev)
-							if st.OnChange != nil {
-								st.OnChange()
-							}
-						})
+					if st.DebugMode {
+						// developer density pills
+						for _, d := range []string{"micro", "compact", "body", "operate"} {
+							lbl := d
+							wave1PillKey(tok, "w2-serial:density:"+d, lbl, st.Density == d, func() {
+								dd := d
+								st.Density = dd
+								bumpRev(st.Rev)
+								if st.OnChange != nil {
+									st.OnChange()
+								}
+							})
+						}
 					}
 					wave1PillKey(tok, "w2-serial:include-zero", "含空白", st.IncludeZero, func() {
 						st.IncludeZero = !st.IncludeZero
@@ -265,9 +270,23 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 			if len(st.Steps) == 0 {
 				ui.Text("暂无梯度").Style(s.FontSize(float32(tok.TextBody)), s.TextColor(tok.TextMuted))
 			}
+			nonBlankCount := 0
+			for _, step := range st.Steps {
+				if step.Label != "Blank" {
+					nonBlankCount++
+				}
+			}
+			nonBlankIdx := 0
 			for idx, step := range st.Steps {
 				stp := step
-				_ = idx
+				stepCobaltAlpha := float32(0.90)
+				if stp.Label != "Blank" {
+					if nonBlankCount > 1 {
+						t := float32(nonBlankIdx) / float32(nonBlankCount-1)
+						stepCobaltAlpha = 0.90 - t*(0.90-0.24)
+					}
+					nonBlankIdx++
+				}
 				frac := 0.0
 				if top > 0 && stp.Concentration > 0 {
 					frac = stp.Concentration / top
@@ -286,7 +305,7 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 						if stp.Label == "Blank" {
 							concText = "0 " + st.ConcUnit
 						}
-						ui.Text(concText).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.MinWidth(float32(tok.Spacing48)*2), s.SingleLine(true))
+						ui.Text(concText).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.MinWidth(float32(tok.Spacing48)*2), s.SingleLine(true))
 						if !compact {
 							ui.Text(fmt.Sprintf("移入 %s µL", formatFloatCleanZero(stp.TransferUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
 							ui.Text(fmt.Sprintf("稀释液 %s µL", formatFloatCleanZero(stp.DiluentUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
@@ -300,20 +319,17 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 							wave1StatusBadge(tok, "< 2 µL", "warning")
 						}
 					})
-					// proportional bar
-					ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing12)), s.Radius(float32(tok.PillRadius)), s.Background(tok.Elevated), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle)).Draw(func(p *ui.Painter, r ui.Rect) {
+					// cool-cobalt concentration-decay bar
+					ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing8)), s.Radius(float32(tok.PillRadius)), s.Background(tok.RecessedWell), s.BorderWidth(0)).Draw(func(p *ui.Painter, r ui.Rect) {
 						w := r.W * float32(barFrac)
 						if w < float32(tok.Spacing4) && barFrac > 0 {
 							w = float32(tok.Spacing4)
 						}
-						col := tok.Accent.Alpha(0.75)
-						if stp.MicroPipetteWarn {
-							col = tok.Warning
-						}
+						col := tok.InfoText.Alpha(stepCobaltAlpha)
 						if stp.Label == "Blank" {
-							col = tok.NeutralText.Alpha(0.4)
+							col = tok.TextMuted.Alpha(0.28)
 						}
-						p.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, col, float32(tok.ControlRadius))
+						p.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, col, float32(tok.PillRadius))
 					})
 					if idx < len(st.Steps)-1 {
 						ui.Text(fmt.Sprintf("↓ 转入 %s µL 至下一梯度", formatFloatCleanZero(stp.TransferUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
@@ -356,11 +372,13 @@ func renderSerialDilutionCompact(tok tokens.Tokens, st *SerialDilutionBlockState
 			badgeTone = "warning"
 		}
 		return compactZoomHeader{
-			Title:            title,
-			Subtitle:         sub,
-			BadgeLabel:       badgeLbl,
-			BadgeTone:        badgeTone,
-			HideHeaderToggle: st.HideHeaderToggle,
+			Title:               title,
+			Subtitle:            sub,
+			BadgeLabel:          badgeLbl,
+			BadgeTone:           badgeTone,
+			HideHeaderToggle:    st.HideHeaderToggle,
+			ReplaceCompactBadge: st.ReplaceCompactBadge,
+			CompactHeaderExtra:  st.CompactHeaderExtra,
 		}
 	}
 
@@ -375,7 +393,7 @@ func renderSerialDilutionCompact(tok tokens.Tokens, st *SerialDilutionBlockState
 		func() {
 			wave1Show(st.Rev, func() {
 				if st.ValidationErr != "" {
-					ui.Row().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing8)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.DangerBg), s.BorderWidth(1), s.BorderColor(tok.Danger)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Danger.Alpha(0.10)), s.BorderWidth(0)).Children(func() {
 						ui.Text(st.ValidationErr).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.DangerText))
 					})
 					return
@@ -399,41 +417,47 @@ func renderSerialDilutionCompact(tok tokens.Tokens, st *SerialDilutionBlockState
 					transferTxt = formatVolumeSmart(st.Steps[0].TransferUL)
 					dilTxt = formatVolumeSmart(st.Steps[0].DiluentUL)
 				}
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing16))).Children(func() {
+				renderCompactMetricStrip(tok, func() {
 					compactMetricPair(tok, "浓度跨度", fmt.Sprintf("%s → %s %s", formatFloatCleanZero(st.TopConc), formatFloatCleanZero(lowConc), unit), true)
 					compactMetricPair(tok, "单级移入", transferTxt, false)
 					compactMetricPair(tok, "单级稀释液", dilTxt, false)
 				})
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
-					top := st.TopConc
+					nonBlankCount := 0
 					for _, stp := range st.Steps {
-						frac := 0.08
-						if top > 0 && stp.Concentration > 0 {
-							frac = stp.Concentration / top
-							if frac < 0.08 {
-								frac = 0.08
+						if stp.Label != "Blank" {
+							nonBlankCount++
+						}
+					}
+					nonBlankIdx := 0
+					for _, stp := range st.Steps {
+						alpha := float32(0.90)
+						if stp.Label != "Blank" {
+							if nonBlankCount > 1 {
+								t := float32(nonBlankIdx) / float32(nonBlankCount-1)
+								alpha = 0.90 - t*(0.90-0.24)
 							}
+							nonBlankIdx++
 						}
-						col := tok.Accent.Alpha(float32(0.25 + 0.70*frac))
-						if stp.MicroPipetteWarn {
-							col = tok.Warning
-						}
+						col := tok.InfoText.Alpha(alpha)
 						if stp.Label == "Blank" {
-							col = tok.BorderSubtle
+							col = tok.RecessedWell
 						}
 						ui.Box().Style(
 							s.Grow(1),
-							s.Height(float32(tok.Spacing8)),
+							s.Height(float32(tok.Spacing8)*0.75),
 							s.Radius(float32(tok.PillRadius)),
 							s.Background(col),
 						)
 					}
 				})
 				if st.HasMicroWarn() {
-					ui.Text("微体积警报 (< 2 µL)：移液体积过小，建议增加中间稀释或增大每步体积").Style(
-						s.FontSize(float32(tok.TextMeta)),
-						s.TextColor(tok.WarningText),
-					)
+					ui.Row().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Warning.Alpha(0.08)), s.BorderWidth(0)).Children(func() {
+						ui.Text("微体积警报 (< 2 µL)：移液体积过小，建议增加中间稀释或增大每步体积").Style(
+							s.FontSize(float32(tok.TextMeta)),
+							s.TextColor(tok.WarningText),
+						)
+					})
 				}
 			})
 		},

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -46,14 +47,106 @@ func wave1Pill(tok tokens.Tokens, label string, active bool, onClick func()) {
 	wave1PillKey(tok, "", label, active, onClick)
 }
 
+func wave1InteractiveMicro(hoverBg s.Color) s.Attr {
+	attrs := []s.Attr{
+		s.Hover(s.Background(hoverBg)),
+	}
+	if motion.ReducedMotionEnabled() {
+		attrs = append(attrs, ui.Animate(&ui.Transition{
+			Animation: motion.MicroFade,
+			Colors:    true,
+		}))
+		return s.Of(attrs...)
+	}
+	attrs = append(attrs,
+		ui.Animate(&ui.Transition{
+			Animation: motion.Micro,
+			Colors:    true,
+			Pose:      true,
+		}),
+		s.Pressed(s.Scale(0.97)),
+	)
+	return s.Of(attrs...)
+}
+
+type wave1SegmentOption struct {
+	Key   string
+	Label string
+}
+
+func wave1SegmentedSwitcher(tok tokens.Tokens, prefix, matchKey string, activeKey string, opts []wave1SegmentOption, onSelect func(string)) {
+	ui.Row().Style(
+		s.Wrap(true),
+		s.Align(s.Center),
+		s.Gap(float32(tok.Spacing4)),
+		s.Padding(float32(tok.Spacing4)),
+		s.Radius(float32(tok.ControlRadius)),
+		s.Background(tok.RecessedWell),
+		s.BorderWidth(0),
+	).Children(func() {
+		for _, opt := range opts {
+			o := opt
+			active := activeKey == o.Key
+			fg := tok.TextMuted
+			weight := s.Medium
+			if active {
+				fg = tok.Text
+				weight = s.Semibold
+			}
+			attrs := []s.Attr{
+				s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
+				s.Radius(tok.InnerControlRadius(tok.Spacing4)),
+				s.BorderWidth(0),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				motion.TactilePress(),
+			}
+			if !active {
+				attrs = append(attrs, s.Hover(s.Background(tok.GhostHover)))
+			}
+			btn := ui.ButtonBase().Key(fmt.Sprintf("%s:%s", prefix, o.Key)).Label(o.Label).Style(attrs...)
+			btn.Children(func() {
+				ui.Box().IgnoreInput(true).Style(
+					s.Position(s.Absolute),
+					s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+				).Children(func() {
+					ui.Show(func() bool { return active }, func() {
+						ui.Box().IgnoreInput(true).Style(
+							s.Position(s.Absolute),
+							s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+							s.Radius(tok.InnerControlRadius(tok.Spacing4)),
+							s.Background(tok.Surface),
+							s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: tok.ShadowAmbient}),
+							motion.SharedPillTransition(matchKey),
+						)
+					})
+				})
+				ui.Text(o.Label).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.FontWeight(weight),
+					s.TextColor(fg),
+					s.SingleLine(true),
+				)
+			})
+			if onSelect != nil {
+				btn.OnClick(func() { onSelect(o.Key) })
+			}
+		}
+	})
+}
+
 func wave1PillKey(tok tokens.Tokens, key, label string, active bool, onClick func()) {
 	bg := tok.Elevated
 	bd := tok.BorderSubtle
+	bw := float32(1)
 	fg := tok.Text
+	hoverBg := tok.SelectedRow
 	if active {
-		bg = tok.AccentSoftBg
-		bd = tok.Accent
+		bg = tok.Accent.Alpha(0.11)
+		bd = s.Transparent
+		bw = 0
 		fg = tok.Accent
+		hoverBg = tok.Accent.Alpha(0.16)
 	}
 	btn := ui.ButtonBase().Label(label)
 	if key != "" {
@@ -63,14 +156,15 @@ func wave1PillKey(tok tokens.Tokens, key, label string, active bool, onClick fun
 		s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
 		s.Radius(float32(tok.ControlRadius)),
 		s.Background(bg),
-		s.BorderWidth(1),
+		s.BorderWidth(bw),
 		s.BorderColor(bd),
 		s.Align(s.Center),
 		s.Justify(s.Center),
+		wave1InteractiveMicro(hoverBg),
 	).Children(func() {
 		ui.Text(label).Style(
 			s.FontSize(float32(tok.TextMeta)),
-			s.FontWeight(s.Semibold),
+			s.FontWeight(s.Medium),
 			s.TextColor(fg),
 			s.SingleLine(true),
 		)
@@ -81,29 +175,31 @@ func wave1PillKey(tok tokens.Tokens, key, label string, active bool, onClick fun
 }
 
 func wave1StatusBadge(tok tokens.Tokens, label, tone string) {
-	bg, fg, bd := tok.NeutralBg, tok.NeutralText, tok.BorderSubtle
+	bg, fg := tok.TextMuted.Alpha(0.11), tok.TextMuted
 	switch tone {
 	case "ready", "success":
-		bg, fg, bd = tok.SuccessBg, tok.SuccessText, tok.Success.Alpha(0.35)
+		bg, fg = tok.Success.Alpha(0.12), tok.SuccessText
 	case "warning", "draft":
-		bg, fg, bd = tok.WarningBg, tok.WarningText, tok.Warning.Alpha(0.35)
+		bg, fg = tok.Warning.Alpha(0.12), tok.WarningText
 	case "danger", "error":
-		bg, fg, bd = tok.DangerBg, tok.DangerText, tok.Danger.Alpha(0.35)
+		bg, fg = tok.Danger.Alpha(0.12), tok.DangerText
+	case "info", "cobalt":
+		bg, fg = tok.InfoBg, tok.InfoText
 	case "accent":
-		bg, fg, bd = tok.AccentSoftBg, tok.Accent, tok.Accent.Alpha(0.35)
+		bg, fg = tok.Accent.Alpha(0.11), tok.Accent
 	}
 	ui.Row().Style(
 		s.Padding(float32(tok.Spacing4)*0.5, float32(tok.Spacing8)),
 		s.Radius(float32(tok.PillRadius)),
 		s.Background(bg),
-		s.BorderWidth(1),
-		s.BorderColor(bd),
+		s.BorderWidth(0),
 		s.Align(s.Center),
+		s.Justify(s.Center),
 		s.NoShrink(true),
 	).Children(func() {
 		ui.Text(label).Style(
 			s.FontSize(float32(tok.TextMeta)),
-			s.FontWeight(s.Semibold),
+			s.FontWeight(s.Medium),
 			s.TextColor(fg),
 			s.SingleLine(true),
 		)

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -13,11 +14,11 @@ import (
 
 // ThermocyclerState drives SC-23 thermal cycler stage profile visualization and preset controls.
 type ThermocyclerState struct {
-	ID            string
-	Model         asterdoc.ThermocyclerModel
-	ReadOnly      bool
-	Rev           *ui.Signal[uint64]
-	OnChange      func()
+	ID             string
+	Model          asterdoc.ThermocyclerModel
+	ReadOnly       bool
+	Rev            *ui.Signal[uint64]
+	OnChange       func()
 	OnSwitchPreset func(preset string)
 }
 
@@ -53,7 +54,7 @@ func RenderThermocyclerBlock(tok tokens.Tokens, st *ThermocyclerState, mobile bo
 	})
 }
 
-// RenderThermocyclerContent renders SC-23 presets, vector step-temperature polyline, lid safety & stage cards.
+// RenderThermocyclerContent renders SC-23 presets, vector step-temperature cobalt area chart, lid safety & stage cards.
 func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile bool) {
 	if st == nil {
 		return
@@ -64,45 +65,47 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 		blkIssue, isBlocked := asterdoc.HasBlockingThermocyclerIssue(eval)
 
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-			title := st.Model.Title
-			if title == "" {
-				title = "PCR / qPCR 热循环程序"
-			}
-			ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				title := st.Model.Title
+				if title == "" {
+					title = "PCR / qPCR 热循环程序"
+				}
+				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+				metaParts := []string{
+					fmt.Sprintf("总耗时 %s (升降温 +%.0fs)", asterdoc.FormatCompactMin(eval.TotalSec/60.0), eval.RampSec),
+				}
+				if eval.TotalCycles > 0 {
+					metaParts = append(metaParts, fmt.Sprintf("×%d 循环", eval.TotalCycles))
+				}
+				ui.Text(strings.Join(metaParts, " · ")).ContentTransition(motion.NumericRoll()).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.FontFeatures("tnum"),
+					s.TextColor(tok.TextMuted),
+				)
+			})
 			lidTone := "success"
 			if st.Model.LidTempC <= eval.MaxStepTempC+1.99 {
 				lidTone = "danger"
 			}
 			wave1StatusBadge(tok, fmt.Sprintf("热盖 %.0f°C", st.Model.LidTempC), lidTone)
-			wave1StatusBadge(tok, fmt.Sprintf("总耗时 %s (升降温 +%.0fs)", asterdoc.FormatCompactMin(eval.TotalSec/60.0), eval.RampSec), "accent")
-			if eval.TotalCycles > 0 {
-				wave1StatusBadge(tok, fmt.Sprintf("×%d 循环", eval.TotalCycles), "neutral")
-			}
 		})
 
 		if !st.ReadOnly {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				presets := []struct {
-					Key   string
-					Label string
-				}{
-					{"standard_pcr", "常规 PCR"},
-					{"rt_qpcr_sybr", "SYBR qPCR"},
-					{"touchdown_pcr", "Touchdown"},
-				}
-				for _, p := range presets {
-					pr := p
-					wave1PillKey(tok, fmt.Sprintf("tc-preset:%s:%s", st.ID, pr.Key), pr.Label, st.Model.Preset == pr.Key, func() {
-						if st.OnSwitchPreset != nil {
-							st.OnSwitchPreset(pr.Key)
-							return
-						}
-						next := asterdoc.DefaultThermocyclerModel(pr.Key)
-						next.ID = st.Model.ID
-						st.Model = next
-						st.touch(true)
-					})
-				}
+				wave1SegmentedSwitcher(tok, "tc-preset:"+st.ID, "tc-preset-pill:"+st.ID, st.Model.Preset, []wave1SegmentOption{
+					{Key: "standard_pcr", Label: "常规 PCR"},
+					{Key: "rt_qpcr_sybr", Label: "SYBR qPCR"},
+					{Key: "touchdown_pcr", Label: "Touchdown"},
+				}, func(presetKey string) {
+					if st.OnSwitchPreset != nil {
+						st.OnSwitchPreset(presetKey)
+						return
+					}
+					next := asterdoc.DefaultThermocyclerModel(presetKey)
+					next.ID = st.Model.ID
+					st.Model = next
+					st.touch(true)
+				})
 			})
 		}
 
@@ -111,224 +114,335 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 				s.Width(s.Fill),
 				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 				s.Radius(float32(tok.ControlRadius)),
-				s.Background(tok.DangerBg),
-				s.BorderWidth(1),
-				s.BorderColor(tok.Danger.Alpha(0.45)),
+				s.Background(tok.Danger.Alpha(0.10)),
+				s.BorderWidth(0),
 			).Children(func() {
-				ui.Text("阻断校验：" + blkIssue.Message).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.DangerText))
+				ui.Text("阻断校验：" + blkIssue.Message).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.DangerText))
 			})
 		}
 
-		// Thermal profile polyline diagram
+		type tcCycleZone struct {
+			startIdx int
+			endIdx   int
+			cycles   int
+		}
 		var flatSteps []asterdoc.ThermocyclerStep
+		var cycleZones []tcCycleZone
 		for _, stage := range st.Model.Stages {
+			startIdx := len(flatSteps)
 			flatSteps = append(flatSteps, stage.Steps...)
-		}
-		profH := float32(168)
-		if mobile {
-			profH = 152
-		}
-		ui.Box().Style(
-			s.Width(s.Fill),
-			s.Height(profH),
-			s.Radius(float32(tok.ControlRadius)),
-			s.Background(tok.Canvas),
-			s.BorderWidth(1),
-			s.BorderColor(tok.BorderSubtle),
-		).Draw(func(p *ui.Painter, r ui.Rect) {
-			if len(flatSteps) == 0 {
-				return
-			}
-			padX := float32(14)
-			plotX := r.X + padX
-			plotW := r.W - padX*2
-			plotY := r.Y + 26
-			plotH := r.H - 48
-			if plotW <= 30 || plotH <= 30 {
-				return
-			}
-			tempY := func(tempC float64) float32 {
-				clamped := math.Max(0, math.Min(100, tempC))
-				return plotY + plotH - float32(clamped/100.0)*plotH
-			}
-			// Heated lid reference line
-			lidY := plotY - 4
-			p.Line(plotX, lidY, plotX+plotW, lidY, 1, tok.BorderStrong)
-			lidTs := p.ShapeText(fmt.Sprintf("Lid %.0f°C", st.Model.LidTempC), s.FontSize(float32(tok.TextMeta)), 0)
-			p.Text(lidTs, plotX+2, r.Y+4, tok.TextMuted)
-
-			stepW := plotW / float32(len(flatSteps))
-			path := &ui.Path{}
-			type placedRect struct {
-				x0, y0, x1, y1 float32
-			}
-			var placed []placedRect
-			overlaps := func(a placedRect) bool {
-				for _, b := range placed {
-					if a.x0 < b.x1+4 && a.x1+4 > b.x0 && a.y0 < b.y1+2 && a.y1+2 > b.y0 {
-						return true
-					}
-				}
-				return false
-			}
-			type stepLabelItem struct {
-				tempLine string
-				durLine  string
-				single   string
-				sx       float32
-				ex       float32
-				sy       float32
-				col      s.Color
-				read     bool
-			}
-			items := make([]stepLabelItem, 0, len(flatSteps))
-			for idx, step := range flatSteps {
-				sx := plotX + float32(idx)*stepW
-				ex := sx + stepW - 4
-				sy := tempY(step.TempC)
-				if idx == 0 {
-					path.MoveTo(sx, sy)
-				} else {
-					path.LineTo(sx, sy)
-					p.Line(sx-2, plotY, sx-2, plotY+plotH, 1, tok.BorderSubtle.Alpha(0.5))
-				}
-				path.LineTo(ex, sy)
-
-				dur := "∞"
-				if !step.InfiniteHold {
-					dur = fmt.Sprintf("%ds", step.DurationSec)
-				}
-				tempStr := fmt.Sprintf("%.0f°C", step.TempC)
-				single := tempStr + "·" + dur
-				if step.PlateRead {
-					single += " [读]"
-					dur += "·读"
-				}
-				col := tok.Text
-				if step.PlateRead {
-					col = tok.Accent
-				}
-				items = append(items, stepLabelItem{
-					tempLine: tempStr,
-					durLine:  dur,
-					single:   single,
-					sx:       sx,
-					ex:       ex,
-					sy:       sy,
-					col:      col,
-					read:     step.PlateRead,
+			if stage.Kind == "cycle" && stage.Cycles > 1 && len(stage.Steps) > 0 {
+				cycleZones = append(cycleZones, tcCycleZone{
+					startIdx: startIdx,
+					endIdx:   len(flatSteps) - 1,
+					cycles:   stage.Cycles,
 				})
 			}
-			p.StrokePath(path, 2.2, tok.Accent)
+		}
 
-			for _, it := range items {
-				cx := (it.sx + it.ex) * 0.5
-				if it.read {
-					p.Fill(ui.Rect{X: cx - 3, Y: it.sy - 3, W: 6, H: 6}, tok.Accent, 3)
-				}
-				singleTs := p.ShapeText(it.single, s.FontSize(float32(tok.TextMeta)), 0)
-				twoLines := float32(singleTs.Width) > (it.ex-it.sx)+2
-				var w, h float32
-				l1 := singleTs
-				l2 := singleTs
-				if twoLines {
-					l1 = p.ShapeText(it.tempLine, s.FontSize(float32(tok.TextMeta)), 0)
-					l2 = p.ShapeText(it.durLine, s.FontSize(float32(tok.TextMeta)), 0)
-					w = float32(math.Max(float64(l1.Width), float64(l2.Width)))
-					h = float32(l1.Height + l2.Height)
-				} else {
-					w = float32(singleTs.Width)
-					h = float32(singleTs.Height)
-				}
-				tx := cx - w*0.5
-				if tx < plotX {
-					tx = plotX
-				}
-				if tx+w > plotX+plotW {
-					tx = plotX + plotW - w
-				}
-				minY := lidY + 4
-				maxY := r.Y + r.H - h - 2
-				cands := []float32{
-					it.sy - h - 5,
-					it.sy + 6,
-					it.sy - h - float32(tok.TextMeta) - 9,
-					it.sy + float32(tok.TextMeta) + 9,
-				}
-				chosenY := cands[0]
-				if chosenY < minY {
-					chosenY = it.sy + 6
-				}
-				for _, cy := range cands {
-					if cy < minY || cy > maxY {
-						continue
-					}
-					candRect := placedRect{x0: tx, y0: cy, x1: tx + w, y1: cy + h}
-					if !overlaps(candRect) {
-						chosenY = cy
-						break
-					}
-				}
-				if chosenY < minY {
-					chosenY = minY
-				}
-				if chosenY > maxY {
-					chosenY = maxY
-				}
-				placed = append(placed, placedRect{x0: tx, y0: chosenY, x1: tx + w, y1: chosenY + h})
-				if twoLines {
-					p.Text(l1, tx+(w-float32(l1.Width))*0.5, chosenY, it.col)
-					p.Text(l2, tx+(w-float32(l2.Width))*0.5, chosenY+float32(l1.Height), tok.TextMuted)
-				} else {
-					p.Text(singleTs, tx, chosenY, it.col)
-				}
+		renderThermalChart := func() {
+			profH := float32(240)
+			if mobile {
+				profH = 188
 			}
-		})
+			chartAttrs := []s.Attr{
+				s.Height(profH),
+				s.Radius(float32(tok.PanelRadius)),
+				s.Background(tok.Elevated.Alpha(0.55)),
+				s.BorderWidth(1),
+				s.BorderColor(tok.BorderSubtle),
+			}
+			if mobile {
+				chartAttrs = append(chartAttrs, s.Width(s.Fill))
+			} else {
+				chartAttrs = append(chartAttrs, s.Grow(3), s.MinWidth(380), s.MaxWidth(540))
+			}
+			ui.Box().Style(chartAttrs...).Draw(func(p *ui.Painter, r ui.Rect) {
+				if len(flatSteps) == 0 {
+					return
+				}
+				leftAxisW := float32(42)
+				plotX := r.X + leftAxisW
+				plotW := r.W - leftAxisW - 14
+				plotY := r.Y + 28
+				plotH := r.H - 44
+				if plotW <= 30 || plotH <= 30 {
+					return
+				}
+				tempY := func(tempC float64) float32 {
+					clamped := math.Max(0, math.Min(100, tempC))
+					return plotY + plotH - float32(clamped/100.0)*plotH
+				}
 
-		// Stage breakdown rows
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Radius(float32(tok.ControlRadius)),
-			s.Background(tok.Canvas),
-			s.BorderWidth(1),
-			s.BorderColor(tok.BorderSubtle),
-		).Children(func() {
-			for idx, stage := range st.Model.Stages {
-				i := idx
-				sg := stage
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.Wrap(true),
-					s.Align(s.Center),
-					s.Gap(float32(tok.Spacing8)),
-					s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
-				).Children(func() {
-					ui.Text(sg.Name).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-					wave1StatusBadge(tok, fmt.Sprintf("×%d", sg.Cycles), "accent")
-					var parts []string
-					for _, sp := range sg.Steps {
-						d := "∞"
-						if !sp.InfiniteHold {
-							d = fmt.Sprintf("%ds", sp.DurationSec)
-						}
-						readTag := ""
-						if sp.PlateRead {
-							readTag = " · 光学读数"
-						}
-						parts = append(parts, fmt.Sprintf("%s %.0f°C/%s%s", sp.Name, sp.TempC, d, readTag))
+				// Faint 50/60/72/95°C horizontal reference gridlines + right-aligned tnum ticks
+				for _, tickC := range []float64{50, 60, 72, 95} {
+					ty := tempY(tickC)
+					p.Line(plotX, ty, plotX+plotW, ty, 1, tok.HairlineDivider)
+					tTs := p.ShapeText(fmt.Sprintf("%.0f°", tickC), s.FontSize(float32(tok.TextMeta)), 0)
+					p.Text(tTs, plotX-6-float32(tTs.Width), ty-float32(tTs.Height)*0.5, tok.TextMuted)
+				}
+
+				// Subtle heated lid dashed reference line at top
+				lidY := plotY - 6
+				lidPath := (&ui.Path{}).MoveTo(plotX, lidY).LineTo(plotX+plotW, lidY).Dash(0, 4, 4).Cap(ui.RoundCap)
+				p.StrokePath(lidPath, 1, tok.BorderStrong)
+				lidTs := p.ShapeText(fmt.Sprintf("Lid %.0f°C", st.Model.LidTempC), s.FontSize(float32(tok.TextMeta)), 0)
+				p.Text(lidTs, plotX+2, r.Y+5, tok.TextMuted)
+
+				stepW := plotW / float32(len(flatSteps))
+
+				// Vertical translucent cycle highlight zone (e.g. ×45)
+				for _, cz := range cycleZones {
+					zx0 := plotX + float32(cz.startIdx)*stepW
+					zx1 := plotX + float32(cz.endIdx+1)*stepW
+					if zx1 > zx0+4 {
+						p.Fill(ui.Rect{X: zx0 + 1, Y: plotY, W: zx1 - zx0 - 2, H: plotH}, tok.InfoText.Alpha(0.055), float32(tok.ControlRadius))
+						cycLbl := fmt.Sprintf("×%d", cz.cycles)
+						cTs := p.ShapeText(cycLbl, s.FontSize(float32(tok.TextMeta)), 0)
+						pillW := float32(cTs.Width) + 10
+						pillH := float32(cTs.Height) + 4
+						pillX := zx0 + ((zx1-zx0)-pillW)*0.5
+						p.Fill(ui.Rect{X: pillX, Y: r.Y + 4, W: pillW, H: pillH}, tok.InfoBg, float32(tok.PillRadius))
+						p.Text(cTs, pillX+5, r.Y+6, tok.InfoText)
 					}
-					ui.Text(strings.Join(parts, "  →  ")).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
-					if !st.ReadOnly && sg.Kind == "cycle" {
-						wave1PillKey(tok, fmt.Sprintf("tc-cyc-inc:%s:%d", st.ID, i), "+5 循环", false, func() {
-							st.Model.Stages[i].Cycles += 5
-							st.touch(true)
+				}
+
+				tracePath := (&ui.Path{}).Join(ui.RoundJoin).Cap(ui.RoundCap)
+				areaPath := &ui.Path{}
+
+				type placedRect struct {
+					x0, y0, x1, y1 float32
+				}
+				var placed []placedRect
+				overlaps := func(a placedRect) bool {
+					for _, b := range placed {
+						if a.x0 < b.x1+4 && a.x1+4 > b.x0 && a.y0 < b.y1+2 && a.y1+2 > b.y0 {
+							return true
+						}
+					}
+					return false
+				}
+				type stepLabelItem struct {
+					tempLine string
+					durLine  string
+					single   string
+					sx       float32
+					ex       float32
+					sy       float32
+					col      s.Color
+					read     bool
+				}
+				items := make([]stepLabelItem, 0, len(flatSteps))
+				rampW := stepW * 0.22
+				if rampW > 12 {
+					rampW = 12
+				}
+				if rampW < 3 {
+					rampW = 3
+				}
+				var firstX, lastX float32
+				for idx, step := range flatSteps {
+					sx := plotX + float32(idx)*stepW
+					ex := sx + stepW - 3
+					sy := tempY(step.TempC)
+					holdStart := sx + rampW
+					if holdStart > ex-2 {
+						holdStart = sx
+					}
+					if idx == 0 {
+						firstX = sx
+						tracePath.MoveTo(sx, sy)
+						areaPath.MoveTo(sx, plotY+plotH)
+						areaPath.LineTo(sx, sy)
+					} else {
+						tracePath.LineTo(holdStart, sy)
+						areaPath.LineTo(holdStart, sy)
+					}
+					tracePath.LineTo(ex, sy)
+					areaPath.LineTo(ex, sy)
+					lastX = ex
+
+					dur := "∞"
+					if !step.InfiniteHold {
+						dur = fmt.Sprintf("%ds", step.DurationSec)
+					}
+					tempStr := fmt.Sprintf("%.0f°C", step.TempC)
+					single := tempStr + "·" + dur
+					if step.PlateRead {
+						single += " [读]"
+						dur += "·读"
+					}
+					col := tok.Text
+					if step.PlateRead {
+						col = tok.InfoText
+					}
+					items = append(items, stepLabelItem{
+						tempLine: tempStr,
+						durLine:  dur,
+						single:   single,
+						sx:       holdStart,
+						ex:       ex,
+						sy:       sy,
+						col:      col,
+						read:     step.PlateRead,
+					})
+				}
+
+				if len(flatSteps) > 0 {
+					areaPath.LineTo(lastX, plotY+plotH)
+					areaPath.LineTo(firstX, plotY+plotH)
+					areaPath.Close()
+					p.FillPathGradient(areaPath, ui.LinearGradient{
+						From:  tok.InfoText.Alpha(0.14),
+						To:    tok.InfoText.Alpha(0.03),
+						Angle: 180,
+						Oklab: true,
+					})
+					p.StrokePath(tracePath, 2.5, tok.InfoText)
+				}
+
+				for _, it := range items {
+					cx := (it.sx + it.ex) * 0.5
+					if it.read {
+						// Glowing white-core cobalt halo ring node on [读] steps
+						p.Fill(ui.Rect{X: cx - 8, Y: it.sy - 8, W: 16, H: 16}, tok.InfoText.Alpha(0.18), 8)
+						p.Fill(ui.Rect{X: cx - 5, Y: it.sy - 5, W: 10, H: 10}, tok.InfoText, 5)
+						p.Fill(ui.Rect{X: cx - 2.25, Y: it.sy - 2.25, W: 4.5, H: 4.5}, tok.Surface, 2.25)
+					} else {
+						p.Fill(ui.Rect{X: cx - 2.5, Y: it.sy - 2.5, W: 5, H: 5}, tok.InfoText, 2.5)
+					}
+
+					singleTs := p.ShapeText(it.single, s.FontSize(float32(tok.TextMeta)), 0)
+					twoLines := float32(singleTs.Width) > (it.ex-it.sx)+4
+					var w, h float32
+					l1 := singleTs
+					l2 := singleTs
+					if twoLines {
+						l1 = p.ShapeText(it.tempLine, s.FontSize(float32(tok.TextMeta)), 0)
+						l2 = p.ShapeText(it.durLine, s.FontSize(float32(tok.TextMeta)), 0)
+						w = float32(math.Max(float64(l1.Width), float64(l2.Width)))
+						h = float32(l1.Height + l2.Height)
+					} else {
+						w = float32(singleTs.Width)
+						h = float32(singleTs.Height)
+					}
+					tx := cx - w*0.5
+					if tx < plotX {
+						tx = plotX
+					}
+					if tx+w > plotX+plotW {
+						tx = plotX + plotW - w
+					}
+					minY := plotY + 2
+					maxY := r.Y + r.H - h - 2
+					cands := []float32{
+						it.sy - h - 7,
+						it.sy + 8,
+						it.sy - h - float32(tok.TextMeta) - 10,
+						it.sy + float32(tok.TextMeta) + 10,
+					}
+					chosenY := cands[0]
+					if chosenY < minY {
+						chosenY = it.sy + 8
+					}
+					for _, cy := range cands {
+						if cy < minY || cy > maxY {
+							continue
+						}
+						candRect := placedRect{x0: tx, y0: cy, x1: tx + w, y1: cy + h}
+						if !overlaps(candRect) {
+							chosenY = cy
+							break
+						}
+					}
+					if chosenY < minY {
+						chosenY = minY
+					}
+					if chosenY > maxY {
+						chosenY = maxY
+					}
+					placed = append(placed, placedRect{x0: tx, y0: chosenY, x1: tx + w, y1: chosenY + h})
+					if twoLines {
+						p.Text(l1, tx+(w-float32(l1.Width))*0.5, chosenY, it.col)
+						p.Text(l2, tx+(w-float32(l2.Width))*0.5, chosenY+float32(l1.Height), tok.TextMuted)
+					} else {
+						p.Text(singleTs, tx, chosenY, it.col)
+					}
+				}
+			})
+		}
+
+		renderStageList := func() {
+			listAttrs := []s.Attr{
+				s.Radius(float32(tok.PanelRadius)),
+				s.Background(tok.Elevated),
+				s.BorderWidth(1),
+				s.BorderColor(tok.BorderSubtle),
+			}
+			if mobile {
+				listAttrs = append(listAttrs, s.Width(s.Fill))
+			} else {
+				listAttrs = append(listAttrs, s.Grow(2), s.MinWidth(260))
+			}
+			ui.Column().Style(listAttrs...).Children(func() {
+				for idx, stage := range st.Model.Stages {
+					i := idx
+					sg := stage
+					tone := "neutral"
+					if sg.Kind == "cycle" {
+						tone = "info"
+					}
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.Gap(float32(tok.Spacing4)),
+						s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+					).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+							ui.Text(sg.Name).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+							wave1StatusBadge(tok, fmt.Sprintf("×%d", sg.Cycles), tone)
+							ui.Spacer()
+							if !st.ReadOnly && sg.Kind == "cycle" {
+								wave1PillKey(tok, fmt.Sprintf("tc-cyc-inc:%s:%d", st.ID, i), "+5 循环", false, func() {
+									st.Model.Stages[i].Cycles += 5
+									st.touch(true)
+								})
+							}
 						})
+						var parts []string
+						for _, sp := range sg.Steps {
+							d := "∞"
+							if !sp.InfiniteHold {
+								d = fmt.Sprintf("%ds", sp.DurationSec)
+							}
+							readTag := ""
+							if sp.PlateRead {
+								readTag = " · 光学读数"
+							}
+							parts = append(parts, fmt.Sprintf("%s %.0f°C/%s%s", sp.Name, sp.TempC, d, readTag))
+						}
+						ui.Text(strings.Join(parts, "  →  ")).Style(
+							s.FontSize(float32(tok.TextMeta)),
+							s.FontFeatures("tnum"),
+							s.TextColor(tok.TextMuted),
+						)
+					})
+					if i < len(st.Model.Stages)-1 {
+						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
 					}
-				})
-				if i < len(st.Model.Stages)-1 {
-					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
 				}
-			}
-		})
+			})
+		}
+
+		if mobile {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing12))).Children(func() {
+				renderThermalChart()
+				renderStageList()
+			})
+		} else {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(float32(tok.Spacing16))).Children(func() {
+				renderThermalChart()
+				renderStageList()
+			})
+		}
 	})
 }

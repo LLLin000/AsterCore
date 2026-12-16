@@ -31,12 +31,14 @@ type RatioPrepBlockState struct {
 	TargetRef    asterdoc.OperationTargetRef
 	ResolveWells func() []asterdoc.PlateWellState
 	OpContext    *asterdoc.PlateOperationContext
-	ReadOnly         bool
-	Compact          bool
-	Expanded         *ui.Signal[bool]
-	DebugMode        bool
-	HideHeaderToggle bool
-	CompactFooter    func()
+	ReadOnly            bool
+	Compact             bool
+	Expanded            *ui.Signal[bool]
+	DebugMode           bool
+	HideHeaderToggle    bool
+	ReplaceCompactBadge bool
+	CompactHeaderExtra  func()
+	CompactFooter       func()
 	Rev           *ui.Signal[uint64]
 	OnChange      func()
 
@@ -243,6 +245,8 @@ func renderRatioPrepCompact(tok tokens.Tokens, st *RatioPrepBlockState, mobile b
 		badgeTone := "accent"
 		if !res.Valid {
 			badgeTone = "danger"
+		} else if strings.Contains(title, ratioStr) {
+			ratioStr = ""
 		}
 		unitWord := "孔"
 		if st.effectiveSourceMode() != "manual" {
@@ -259,12 +263,14 @@ func renderRatioPrepCompact(tok tokens.Tokens, st *RatioPrepBlockState, mobile b
 			sub = fmt.Sprintf("%s/%s · %.0f%% 余量", formatVolumeSmart(st.Input.VolumePerTargetUL), unitWord, st.Input.OveragePct)
 		}
 		return compactZoomHeader{
-			Title:            title,
-			Subtitle:         sub,
-			BadgeLabel:       ratioStr,
-			BadgeTone:        badgeTone,
-			IDTag:            st.ID,
-			HideHeaderToggle: st.HideHeaderToggle,
+			Title:               title,
+			Subtitle:            sub,
+			BadgeLabel:          ratioStr,
+			BadgeTone:           badgeTone,
+			IDTag:               st.ID,
+			HideHeaderToggle:    st.HideHeaderToggle,
+			ReplaceCompactBadge: st.ReplaceCompactBadge,
+			CompactHeaderExtra:  st.CompactHeaderExtra,
 		}
 	}
 
@@ -296,8 +302,8 @@ func renderRatioPrepCompact(tok tokens.Tokens, st *RatioPrepBlockState, mobile b
 				if rNow.TotalVolumeUL > 0 {
 					frac = rNow.StockVolumeUL / rNow.TotalVolumeUL
 				}
-				renderCompactProportionalBar(tok, float32(tok.Spacing8), compactBarSegment{Frac: frac, Color: tok.Accent})
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing16))).Children(func() {
+				renderCompactProportionalBar(tok, float32(tok.Spacing8)*0.75, compactBarSegment{Frac: frac, Color: tok.Accent})
+				renderCompactMetricStrip(tok, func() {
 					compactMetricPair(tok, st.StockLabel, formatVolumeSmart(rNow.StockVolumeUL), true)
 					compactMetricPair(tok, st.DiluentLabel, formatVolumeSmart(rNow.DiluentVolumeUL), false)
 					compactMetricPair(tok, st.TotalLabel, formatVolumeSmart(rNow.TotalVolumeUL), false)
@@ -484,7 +490,7 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			if !st.Embedded {
-				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.TextColor(tok.Text))
+				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			}
 			wave1StatusBadge(tok, ratioStr, "accent")
 			ui.Spacer()

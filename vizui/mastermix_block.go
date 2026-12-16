@@ -6,6 +6,7 @@ import (
 
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterCore/scimath"
+	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -13,12 +14,12 @@ import (
 
 // MasterMixState drives SC-12 ordered multi-reagent Master Mix planning and step reordering.
 type MasterMixState struct {
-	ID         string
-	Model      asterdoc.MasterMixBlockModel
-	Doc        *asterdoc.Document
-	ReadOnly   bool
-	Rev        *ui.Signal[uint64]
-	OnChange   func()
+	ID       string
+	Model    asterdoc.MasterMixBlockModel
+	Doc      *asterdoc.Document
+	ReadOnly bool
+	Rev      *ui.Signal[uint64]
+	OnChange func()
 }
 
 func (st *MasterMixState) ensureRev() *ui.Signal[uint64] {
@@ -68,7 +69,7 @@ func RenderMasterMixContent(tok tokens.Tokens, st *MasterMixState, mobile bool) 
 				title = "Master Mix 配制清单"
 			}
 			ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-			wave1StatusBadge(tok, fmt.Sprintf("N=%d 反应 · %.1f µL/反应 · 余量 +%.0f%%", plan.ReactionCount, plan.ReactionVolUL, plan.OveragePct), "accent")
+			wave1StatusBadge(tok, fmt.Sprintf("N=%d 反应 · %.1f µL/反应 · 余量 +%.0f%%", plan.ReactionCount, plan.ReactionVolUL, plan.OveragePct), "info")
 			if len(resolvedWells) > 0 {
 				wave1StatusBadge(tok, fmt.Sprintf("联动容器 %s (%d 孔)", st.Model.TargetRef.ContainerID, len(resolvedWells)), "success")
 			}
@@ -76,14 +77,23 @@ func RenderMasterMixContent(tok tokens.Tokens, st *MasterMixState, mobile bool) 
 		})
 
 		if !st.ReadOnly {
+			activeOv := fmt.Sprintf("%.0f", st.Model.OveragePct)
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				for _, pct := range []float64{5, 10, 15} {
-					p := pct
-					wave1PillKey(tok, fmt.Sprintf("mm-ov:%s:%.0f", st.ID, p), fmt.Sprintf("+%.0f%% 余量", p), st.Model.OveragePct == p, func() {
-						st.Model.OveragePct = p
-						st.touch(true)
-					})
-				}
+				wave1SegmentedSwitcher(tok, "mm-ov:"+st.ID, "mm-ov-pill:"+st.ID, activeOv, []wave1SegmentOption{
+					{Key: "5", Label: "+5% 余量"},
+					{Key: "10", Label: "+10% 余量"},
+					{Key: "15", Label: "+15% 余量"},
+				}, func(k string) {
+					switch k {
+					case "5":
+						st.Model.OveragePct = 5
+					case "10":
+						st.Model.OveragePct = 10
+					case "15":
+						st.Model.OveragePct = 15
+					}
+					st.touch(true)
+				})
 				if st.Model.SourceMode != "bound" {
 					wave1PillKey(tok, "mm-n-inc:"+st.ID, "反应数 +4", false, func() {
 						st.Model.ReactionCount += 4
@@ -98,82 +108,197 @@ func RenderMasterMixContent(tok tokens.Tokens, st *MasterMixState, mobile bool) 
 				s.Width(s.Fill),
 				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 				s.Radius(float32(tok.ControlRadius)),
-				s.Background(tok.DangerBg),
-				s.BorderWidth(1),
-				s.BorderColor(tok.Danger.Alpha(0.45)),
+				s.Background(tok.Danger.Alpha(0.10)),
+				s.BorderWidth(0),
 			).Children(func() {
-				ui.Text("体积守恒阻断：" + plan.BlockingErr).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.DangerText))
+				ui.Text("体积守恒阻断：" + plan.BlockingErr).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.DangerText))
 			})
 		} else if plan.LowVolumeWarn {
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 				s.Radius(float32(tok.ControlRadius)),
-				s.Background(tok.WarningBg),
-				s.BorderWidth(1),
-				s.BorderColor(tok.Warning.Alpha(0.45)),
+				s.Background(tok.Warning.Alpha(0.08)),
+				s.BorderWidth(0),
 			).Children(func() {
-				ui.Text("微体积警示：部分组分总加样量 < 2.0 µL，建议先预稀释工作液或提高反应数/余量比例").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.WarningText))
+				ui.Text("微体积警示：部分组分总加样量 < 2.0 µL，建议先预稀释工作液或提高反应数/余量比例").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.WarningText))
 			})
 		}
 
-		// Preserved user StepOrder table
+		// Preserved user StepOrder table with balanced 3-column alignment
 		ui.Column().Style(
 			s.Width(s.Fill),
-			s.Radius(float32(tok.ControlRadius)),
-			s.Background(tok.Canvas),
+			s.Radius(float32(tok.PanelRadius)),
+			s.Background(tok.Elevated),
 			s.BorderWidth(1),
 			s.BorderColor(tok.BorderSubtle),
 		).Children(func() {
+			if !mobile {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Align(s.Center),
+					s.Gap(float32(tok.Spacing12)),
+					s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+					s.Background(tok.RecessedWell.Alpha(0.45)),
+				).Children(func() {
+					ui.Text("组分名称").Style(
+						s.Grow(3), s.MinWidth(0),
+						s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.TextMuted),
+					)
+					ui.Row().Style(s.Width(210), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+						ui.Text("单反应 · 总量").Style(
+							s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.TextMuted),
+						)
+					})
+					ui.Row().Style(s.Grow(2), s.MinWidth(0)).Children(func() {
+						ui.Text("备注").Style(
+							s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.TextMuted),
+						)
+					})
+				})
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+			}
+
 			for idx, r := range plan.Rows {
 				i := idx
 				row := r
-				bg := tok.Canvas
+				bg := s.Transparent
 				if row.ExcludeFromMasterMix {
-					bg = tok.Elevated
+					bg = tok.RecessedWell.Alpha(0.55)
 				} else if row.LowVolumeWarn {
-					bg = tok.WarningBg
+					bg = tok.Warning.Alpha(0.06)
 				}
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.Wrap(true),
-					s.Align(s.Center),
-					s.Gap(float32(tok.Spacing8)),
-					s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
-					s.Background(bg),
-				).Children(func() {
-					ui.Text(fmt.Sprintf("%d.", i+1)).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Accent))
-					ui.Text(row.Name).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-					ui.Text(fmt.Sprintf("单反应 %.2f µL", row.PerRxnUL)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
-					if row.ExcludeFromMasterMix {
-						wave1StatusBadge(tok, "单孔单独加入", "warning")
-					} else {
-						tone := "neutral"
-						if row.LowVolumeWarn {
-							tone = "warning"
-						}
-						wave1StatusBadge(tok, fmt.Sprintf("总量 %.2f µL", row.TotalUL), tone)
-					}
-					if row.Note != "" && !mobile {
-						ui.Text(row.Note).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-					}
-					if !st.ReadOnly && len(st.Model.Components) > 1 {
-						if i > 0 {
-							wave1PillKey(tok, fmt.Sprintf("mm-up:%s:%d", st.ID, i), "↑", false, func() {
-								swapMasterMixComponents(&st.Model.Components, row.ID, -1)
-								st.touch(true)
+
+				if mobile {
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.Gap(float32(tok.Spacing4)),
+						s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+						s.Background(bg),
+					).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+							ui.Text(fmt.Sprintf("%d. %s", i+1, row.Name)).Style(
+								s.Grow(1), s.MinWidth(0),
+								s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(tok.Text),
+							)
+							ui.Text(fmt.Sprintf("单反应 %.2f µL", row.PerRxnUL)).ContentTransition(motion.NumericRoll()).Style(
+								s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted),
+							)
+							if row.ExcludeFromMasterMix {
+								wave1StatusBadge(tok, "单孔单独加入", "neutral")
+							} else {
+								tone := "info"
+								if row.LowVolumeWarn {
+									tone = "warning"
+								}
+								wave1StatusBadge(tok, fmt.Sprintf("总量 %.2f µL", row.TotalUL), tone)
+							}
+						})
+						if row.Note != "" || (!st.ReadOnly && len(st.Model.Components) > 1) {
+							ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+								if row.Note != "" {
+									ui.Text(row.Note).Style(s.Grow(1), s.MinWidth(0), s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+								} else {
+									ui.Spacer()
+								}
+								if !st.ReadOnly && len(st.Model.Components) > 1 {
+									if i > 0 {
+										wave1PillKey(tok, fmt.Sprintf("mm-up:%s:%d", st.ID, i), "↑", false, func() {
+											swapMasterMixComponents(&st.Model.Components, row.ID, -1)
+											st.touch(true)
+										})
+									}
+									if i < len(plan.Rows)-1 {
+										wave1PillKey(tok, fmt.Sprintf("mm-dn:%s:%d", st.ID, i), "↓", false, func() {
+											swapMasterMixComponents(&st.Model.Components, row.ID, 1)
+											st.touch(true)
+										})
+									}
+								}
 							})
 						}
-						if i < len(plan.Rows)-1 {
-							wave1PillKey(tok, fmt.Sprintf("mm-dn:%s:%d", st.ID, i), "↓", false, func() {
-								swapMasterMixComponents(&st.Model.Components, row.ID, 1)
-								st.touch(true)
-							})
-						}
-					}
-				})
+					})
+				} else {
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Align(s.Center),
+						s.Gap(float32(tok.Spacing12)),
+						s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+						s.Background(bg),
+						wave1InteractiveMicro(tok.SelectedRow),
+					).Children(func() {
+						// Column 1: 组分名称 (Grow 3)
+						ui.Text(fmt.Sprintf("%d. %s", i+1, row.Name)).Style(
+							s.Grow(3),
+							s.MinWidth(0),
+							s.FontSize(float32(tok.TextData)),
+							s.FontWeight(s.Semibold),
+							s.FontFeatures("tnum"),
+							s.TextColor(tok.Text),
+						)
+						// Column 2: 单反应 · 总量 (right-aligned tnum)
+						ui.Row().Style(
+							s.Width(210),
+							s.NoShrink(true),
+							s.Align(s.Center),
+							s.Justify(s.End),
+							s.Gap(float32(tok.Spacing8)),
+						).Children(func() {
+							ui.Text(fmt.Sprintf("单反应 %.2f µL", row.PerRxnUL)).ContentTransition(motion.NumericRoll()).Style(
+								s.FontSize(float32(tok.TextMeta)),
+								s.FontFeatures("tnum"),
+								s.TextColor(tok.TextMuted),
+								s.SingleLine(true),
+							)
+							if row.ExcludeFromMasterMix {
+								wave1StatusBadge(tok, "单孔单独加入", "neutral")
+							} else {
+								tone := "info"
+								if row.LowVolumeWarn {
+									tone = "warning"
+								}
+								wave1StatusBadge(tok, fmt.Sprintf("总量 %.2f µL", row.TotalUL), tone)
+							}
+						})
+						// Column 3: 备注 + optional reorder controls
+						ui.Row().Style(
+							s.Grow(2),
+							s.MinWidth(0),
+							s.Align(s.Center),
+							s.Justify(s.SpaceBetween),
+							s.Gap(float32(tok.Spacing4)),
+						).Children(func() {
+							if row.Note != "" {
+								ui.Text(row.Note).Style(
+									s.Grow(1),
+									s.MinWidth(0),
+									s.FontSize(float32(tok.TextMeta)),
+									s.TextColor(tok.TextMuted),
+								)
+							} else {
+								ui.Spacer()
+							}
+							if !st.ReadOnly && len(st.Model.Components) > 1 {
+								ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4)), s.NoShrink(true)).Children(func() {
+									if i > 0 {
+										wave1PillKey(tok, fmt.Sprintf("mm-up:%s:%d", st.ID, i), "↑", false, func() {
+											swapMasterMixComponents(&st.Model.Components, row.ID, -1)
+											st.touch(true)
+										})
+									}
+									if i < len(plan.Rows)-1 {
+										wave1PillKey(tok, fmt.Sprintf("mm-dn:%s:%d", st.ID, i), "↓", false, func() {
+											swapMasterMixComponents(&st.Model.Components, row.ID, 1)
+											st.touch(true)
+										})
+									}
+								})
+							}
+						})
+					})
+				}
 				if i < len(plan.Rows)-1 {
-					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
 				}
 			}
 		})

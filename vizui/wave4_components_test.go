@@ -38,10 +38,16 @@ func TestWave4Components_GelWBThermocyclerMasterMixAndBrowser(t *testing.T) {
 		m := asterdoc.NewWBMembraneFromGel("plate-gel", asterdoc.DefaultGelLanesModel("sds_page"))
 		m.CutLines = append(m.CutLines, asterdoc.WBCutLine{ID: "cut-bad", CutKDa: 38.5, Label: "38.5 kDa"})
 		asterdoc.AssignTargetsToStrips(&m)
-		st := &WBMembraneState{ID: "wb1", Model: m, Rev: ui.NewSignal(uint64(1))}
+		st := &WBMembraneState{ID: "wb1", Model: m, GelLabel: "SDS-PAGE 凝胶", Rev: ui.NewSignal(uint64(1))}
 		tt := ui.NewTesterWith(func() { RenderWBMembraneBlock(tok, st, sz.mobile) }, sz.w, sz.h, ui.TesterOptions{})
 		tt.Frame()
-		assertHas(t, tt, "Western Blot", "对数 kDa 标尺", "来源凝胶 plate-gel", "外推/未校准区间", "提醒")
+		assertHas(t, tt, "Western Blot", "对数 kDa 标尺", "来源凝胶 SDS-PAGE 凝胶", "外推/未校准区间", "提醒")
+		stRaw := &WBMembraneState{ID: "wb1-raw", Model: m, Rev: ui.NewSignal(uint64(1))}
+		ttRaw := ui.NewTesterWith(func() { RenderWBMembraneBlock(tok, stRaw, sz.mobile) }, sz.w, sz.h, ui.TesterOptions{})
+		ttRaw.Frame()
+		if ttRaw.HasText("plate-gel") {
+			t.Fatalf("WBMembraneState with empty GelLabel must not leak raw GelRef plate-gel: %v", ttRaw.Texts())
+		}
 	}
 
 	// 3. SC-23 Thermocycler + lid guard + preset switch

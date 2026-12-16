@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -16,6 +17,7 @@ import (
 type WBMembraneState struct {
 	ID            string
 	Model         asterdoc.WBMembraneModel
+	GelLabel      string
 	SelectedStrip string
 	ReadOnly      bool
 	Rev           *ui.Signal[uint64]
@@ -64,24 +66,31 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 	wave1Show(rev, func() {
 		issues := asterdoc.ValidateWBMembrane(st.Model)
 
-		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 			title := st.Model.Title
 			if title == "" {
 				title = "Western Blot 裁膜与条带校准"
 			}
 			ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-			wave1StatusBadge(tok, "对数 kDa 标尺", "accent")
-			wave1StatusBadge(tok, fmt.Sprintf("%d 刀裁切 → %d 条带", len(st.Model.CutLines), len(st.Model.Strips)), "neutral")
-			if st.Model.GelRef != "" {
-				wave1StatusBadge(tok, "来源凝胶 "+st.Model.GelRef, "success")
+			metaParts := []string{
+				"对数 kDa 标尺",
+				fmt.Sprintf("%d 刀裁切 → %d 条带", len(st.Model.CutLines), len(st.Model.Strips)),
+			}
+			if gelLbl := strings.TrimSpace(st.GelLabel); gelLbl != "" {
+				metaParts = append(metaParts, "来源凝胶 "+gelLbl)
 			}
 			if st.Model.CalibratedMaxKDa > st.Model.CalibratedMinKDa {
 				srcTxt := "规划校准"
 				if st.Model.CalibrationSource == "measured_marker_image" {
 					srcTxt = "实测 Marker"
 				}
-				wave1StatusBadge(tok, fmt.Sprintf("%s %.0f–%.0f kDa", srcTxt, st.Model.CalibratedMinKDa, st.Model.CalibratedMaxKDa), "neutral")
+				metaParts = append(metaParts, fmt.Sprintf("%s %.0f–%.0f kDa", srcTxt, st.Model.CalibratedMinKDa, st.Model.CalibratedMaxKDa))
 			}
+			ui.Text(strings.Join(metaParts, " · ")).ContentTransition(motion.NumericRoll()).Style(
+				s.FontSize(float32(tok.TextMeta)),
+				s.FontFeatures("tnum"),
+				s.TextColor(tok.TextMuted),
+			)
 		})
 
 		if !st.ReadOnly {
@@ -105,10 +114,10 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 		}
 
 		for _, iss := range issues {
-			bg, bd, fg := tok.WarningBg, tok.Warning.Alpha(0.45), tok.WarningText
+			bg, fg := tok.Warning.Alpha(0.08), tok.WarningText
 			prefix := "提醒："
 			if iss.Severity == "error" || iss.Blocking {
-				bg, bd, fg = tok.DangerBg, tok.Danger.Alpha(0.45), tok.DangerText
+				bg, fg = tok.Danger.Alpha(0.10), tok.DangerText
 				prefix = "阻断警告："
 			}
 			ui.Row().Style(
@@ -116,217 +125,340 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 				s.Radius(float32(tok.ControlRadius)),
 				s.Background(bg),
-				s.BorderWidth(1),
-				s.BorderColor(bd),
+				s.BorderWidth(0),
 			).Children(func() {
-				ui.Text(prefix + iss.Message).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(fg))
+				ui.Text(prefix + iss.Message).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(fg))
 			})
 		}
 
-		// Membrane cutting schematic on log10(kDa) axis
 		var marks []asterdoc.GelLadderBand
 		for _, b := range st.Model.MarkerBands {
 			marks = append(marks, asterdoc.GelLadderBand{Size: b.KDa, Unit: "kDa", Rf: b.Rf})
 		}
-		memH := float32(236)
-		if mobile {
-			memH = 216
-		}
-		ui.Box().Style(
-			s.Width(s.Fill),
-			s.Height(memH),
-			s.Radius(float32(tok.ControlRadius)),
-			s.Background(tok.Canvas),
-			s.BorderWidth(1),
-			s.BorderColor(tok.BorderSubtle),
-		).Draw(func(p *ui.Painter, r ui.Rect) {
-			leftW := float32(68)
-			mx := r.X + leftW
-			mw := r.W - leftW - 12
-			my := r.Y + 14
-			mh := r.H - 28
-			if mw <= 80 || mh <= 48 {
-				return
-			}
-			p.Fill(ui.Rect{X: mx, Y: my, W: mw, H: mh}, tok.Surface, 4)
-			p.Border(ui.Rect{X: mx, Y: my, W: mw, H: mh}, tok.BorderStrong, 1, 4)
 
-			// Reserve dedicated non-overlapping columns:
-			// [Marker lane] | [Target band region] | [Right annotation rail with vertical relaxation]
-			annotW := float32(195)
-			if mobile || mw < 340 {
-				annotW = mw * 0.48
+		renderMembraneCanvas := func() {
+			memH := float32(300)
+			if mobile {
+				memH = 260
 			}
-			if annotW > mw-76 {
-				annotW = mw * 0.45
+			canvasAttrs := []s.Attr{
+				s.Height(memH),
+				s.Radius(float32(tok.PanelRadius)),
+				s.Background(tok.RecessedWell),
+				s.BorderWidth(1),
+				s.BorderColor(tok.BorderSubtle),
 			}
-			bandX0 := mx + 40
-			bandW := mw - 40 - annotW - 14
-			if bandW < 28 {
-				bandW = 28
+			if mobile {
+				canvasAttrs = append(canvasAttrs, s.Width(s.Fill))
+			} else {
+				canvasAttrs = append(canvasAttrs, s.Grow(3), s.MinWidth(380), s.MaxWidth(520))
 			}
-			labelX := bandX0 + bandW + 14
-
-			// 1. Marker bands + non-overlapping left kDa ticks
-			lineH := float32(tok.TextMeta) + 2
-			lastMarkerY := float32(-1e6)
-			sortedBands := append([]asterdoc.WBLadderBand(nil), st.Model.MarkerBands...)
-			sort.Slice(sortedBands, func(i, j int) bool { return sortedBands[i].Rf < sortedBands[j].Rf })
-			for _, b := range sortedBands {
-				by := my + float32(b.Rf)*mh
-				p.Fill(ui.Rect{X: mx + 6, Y: by - 2, W: 26, H: 4}, tok.Accent, 2)
-				if by-lastMarkerY >= lineH {
-					ts := p.ShapeText(fmt.Sprintf("%.0f kDa", b.KDa), s.FontSize(float32(tok.TextMeta)), 0)
-					ty := by - float32(ts.Height)*0.5
-					if ty < r.Y+2 {
-						ty = r.Y + 2
-					}
-					if ty+float32(ts.Height) > r.Y+r.H-2 {
-						ty = r.Y + r.H - 2 - float32(ts.Height)
-					}
-					p.Text(ts, r.X+6, ty, tok.TextMuted)
-					lastMarkerY = by
+			ui.Box().Style(canvasAttrs...).Draw(func(p *ui.Painter, r ui.Rect) {
+				leftW := float32(52)
+				annotW := float32(146)
+				if mobile || r.W < 380 {
+					annotW = (r.W - leftW - 14) * 0.42
 				}
-			}
-
-			type memAnnot struct {
-				rawY   float32
-				label  string
-				col    s.Color
-				placed float32
-			}
-			var annots []memAnnot
-
-			// 2. Target bands (center lane) + collect right annotations
-			for _, tgt := range st.Model.Targets {
-				if rf, ok := asterdoc.LogRfFromSize(marks, tgt.ExpectedKDa); ok {
-					by := my + float32(rf)*mh
-					p.Fill(ui.Rect{X: bandX0, Y: by - 2, W: bandW, H: 4}, tok.Text, 2)
-					lbl := fmt.Sprintf("%s (%.0f kDa · %s)", tgt.Protein, tgt.ExpectedKDa, tgt.HostSpecies)
-					if mobile {
-						lbl = fmt.Sprintf("%s (%.0f kDa)", tgt.Protein, tgt.ExpectedKDa)
-					}
-					annots = append(annots, memAnnot{rawY: by, label: lbl, col: tok.Text})
+				memX := r.X + leftW
+				memW := r.W - leftW - annotW - 14
+				memY := r.Y + 22
+				memHInner := r.H - 34
+				if memW < 92 || memHInner < 64 {
+					return
 				}
-			}
 
-			// 3. Cut lines across membrane + collect right annotations
-			for _, cut := range st.Model.CutLines {
-				if rf, ok := asterdoc.LogRfFromSize(marks, cut.CutKDa); ok {
-					cy := my + float32(rf)*mh
-					col := tok.Warning
-					for _, tgt := range st.Model.Targets {
-						if math.Abs(cut.CutKDa-tgt.ExpectedKDa) < 5.0 {
-							col = tok.Danger
-							break
+				memRad := float32(tok.ControlRadius)
+				memRect := ui.Rect{X: memX, Y: memY, W: memW, H: memHInner}
+				p.FillGradient(memRect, ui.LinearGradient{
+					From:  tok.Elevated.Alpha(0.55),
+					To:    tok.Surface,
+					Angle: 180,
+					Oklab: true,
+				}, memRad)
+
+				// Subtle strip-zone translucent tint between cut lines
+				var cutYs []float32
+				for _, cut := range st.Model.CutLines {
+					if rf, ok := asterdoc.LogRfFromSize(marks, cut.CutKDa); ok {
+						cutYs = append(cutYs, memY+float32(rf)*memHInner)
+					}
+				}
+				sort.Slice(cutYs, func(i, j int) bool { return cutYs[i] < cutYs[j] })
+				zoneBounds := append([]float32{memY}, cutYs...)
+				zoneBounds = append(zoneBounds, memY+memHInner)
+				for zi := 0; zi < len(zoneBounds)-1; zi++ {
+					if zi%2 == 0 {
+						zy0, zy1 := zoneBounds[zi], zoneBounds[zi+1]
+						if zy1-zy0 > 2 {
+							p.Fill(ui.Rect{X: memX + 1, Y: zy0, W: memW - 2, H: zy1 - zy0}, tok.InfoText.Alpha(0.035), 2)
 						}
 					}
-					p.Line(mx-4, cy, bandX0+bandW+6, cy, 2, col)
-					annots = append(annots, memAnnot{
-						rawY:  cy,
-						label: fmt.Sprintf("✂ %.0f kDa", cut.CutKDa),
-						col:   col,
+				}
+
+				p.Border(memRect, tok.Border, 1, memRad)
+				if tok.SpecularRimTop.IsSet() {
+					p.Line(memX+memRad, memY+0.5, memX+memW-memRad, memY+0.5, 1, tok.SpecularRimTop)
+				}
+
+				// Unit header above left kDa axis
+				unitTs := p.ShapeText("kDa", s.FontSize(float32(tok.TextMeta)), 0)
+				p.Text(unitTs, memX-6-float32(unitTs.Width), r.Y+5, tok.TextMuted)
+
+				// Columns inside PVDF sheet: M + 4 sample lanes
+				const sampleLaneCount = 4
+				markerW := float32(30)
+				if memW < 150 {
+					markerW = 24
+				}
+				markerX := memX + 6
+				sampleX0 := markerX + markerW + 6
+				sampleAreaW := memW - (sampleX0 - memX) - 6
+				sampleLaneW := sampleAreaW / float32(sampleLaneCount)
+
+				// Subtle translucent vertical lane columns & top labels
+				mHdr := p.ShapeText("M", s.FontSize(float32(tok.TextMeta)), 0)
+				p.Text(mHdr, markerX+(markerW-float32(mHdr.Width))*0.5, r.Y+5, tok.TextMuted)
+				p.Fill(ui.Rect{X: markerX + 1, Y: memY + 3, W: markerW - 2, H: memHInner - 6}, tok.RecessedWell.Alpha(0.32), 2)
+				for li := 0; li < sampleLaneCount; li++ {
+					lx := sampleX0 + float32(li)*sampleLaneW
+					p.Fill(ui.Rect{X: lx + 1.5, Y: memY + 3, W: maxF32(6, sampleLaneW-3), H: memHInner - 6}, tok.RecessedWell.Alpha(0.24), 2)
+					lHdr := p.ShapeText(fmt.Sprintf("%d", li+1), s.FontSize(float32(tok.TextMeta)), 0)
+					p.Text(lHdr, lx+(sampleLaneW-float32(lHdr.Width))*0.5, r.Y+5, tok.TextMuted)
+				}
+
+				// 1. Horizontal log-kDa hairline gridlines, right-aligned tnum kDa ticks, and pre-stained ladder capsules
+				lineH := float32(tok.TextMeta) + 2
+				lastMarkerY := float32(-1e6)
+				sortedBands := append([]asterdoc.WBLadderBand(nil), st.Model.MarkerBands...)
+				sort.Slice(sortedBands, func(i, j int) bool { return sortedBands[i].Rf < sortedBands[j].Rf })
+				for _, b := range sortedBands {
+					by := memY + float32(b.Rf)*memHInner
+					p.Line(memX+3, by, memX+memW-3, by, 1, tok.HairlineDivider)
+
+					capCol := tok.TextMuted
+					if b.Color == "red" || math.Abs(b.KDa-70) < 1 {
+						capCol = tok.Danger
+					} else if b.Color == "green" || math.Abs(b.KDa-25) < 1 {
+						capCol = tok.Success
+					}
+					capH := float32(5.5)
+					p.Fill(ui.Rect{X: markerX + 4, Y: by - capH*0.5, W: maxF32(8, markerW-8), H: capH}, capCol, capH*0.5)
+
+					if by-lastMarkerY >= lineH {
+						ts := p.ShapeText(fmt.Sprintf("%.0f", b.KDa), s.FontSize(float32(tok.TextMeta)), 0)
+						ty := by - float32(ts.Height)*0.5
+						if ty < memY-2 {
+							ty = memY - 2
+						}
+						if ty+float32(ts.Height) > r.Y+r.H-2 {
+							ty = r.Y + r.H - 2 - float32(ts.Height)
+						}
+						p.Text(ts, memX-6-float32(ts.Width), ty, tok.TextMuted)
+						lastMarkerY = by
+					}
+				}
+
+				type memAnnot struct {
+					rawY   float32
+					label  string
+					col    s.Color
+					pillBg s.Color
+					isCut  bool
+					placed float32
+				}
+				var annots []memAnnot
+
+				// 2. Organic 3-layer feathered chemiluminescent blot capsules per lane + protein callouts
+				for _, tgt := range st.Model.Targets {
+					if rf, ok := asterdoc.LogRfFromSize(marks, tgt.ExpectedKDa); ok {
+						by := memY + float32(rf)*memHInner
+						for li := 0; li < sampleLaneCount; li++ {
+							lx := sampleX0 + float32(li)*sampleLaneW
+							bw := maxF32(8, sampleLaneW-8)
+							bx := lx + (sampleLaneW-bw)*0.5
+							p.Fill(ui.Rect{X: bx - 3, Y: by - 5.5, W: bw + 6, H: 11}, tok.Text.Alpha(0.10), 5.5)
+							p.Fill(ui.Rect{X: bx - 1, Y: by - 3.5, W: bw + 2, H: 7}, tok.Text.Alpha(0.30), 3.5)
+							p.Fill(ui.Rect{X: bx, Y: by - 1.75, W: bw, H: 3.5}, tok.Text.Alpha(0.82), 1.75)
+						}
+						lbl := fmt.Sprintf("%s · %.0f kDa", tgt.Protein, tgt.ExpectedKDa)
+						annots = append(annots, memAnnot{
+							rawY:  by,
+							label: lbl,
+							col:   tok.Text,
+						})
+					}
+				}
+
+				// 3. Cool-cobalt dashed cut lines across membrane
+				for _, cut := range st.Model.CutLines {
+					if rf, ok := asterdoc.LogRfFromSize(marks, cut.CutKDa); ok {
+						cy := memY + float32(rf)*memHInner
+						col := tok.InfoText
+						pillBg := tok.InfoBg
+						for _, tgt := range st.Model.Targets {
+							if math.Abs(cut.CutKDa-tgt.ExpectedKDa) < 5.0 {
+								col = tok.Danger
+								pillBg = tok.Danger.Alpha(0.12)
+								break
+							}
+						}
+						cutPath := (&ui.Path{}).MoveTo(memX-3, cy).LineTo(memX+memW+3, cy).Dash(0, 5, 4).Cap(ui.RoundCap)
+						p.StrokePath(cutPath, 1.5, col)
+						annots = append(annots, memAnnot{
+							rawY:   cy,
+							label:  fmt.Sprintf("✂ %.0f kDa", cut.CutKDa),
+							col:    col,
+							pillBg: pillBg,
+							isCut:  true,
+						})
+					}
+				}
+
+				// 4. Deterministic vertical relaxation for right-side callouts
+				labelX := memX + memW + 10
+				if len(annots) > 0 {
+					sort.SliceStable(annots, func(i, j int) bool {
+						return annots[i].rawY < annots[j].rawY
 					})
+					minStep := float32(tok.TextMeta) + 8
+					minTop := memY
+					maxBot := memY + memHInner - lineH
+					for i := range annots {
+						y := annots[i].rawY - lineH*0.5
+						if y < minTop {
+							y = minTop
+						}
+						if i > 0 && y < annots[i-1].placed+minStep {
+							y = annots[i-1].placed + minStep
+						}
+						annots[i].placed = y
+					}
+					if last := len(annots) - 1; annots[last].placed > maxBot {
+						annots[last].placed = maxBot
+						for i := last - 1; i >= 0; i-- {
+							if annots[i].placed > annots[i+1].placed-minStep {
+								annots[i].placed = annots[i+1].placed - minStep
+							}
+						}
+					}
+					for _, a := range annots {
+						ts := p.ShapeText(a.label, s.FontSize(float32(tok.TextMeta)), 0)
+						cyLabel := a.placed + float32(ts.Height)*0.5
+						tickCol := tok.BorderStrong
+						if a.isCut {
+							tickCol = a.col.Alpha(0.60)
+						}
+						p.Line(memX+memW+2, a.rawY, labelX-3, cyLabel, 1, tickCol)
+						if a.isCut {
+							padX := float32(5)
+							padY := float32(2)
+							pillRect := ui.Rect{
+								X: labelX,
+								Y: a.placed - padY,
+								W: float32(ts.Width) + padX*2,
+								H: float32(ts.Height) + padY*2,
+							}
+							p.Fill(pillRect, a.pillBg, float32(tok.ControlRadius))
+							p.Text(ts, labelX+padX, a.placed, a.col)
+						} else {
+							p.Text(ts, labelX, a.placed, a.col)
+						}
+					}
 				}
-			}
+			})
+		}
 
-			// 4. Deterministic vertical relaxation for right-rail labels so none overlap
-			if len(annots) > 0 {
-				sort.SliceStable(annots, func(i, j int) bool {
-					return annots[i].rawY < annots[j].rawY
-				})
-				minStep := float32(tok.TextMeta) + 5
-				minTop := my + 2
-				maxBot := my + mh - lineH
-				for i := range annots {
-					y := annots[i].rawY - lineH*0.5
-					if y < minTop {
-						y = minTop
-					}
-					if i > 0 && y < annots[i-1].placed+minStep {
-						y = annots[i-1].placed + minStep
-					}
-					annots[i].placed = y
-				}
-				if last := len(annots) - 1; annots[last].placed > maxBot {
-					annots[last].placed = maxBot
-					for i := last - 1; i >= 0; i-- {
-						if annots[i].placed > annots[i+1].placed-minStep {
-							annots[i].placed = annots[i+1].placed - minStep
-						}
-					}
-				}
-				for _, a := range annots {
-					ts := p.ShapeText(a.label, s.FontSize(float32(tok.TextMeta)), 0)
-					cyLabel := a.placed + float32(ts.Height)*0.5
-					p.Line(bandX0+bandW+4, a.rawY, labelX-4, cyLabel, 1, a.col.Alpha(0.55))
-					p.Text(ts, labelX, a.placed, a.col)
-				}
+		renderStripInspector := func() {
+			inspAttrs := []s.Attr{
+				s.Radius(float32(tok.PanelRadius)),
+				s.Background(tok.Elevated),
+				s.BorderWidth(1),
+				s.BorderColor(tok.BorderSubtle),
 			}
-		})
+			if mobile {
+				inspAttrs = append(inspAttrs, s.Width(s.Fill))
+			} else {
+				inspAttrs = append(inspAttrs, s.Grow(2), s.MinWidth(260))
+			}
+			ui.Column().Style(inspAttrs...).Children(func() {
+				for idx, strip := range st.Model.Strips {
+					i := idx
+					sSpec := strip
+					bg := s.Transparent
+					if sSpec.StripID == st.SelectedStrip {
+						bg = tok.SelectedRow
+					}
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.Gap(float32(tok.Spacing4)),
+						s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+						s.Background(bg),
+						wave1InteractiveMicro(tok.SelectedRow),
+					).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+							ui.Text(sSpec.Label).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+							if sSpec.Extrapolated {
+								wave1StatusBadge(tok, "外推/未校准区间", "neutral")
+							}
+							if sSpec.PrimaryAntibody != "" {
+								wave1StatusBadge(tok, sSpec.PrimaryAntibody+" ("+sSpec.HostSpecies+")", "info")
+							}
+						})
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+							if sSpec.ECLSlot.Status == "captured" && sSpec.ECLSlot.SHA256 != "" {
+								shaShort := sSpec.ECLSlot.SHA256
+								if len(shaShort) > 8 {
+									shaShort = shaShort[:8]
+								}
+								ui.Text(fmt.Sprintf("ECL · %.2f MiB · %s · %d ROI", float64(sSpec.ECLSlot.SizeBytes)/(1024*1024), shaShort, len(sSpec.ECLSlot.ROIs))).Style(
+									s.FontSize(float32(tok.TextMeta)),
+									s.FontFeatures("tnum"),
+									s.TextColor(tok.SuccessText),
+								)
+							} else {
+								ui.Text("ECL 待采图").Style(
+									s.FontSize(float32(tok.TextMeta)),
+									s.TextColor(tok.TextMuted),
+								)
+							}
+							ui.Spacer()
+							if !st.ReadOnly {
+								lbl := "启用洗脱重探"
+								if sSpec.StripReprobe {
+									lbl = "已启用重探 ✓"
+								}
+								wave1PillKey(tok, fmt.Sprintf("wb-reprobe:%s:%s", st.ID, sSpec.StripID), lbl, sSpec.StripReprobe, func() {
+									st.Model.Strips[i].StripReprobe = !st.Model.Strips[i].StripReprobe
+									st.touch(true)
+								})
+							}
+							if st.OnAttachECL != nil {
+								sid := sSpec.StripID
+								wave1PillKey(tok, fmt.Sprintf("wb-ecl:%s:%s", st.ID, sid), "挂载条带 ECL 图", false, func() {
+									st.SelectedStrip = sid
+									st.OnAttachECL(sid)
+								})
+							}
+						})
+					})
+					if i < len(st.Model.Strips)-1 {
+						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+					}
+				}
+			})
+		}
 
-		// Per-strip list: target proteins, antibody host, Reprobe toggle, and >2MiB ECL capture status
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Radius(float32(tok.ControlRadius)),
-			s.Background(tok.Canvas),
-			s.BorderWidth(1),
-			s.BorderColor(tok.BorderSubtle),
-		).Children(func() {
-			for idx, strip := range st.Model.Strips {
-				i := idx
-				sSpec := strip
-				bg := tok.Canvas
-				if sSpec.StripID == st.SelectedStrip {
-					bg = tok.AccentSoftBg
-				}
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.Wrap(true),
-					s.Align(s.Center),
-					s.Gap(float32(tok.Spacing8)),
-					s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
-					s.Background(bg),
-				).Children(func() {
-					ui.Text(sSpec.Label).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-					if sSpec.Extrapolated {
-						wave1StatusBadge(tok, "外推/未校准区间", "warning")
-					}
-					if sSpec.PrimaryAntibody != "" {
-						wave1StatusBadge(tok, sSpec.PrimaryAntibody+" ("+sSpec.HostSpecies+")", "accent")
-					}
-					if sSpec.ECLSlot.Status == "captured" && sSpec.ECLSlot.SHA256 != "" {
-						shaShort := sSpec.ECLSlot.SHA256
-						if len(shaShort) > 8 {
-							shaShort = shaShort[:8]
-						}
-						wave1StatusBadge(tok, fmt.Sprintf("ECL · %.2f MiB · %s · %d ROI", float64(sSpec.ECLSlot.SizeBytes)/(1024*1024), shaShort, len(sSpec.ECLSlot.ROIs)), "success")
-					} else {
-						wave1StatusBadge(tok, "ECL 待采图", "neutral")
-					}
-					if !st.ReadOnly {
-						lbl := "启用洗脱重探"
-						if sSpec.StripReprobe {
-							lbl = "已启用重探 ✓"
-						}
-						wave1PillKey(tok, fmt.Sprintf("wb-reprobe:%s:%s", st.ID, sSpec.StripID), lbl, sSpec.StripReprobe, func() {
-							st.Model.Strips[i].StripReprobe = !st.Model.Strips[i].StripReprobe
-							st.touch(true)
-						})
-					}
-					if st.OnAttachECL != nil {
-						sid := sSpec.StripID
-						wave1PillKey(tok, fmt.Sprintf("wb-ecl:%s:%s", st.ID, sid), "挂载条带 ECL 图", false, func() {
-							st.SelectedStrip = sid
-							st.OnAttachECL(sid)
-						})
-					}
-				})
-				if i < len(st.Model.Strips)-1 {
-					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
-				}
-			}
-		})
+		if mobile {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing12))).Children(func() {
+				renderMembraneCanvas()
+				renderStripInspector()
+			})
+		} else {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(float32(tok.Spacing16))).Children(func() {
+				renderMembraneCanvas()
+				renderStripInspector()
+			})
+		}
 	})
 }
 

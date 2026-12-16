@@ -1,6 +1,9 @@
 package vizui
 
 import (
+	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -158,6 +161,43 @@ func TestSemanticZoom_AllFiveBlocks_CompactExpandFooterAndDebug(t *testing.T) {
 	if ttNoHdr.HasText("调整参数") {
 		t.Fatalf("HideHeaderToggle=true must suppress header 调整参数 pill, got %v", ttNoHdr.Texts())
 	}
+
+	// 7. CompactHeaderExtra + ReplaceCompactBadge=true omits built-in badge and renders extra
+	ratioReplace := NewRatioPrepBlockState("工作液配制", "母液", "稀释液",
+		scimath.RatioDilutionInput{RatioDenom: 10, VolumePerTargetUL: 100, TargetCount: 12, OveragePct: 10},
+	)
+	ratioReplace.ID = "blk-ratio-replace"
+	ratioReplace.Compact = true
+	ratioReplace.HideHeaderToggle = true
+	ratioReplace.ReplaceCompactBadge = true
+	ratioReplace.SourceMode = "manual"
+	ratioReplace.CompactHeaderExtra = func() {
+		ui.Text("试算草案").Style(s.FontSize(float32(tok.TextMeta)))
+	}
+	ttReplace := ui.NewTesterWith(func() { RenderRatioPrepBlock(tok, ratioReplace, false) }, 900, 600, ui.TesterOptions{})
+	ttReplace.Frame()
+	if ttReplace.HasText("1:10") {
+		t.Fatalf("ReplaceCompactBadge=true must omit built-in 1:10 badge, got %v", ttReplace.Texts())
+	}
+	if !ttReplace.HasText("试算草案") {
+		t.Fatalf("ReplaceCompactBadge=true must render CompactHeaderExtra, got %v", ttReplace.Texts())
+	}
+
+	// 8. ReplaceCompactBadge=false + CompactHeaderExtra!=nil renders both built-in badge and extra
+	ratioBoth := NewRatioPrepBlockState("工作液配制", "母液", "稀释液",
+		scimath.RatioDilutionInput{RatioDenom: 10, VolumePerTargetUL: 100, TargetCount: 12, OveragePct: 10},
+	)
+	ratioBoth.ID = "blk-ratio-both"
+	ratioBoth.Compact = true
+	ratioBoth.HideHeaderToggle = true
+	ratioBoth.ReplaceCompactBadge = false
+	ratioBoth.SourceMode = "manual"
+	ratioBoth.CompactHeaderExtra = func() {
+		ui.Text("Rev 2").Style(s.FontSize(float32(tok.TextMeta)))
+	}
+	ttBoth := ui.NewTesterWith(func() { RenderRatioPrepBlock(tok, ratioBoth, false) }, 900, 600, ui.TesterOptions{})
+	ttBoth.Frame()
+	assertHas(t, ttBoth, "1:10", "Rev 2")
 }
 
 func TestWBMembraneAndThermocyclerCraftAndWellRoleColor(t *testing.T) {
@@ -193,5 +233,97 @@ func TestWBMembraneAndThermocyclerCraftAndWellRoleColor(t *testing.T) {
 			tt.Frame()
 			assertHas(t, tt, "Touchdown", "热盖")
 		}
+	}
+}
+
+func TestWave4InstrumentsV3_LightDarkAndDebugMode(t *testing.T) {
+	// 1. SerialDilution hides developer density pills unless DebugMode is true
+	tok := tokens.LightTokens()
+	sd := wave2SerialFixture()
+	sd.DebugMode = false
+	ttSD := ui.NewTesterWith(func() { RenderSerialDilutionBlock(tok, sd, false) }, 1180, 900, ui.TesterOptions{})
+	ttSD.Frame()
+	for _, devPill := range []string{"micro", "compact", "body", "operate"} {
+		if ttSD.HasText(devPill) {
+			t.Fatalf("SerialDilution DebugMode=false must hide developer pill %q, got %v", devPill, ttSD.Texts())
+		}
+	}
+	sd.DebugMode = true
+	bumpRev(sd.Rev)
+	ttSD.Frame()
+	assertHas(t, ttSD, "micro", "compact", "body", "operate")
+
+	// 2. Render all 5 instruments cleanly in Light and Dark (and export PNGs when ASTERVIZ_SCREENSHOT_DIR is set)
+	outDir := os.Getenv("ASTERVIZ_SCREENSHOT_DIR")
+	if outDir != "" {
+		if err := os.MkdirAll(outDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	renderAndCheck := func(name string, w, h float32, dark bool, mobile bool, view func(tokens.Tokens), wants ...string) {
+		tk := tokens.LightTokens()
+		if dark {
+			tk = tokens.DarkTokens()
+		}
+		tt := ui.NewTesterWith(func() {
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.Height(s.Fill),
+				s.Padding(float32(tk.Spacing16)),
+				s.Background(tk.Canvas),
+			).Children(func() {
+				view(tk)
+			})
+		}, w, h, ui.TesterOptions{Dark: dark})
+		tt.Frame()
+		if len(wants) > 0 {
+			assertHas(t, tt, wants...)
+		}
+		if outDir != "" {
+			img := tt.Image()
+			f, err := os.Create(filepath.Join(outDir, name))
+			if err != nil {
+				t.Fatalf("Create(%s): %v", name, err)
+			}
+			defer f.Close()
+			if err := png.Encode(f, img); err != nil {
+				t.Fatalf("png.Encode(%s): %v", name, err)
+			}
+		}
+	}
+
+	wbModel := asterdoc.NewWBMembraneFromGel("plate-gel", asterdoc.DefaultGelLanesModel("sds_page"))
+	wbModel.CutLines = append(wbModel.CutLines, asterdoc.WBCutLine{ID: "cut-50", CutKDa: 50, Label: "50 kDa"})
+	asterdoc.AssignTargetsToStrips(&wbModel)
+
+	for _, dark := range []bool{false, true} {
+		themeTag := "light"
+		if dark {
+			themeTag = "dark"
+		}
+		renderAndCheck("v3_wb_"+themeTag+".png", 1040, 560, dark, false, func(tk tokens.Tokens) {
+			st := &WBMembraneState{ID: "wb-v3", Model: wbModel, GelLabel: "SDS-PAGE 凝胶", Rev: ui.NewSignal(uint64(1))}
+			RenderWBMembraneBlock(tk, st, false)
+		}, "对数 kDa 标尺", "来源凝胶 SDS-PAGE 凝胶", "外推/未校准区间")
+
+		renderAndCheck("v3_gel_"+themeTag+".png", 1040, 560, dark, false, func(tk tokens.Tokens) {
+			st := &GelLanesState{ID: "gel-v3", Model: asterdoc.DefaultGelLanesModel("sds_page"), SelectedLane: 2, Rev: ui.NewSignal(uint64(1))}
+			RenderGelLanesBlock(tk, st, false)
+		}, "SDS-PAGE", "Ladder", "Control 1")
+
+		renderAndCheck("v3_tc_"+themeTag+".png", 1040, 500, dark, false, func(tk tokens.Tokens) {
+			st := &ThermocyclerState{ID: "tc-v3", Model: asterdoc.DefaultThermocyclerModel("rt_qpcr_sybr"), Rev: ui.NewSignal(uint64(1))}
+			RenderThermocyclerBlock(tk, st, false)
+		}, "SYBR Green qPCR", "热盖 105°C", "光学读数")
+
+		renderAndCheck("v3_serial_"+themeTag+".png", 900, 620, dark, false, func(tk tokens.Tokens) {
+			st := NewSerialDilutionBlockState("抗生素系列稀释", 1000, 10, 5, 10)
+			RenderSerialDilutionBlock(tk, st, false)
+		}, "抗生素系列稀释", "微体积警报 (< 2 µL)", "S1")
+
+		renderAndCheck("v3_mm_"+themeTag+".png", 900, 520, dark, false, func(tk tokens.Tokens) {
+			st := &MasterMixState{ID: "mm-v3", Model: asterdoc.DefaultMasterMixBlockModel(), Rev: ui.NewSignal(uint64(1))}
+			RenderMasterMixBlock(tk, st, false)
+		}, "qPCR Master Mix", "1. RNase-free Water")
 	}
 }

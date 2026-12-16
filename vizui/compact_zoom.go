@@ -32,18 +32,17 @@ type compactBarSegment struct {
 	Color s.Color
 }
 
-// renderCompactProportionalBar draws a crisp Leica Monochrome proportional bar.
+// renderCompactProportionalBar draws a sleek borderless proportional bar.
 func renderCompactProportionalBar(tok tokens.Tokens, height float32, segs ...compactBarSegment) {
 	if height <= 0 {
-		height = float32(tok.Spacing8) + 2
+		height = float32(tok.Spacing8) * 0.75
 	}
 	ui.Box().Style(
 		s.Width(s.Fill),
 		s.Height(height),
 		s.Radius(float32(tok.PillRadius)),
-		s.Background(tok.Elevated),
-		s.BorderWidth(1),
-		s.BorderColor(tok.BorderSubtle),
+		s.Background(tok.RecessedWell),
+		s.BorderWidth(0),
 	).Draw(func(p *ui.Painter, r ui.Rect) {
 		if r.W <= 2 || r.H <= 2 {
 			return
@@ -78,12 +77,14 @@ func renderCompactProportionalBar(tok tokens.Tokens, height float32, segs ...com
 }
 
 type compactZoomHeader struct {
-	Title            string
-	Subtitle         string
-	BadgeLabel       string
-	BadgeTone        string
-	IDTag            string
-	HideHeaderToggle bool
+	Title               string
+	Subtitle            string
+	BadgeLabel          string
+	BadgeTone           string
+	IDTag               string
+	HideHeaderToggle    bool
+	ReplaceCompactBadge bool
+	CompactHeaderExtra  func()
 }
 
 func renderCompactZoomBody(
@@ -104,12 +105,12 @@ func renderCompactZoomBody(
 		dispTitle := stripDebugTags(hdr.Title, dbg)
 		dispSub := stripDebugTags(hdr.Subtitle, dbg)
 
-		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Start), s.Gap(float32(tok.Spacing8))).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 				ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 					ui.Text(dispTitle).Style(
 						s.FontSize(float32(tok.TextSection)),
-						s.FontWeight(s.Bold),
+						s.FontWeight(s.Semibold),
 						s.TextColor(tok.Text),
 					)
 					if dbg && strings.TrimSpace(hdr.IDTag) != "" {
@@ -125,8 +126,11 @@ func renderCompactZoomBody(
 				}
 			})
 			ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.NoShrink(true)).Children(func() {
-				if hdr.BadgeLabel != "" {
+				if !hdr.ReplaceCompactBadge && hdr.BadgeLabel != "" {
 					wave1StatusBadge(tok, hdr.BadgeLabel, hdr.BadgeTone)
+				}
+				if hdr.CompactHeaderExtra != nil {
+					hdr.CompactHeaderExtra()
 				}
 				if !readOnly && !hdr.HideHeaderToggle && paramBody != nil && expanded != nil {
 					wave1PillKey(tok, rootKey+":toggle-params", "调整参数", expanded.Get(), func() {
@@ -187,19 +191,71 @@ func renderCompactZoomCard(
 	})
 }
 
+func renderCompactMetricStrip(tok tokens.Tokens, cols func()) {
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Gap(float32(tok.Spacing12)),
+		s.Padding(float32(tok.Spacing12), float32(tok.Spacing16)),
+		s.Radius(tok.InnerPanelRadius(tok.Spacing4)),
+		s.Background(tok.RecessedWell),
+		s.BorderWidth(0),
+	).Children(cols)
+}
+
+func splitMetricValueUnit(raw string) (string, string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "待计算" || trimmed == "无合格范围" || trimmed == "—" {
+		return trimmed, ""
+	}
+	idx := strings.LastIndex(trimmed, " ")
+	if idx <= 0 || idx >= len(trimmed)-1 {
+		return trimmed, ""
+	}
+	left := strings.TrimSpace(trimmed[:idx])
+	right := strings.TrimSpace(trimmed[idx+1:])
+	if left == "" || right == "" || strings.HasSuffix(left, "→") {
+		return trimmed, ""
+	}
+	return left, right
+}
+
 func compactMetricPair(tok tokens.Tokens, label, value string, emphasize bool) {
 	valColor := tok.Text
 	if emphasize {
 		valColor = tok.Accent
 	}
-	ui.Column().Style(s.Gap(2)).Children(func() {
-		ui.Text(value).Style(
-			s.FontSize(float32(tok.TextSection)),
-			s.FontWeight(s.Bold),
-			s.FontFeatures("tnum"),
-			s.TextColor(valColor),
-			s.SingleLine(true),
-		)
+	numPart, unitPart := splitMetricValueUnit(value)
+	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+		if unitPart != "" {
+			ui.Spans([]ui.Span{
+				{
+					Text: numPart,
+					Style: s.Of(
+						s.FontSize(float32(tok.TextSection)),
+						s.FontWeight(s.Semibold),
+						s.FontFeatures("tnum"),
+						s.TextColor(valColor),
+					),
+				},
+				{
+					Text: " " + unitPart,
+					Style: s.Of(
+						s.FontSize(float32(tok.TextMeta)),
+						s.FontWeight(s.Regular),
+						s.TextColor(tok.TextMuted),
+					),
+				},
+			})
+		} else {
+			ui.Text(numPart).Style(
+				s.FontSize(float32(tok.TextSection)),
+				s.FontWeight(s.Semibold),
+				s.FontFeatures("tnum"),
+				s.TextColor(valColor),
+				s.SingleLine(true),
+			)
+		}
 		ui.Text(label).Style(
 			s.FontSize(float32(tok.TextMeta)),
 			s.TextColor(tok.TextMuted),

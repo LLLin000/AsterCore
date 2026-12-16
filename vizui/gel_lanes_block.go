@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -13,13 +14,13 @@ import (
 
 // GelLanesState drives SC-05 electrophoresis gel lane planning and log-scale visualization.
 type GelLanesState struct {
-	ID            string
-	Model         asterdoc.GelLanesModel
-	SelectedLane  int
-	ReadOnly      bool
-	Rev           *ui.Signal[uint64]
-	OnChange      func()
-	OnSwitchKind  func(kind string)
+	ID           string
+	Model        asterdoc.GelLanesModel
+	SelectedLane int
+	ReadOnly     bool
+	Rev          *ui.Signal[uint64]
+	OnChange     func()
+	OnSwitchKind func(kind string)
 }
 
 func (st *GelLanesState) ensureRev() *ui.Signal[uint64] {
@@ -75,28 +76,27 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 			if st.Model.GelKind == "agarose" {
 				kindLbl = "Agarose 凝胶"
 			}
-			wave1StatusBadge(tok, fmt.Sprintf("%s %.1f%%", kindLbl, st.Model.GelPercent), "accent")
+			wave1StatusBadge(tok, fmt.Sprintf("%s %.1f%%", kindLbl, st.Model.GelPercent), "info")
 			wave1StatusBadge(tok, fmt.Sprintf("标尺 %s (非物理距离 mm)", st.Model.AxisUnit), "neutral")
 			wave1StatusBadge(tok, fmt.Sprintf("%d 孔梳 · 上限 %.0f µL/孔", st.Model.CombSlots, st.Model.MaxWellVolUL), "neutral")
 		})
 
-		// Mode switcher pills (protein kDa vs nucleic acid bp) when editable
+		// Mode switcher segmented track (protein kDa vs nucleic acid bp) + quick actions when editable
 		if !st.ReadOnly {
+			activeKind := "sds_page"
+			if st.Model.GelKind == "agarose" {
+				activeKind = "agarose"
+			}
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				wave1PillKey(tok, "gel-kind-sds:"+st.ID, "蛋白 SDS-PAGE (kDa)", st.Model.GelKind != "agarose", func() {
+				wave1SegmentedSwitcher(tok, "gel-kind:"+st.ID, "gel-kind-pill:"+st.ID, activeKind, []wave1SegmentOption{
+					{Key: "sds_page", Label: "蛋白 SDS-PAGE (kDa)"},
+					{Key: "agarose", Label: "核酸琼脂糖 (bp)"},
+				}, func(kind string) {
 					if st.OnSwitchKind != nil {
-						st.OnSwitchKind("sds_page")
+						st.OnSwitchKind(kind)
 						return
 					}
-					st.Model = asterdoc.DefaultGelLanesModel("sds_page")
-					st.touch(true)
-				})
-				wave1PillKey(tok, "gel-kind-dna:"+st.ID, "核酸琼脂糖 (bp)", st.Model.GelKind == "agarose", func() {
-					if st.OnSwitchKind != nil {
-						st.OnSwitchKind("agarose")
-						return
-					}
-					st.Model = asterdoc.DefaultGelLanesModel("agarose")
+					st.Model = asterdoc.DefaultGelLanesModel(kind)
 					st.touch(true)
 				})
 				wave1PillKey(tok, "gel-batch-load:"+st.ID, "批量上样 15 µL", false, func() {
@@ -130,54 +130,74 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 
 		// Legend distinguishing Marker calibration vs planned reference bands
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
-			ui.Text("━ Marker 参考位置").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.Accent))
-			ui.Text("┄ 预期目标条带 (规划参考，非实测条带)").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+			ui.Text("━ Marker 参考位置").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+			ui.Text("┄ 预期目标条带 (规划参考，非实测条带)").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.InfoText))
 		})
 
-		// Blocking / warning banner
+		// Blocking / warning banner (borderless soft-tinted)
 		if isBlocked {
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 				s.Radius(float32(tok.ControlRadius)),
-				s.Background(tok.DangerBg),
-				s.BorderWidth(1),
-				s.BorderColor(tok.Danger.Alpha(0.45)),
+				s.Background(tok.Danger.Alpha(0.10)),
+				s.BorderWidth(0),
 			).Children(func() {
-				ui.Text("阻断校验：" + blkIssue.Message).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.DangerText))
+				ui.Text("阻断校验：" + blkIssue.Message).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.DangerText))
 			})
 		}
 
-		// Non-linear log10 gel slab schematic preserving all CombSlots physical positions
-		gelH := float32(224)
-		if mobile {
-			gelH = 192
-		}
-		ui.Box().Style(
-			s.Width(s.Fill),
-			s.Height(gelH),
-			s.Radius(float32(tok.ControlRadius)),
-			s.Background(tok.Canvas),
-			s.BorderWidth(1),
-			s.BorderColor(tok.BorderSubtle),
-		).Draw(func(p *ui.Painter, r ui.Rect) {
-				leftAxisW := float32(62)
+		renderGelCassette := func() {
+			gelH := float32(280)
+			if mobile {
+				gelH = 220
+			}
+			cassetteAttrs := []s.Attr{
+				s.Height(gelH),
+				s.Radius(float32(tok.PanelRadius)),
+				s.Background(tok.RecessedWell),
+				s.BorderWidth(1),
+				s.BorderColor(tok.BorderSubtle),
+			}
+			if mobile {
+				cassetteAttrs = append(cassetteAttrs, s.Width(s.Fill))
+			} else {
+				cassetteAttrs = append(cassetteAttrs, s.Grow(3), s.MinWidth(360), s.MaxWidth(520))
+			}
+			ui.Box().Style(cassetteAttrs...).Draw(func(p *ui.Painter, r ui.Rect) {
+				leftAxisW := float32(58)
 				plotX := r.X + leftAxisW
 				plotW := r.W - leftAxisW - 12
-				plotY := r.Y + 22
-				plotH := r.H - 36
+				plotY := r.Y + 26
+				plotH := r.H - 44
 				if plotW <= 40 || plotH <= 40 {
 					return
 				}
-				p.Fill(ui.Rect{X: plotX, Y: plotY, W: plotW, H: plotH}, tok.Elevated, 4)
-				p.Border(ui.Rect{X: plotX, Y: plotY, W: plotW, H: plotH}, tok.BorderStrong, 1, 4)
 
+				gelRad := float32(tok.ControlRadius)
+				gelRect := ui.Rect{X: plotX, Y: plotY, W: plotW, H: plotH}
+				p.FillGradient(gelRect, ui.LinearGradient{
+					From:  tok.Elevated.Alpha(0.50),
+					To:    tok.Surface,
+					Angle: 180,
+					Oklab: true,
+				}, gelRad)
+				p.Border(gelRect, tok.Border, 1, gelRad)
+				if tok.SpecularRimTop.IsSet() {
+					p.Line(plotX+gelRad, plotY+0.5, plotX+plotW-gelRad, plotY+0.5, 1, tok.SpecularRimTop)
+				}
+
+				// Unit header
+				unitTs := p.ShapeText(st.Model.AxisUnit, s.FontSize(float32(tok.TextMeta)), 0)
+				p.Text(unitTs, plotX-6-float32(unitTs.Width), r.Y+6, tok.TextMuted)
+
+				// Horizontal log10 gridlines + right-aligned tnum axis ticks
 				for _, b := range st.Model.LadderMarks {
 					by := plotY + float32(b.Rf)*plotH
-					p.Line(plotX, by, plotX+plotW, by, 1, tok.BorderSubtle)
-					lbl := fmt.Sprintf("%.0f %s", b.Size, b.Unit)
+					p.Line(plotX+2, by, plotX+plotW-2, by, 1, tok.HairlineDivider)
+					lbl := fmt.Sprintf("%.0f", b.Size)
 					ts := p.ShapeText(lbl, s.FontSize(float32(tok.TextMeta)), 0)
-					p.Text(ts, r.X+6, by-7, tok.TextMuted)
+					p.Text(ts, plotX-6-float32(ts.Width), by-float32(ts.Height)*0.5, tok.TextMuted)
 				}
 
 				totalSlots := st.Model.CombSlots
@@ -195,40 +215,97 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 				for slotNo := 1; slotNo <= totalSlots; slotNo++ {
 					lx := plotX + float32(slotNo-1)*laneW
 					lane, occupied := laneByNo[slotNo]
-					wellRect := ui.Rect{X: lx + 3, Y: plotY - 12, W: maxF32(10, laneW-6), H: 10}
+
+					// Subtle vertical translucent lane column
+					colBg := tok.RecessedWell.Alpha(0.18)
+					if occupied {
+						colBg = tok.RecessedWell.Alpha(0.30)
+						if lane.LaneNo == st.SelectedLane {
+							colBg = tok.InfoBg
+						}
+					}
+					p.Fill(ui.Rect{X: lx + 2, Y: plotY + 4, W: maxF32(6, laneW-4), H: plotH - 8}, colBg, 2)
+
+					// Notched comb loading well along top edge
+					wellW := maxF32(10, laneW-6)
+					wellX := lx + (laneW-wellW)*0.5
+					wellH := float32(13)
+					wellY := plotY - 8
+					wellRect := ui.Rect{X: wellX, Y: wellY, W: wellW, H: wellH}
 					wellBg := tok.Canvas
 					wellBd := tok.BorderSubtle
+					overflow := false
 					if occupied {
 						wellBg = tok.Surface
 						wellBd = tok.BorderStrong
 						if st.Model.MaxWellVolUL > 0 && lane.LoadVolUL > st.Model.MaxWellVolUL {
-							wellBg = tok.DangerBg
+							overflow = true
+							wellBg = tok.Danger.Alpha(0.12)
 							wellBd = tok.Danger
 						} else if lane.LaneNo == st.SelectedLane {
-							wellBg = tok.AccentSoftBg
-							wellBd = tok.Accent
+							wellBd = tok.InfoText
 						}
 					}
 					p.Fill(wellRect, wellBg, 2)
 					p.Border(wellRect, wellBd, 1, 2)
 
+					// Proportional loading dye fill + meniscus inside occupied well
+					if occupied && lane.LoadVolUL > 0 && st.Model.MaxWellVolUL > 0 {
+						fillFrac := float32(lane.LoadVolUL / st.Model.MaxWellVolUL)
+						if fillFrac > 1 {
+							fillFrac = 1
+						}
+						if fillFrac < 0.15 {
+							fillFrac = 0.15
+						}
+						liqH := (wellH - 2) * fillFrac
+						liqY := wellY + wellH - 1 - liqH
+						liqCol := tok.InfoText.Alpha(0.28)
+						meniscusCol := tok.InfoText.Alpha(0.75)
+						if overflow {
+							liqCol = tok.Danger.Alpha(0.32)
+							meniscusCol = tok.Danger
+						}
+						p.Fill(ui.Rect{X: wellX + 1, Y: liqY, W: maxF32(4, wellW-2), H: liqH}, liqCol, 1)
+						p.Line(wellX+1, liqY, wellX+wellW-1, liqY, 1.2, meniscusCol)
+					}
+
 					lTxt := p.ShapeText(fmt.Sprintf("L%d", slotNo), s.FontSize(float32(tok.TextMeta)), 0)
-					p.Text(lTxt, lx+4, plotY+plotH+2, tok.TextMuted)
+					p.Text(lTxt, lx+(laneW-float32(lTxt.Width))*0.5, plotY+plotH+4, tok.TextMuted)
 					if !occupied {
 						continue
 					}
 
+					// Pre-stained ladder capsules
 					if strings.EqualFold(lane.Role, "ladder") {
+						capW := maxF32(8, laneW-10)
+						capX := lx + (laneW-capW)*0.5
+						capH := float32(5)
 						for _, b := range st.Model.LadderMarks {
 							by := plotY + float32(b.Rf)*plotH
-							p.Fill(ui.Rect{X: lx + 5, Y: by - 2, W: maxF32(6, laneW-10), H: 4}, tok.Accent, 2)
+							capCol := tok.TextMuted
+							if strings.EqualFold(b.Unit, "kDa") {
+								if math.Abs(b.Size-70) < 1 {
+									capCol = tok.Danger
+								} else if math.Abs(b.Size-25) < 1 {
+									capCol = tok.Success
+								}
+							} else {
+								capCol = tok.InfoText.Alpha(0.72)
+							}
+							p.Fill(ui.Rect{X: capX, Y: by - capH*0.5, W: capW, H: capH}, capCol, capH*0.5)
 						}
 						continue
 					}
 
+					// Soft 3-layer glowing cool-cobalt / slate planned target bands
 					sizes := lane.TargetSizes
 					if len(sizes) == 0 && lane.ExpectedSize > 0 {
 						sizes = []float64{lane.ExpectedSize}
+					}
+					bandBase := tok.InfoText
+					if strings.EqualFold(lane.Role, "negative_control") {
+						bandBase = tok.TextMuted
 					}
 					for _, sz := range sizes {
 						if sz <= 0 {
@@ -236,110 +313,127 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 						}
 						if rf, ok := asterdoc.LogRfFromSize(st.Model.LadderMarks, sz); ok {
 							by := plotY + float32(rf)*plotH
-							bandCol := tok.Text.Alpha(0.55)
-							if strings.EqualFold(lane.Role, "negative_control") {
-								bandCol = tok.BorderStrong
-							}
-							// Segmented dashed planned band (visually distinct from solid measured bands)
-							bw := maxF32(8, laneW-12)
-							segW := maxF32(4, (bw-6)/3)
-							p.Fill(ui.Rect{X: lx + 6, Y: by - 1.5, W: segW, H: 3}, bandCol, 1)
-							p.Fill(ui.Rect{X: lx + 6 + segW + 3, Y: by - 1.5, W: segW, H: 3}, bandCol, 1)
-							if bw > segW*2+6 {
-								p.Fill(ui.Rect{X: lx + 6 + (segW+3)*2, Y: by - 1.5, W: segW, H: 3}, bandCol, 1)
-							}
+							bw := maxF32(8, laneW-10)
+							bx := lx + (laneW-bw)*0.5
+							p.Fill(ui.Rect{X: bx - 2, Y: by - 4.5, W: bw + 4, H: 9}, bandBase.Alpha(0.11), 4.5)
+							p.Fill(ui.Rect{X: bx - 0.5, Y: by - 2.75, W: bw + 1, H: 5.5}, bandBase.Alpha(0.32), 2.75)
+							p.Fill(ui.Rect{X: bx + 1, Y: by - 1.25, W: maxF32(4, bw-2), H: 2.5}, bandBase.Alpha(0.85), 1.25)
 						}
 					}
 				}
-		})
+			})
+		}
 
-		// Per-lane tabular rows inside a single grouped container (no card-inside-card borders)
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Radius(float32(tok.ControlRadius)),
-			s.Background(tok.Canvas),
-			s.BorderWidth(1),
-			s.BorderColor(tok.BorderSubtle),
-		).Children(func() {
-			for idx, ln := range st.Model.Lanes {
-				i := idx
-				lane := ln
-				overflow := st.Model.MaxWellVolUL > 0 && lane.LoadVolUL > st.Model.MaxWellVolUL
-				bg := tok.Canvas
-				if lane.LaneNo == st.SelectedLane {
-					bg = tok.AccentSoftBg
-				} else if overflow {
-					bg = tok.DangerBg
-				}
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.Wrap(true),
-					s.Align(s.Center),
-					s.Gap(float32(tok.Spacing8)),
-					s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
-					s.Background(bg),
-				).Children(func() {
-					ui.Text(fmt.Sprintf("L%d", lane.LaneNo)).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Accent))
-					name := lane.Label
-					if name == "" {
-						name = lane.SampleID
-					}
-					if name == "" {
-						name = "未命名泳道"
-					}
-					ui.Text(name).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-					wave1StatusBadge(tok, lane.Role, roleToneForGel(lane.Role))
-					volTxt := fmt.Sprintf("%.1f / %.0f µL", lane.LoadVolUL, st.Model.MaxWellVolUL)
-					volTone := "neutral"
-					if overflow {
-						volTone = "danger"
-					}
-					wave1StatusBadge(tok, volTxt, volTone)
-					if len(lane.TargetProteins) > 0 {
-						ui.Text("面板 " + strings.Join(lane.TargetProteins, "/")).Style(
-							s.FontSize(float32(tok.TextMeta)),
-							s.TextColor(tok.TextMuted),
-						)
-					} else if lane.ExpectedSize > 0 {
-						rfTxt := ""
-						if rf, ok := asterdoc.LogRfFromSize(st.Model.LadderMarks, lane.ExpectedSize); ok {
-							rfTxt = fmt.Sprintf(" · Rf %.2f", math.Round(rf*100)/100)
-						}
-						ui.Text(fmt.Sprintf("目的条带 %.0f %s%s", lane.ExpectedSize, lane.ExpectedUnit, rfTxt)).Style(
-							s.FontSize(float32(tok.TextMeta)),
-							s.FontFeatures("tnum"),
-							s.TextColor(tok.TextMuted),
-						)
-					}
-					if !st.ReadOnly {
-						wave1PillKey(tok, fmt.Sprintf("gel-vol-dec:%s:%d", st.ID, i), "-5 µL", false, func() {
-							if st.Model.Lanes[i].LoadVolUL >= 5 {
-								st.Model.Lanes[i].LoadVolUL -= 5
-							}
-							st.SelectedLane = st.Model.Lanes[i].LaneNo
-							st.touch(true)
-						})
-						wave1PillKey(tok, fmt.Sprintf("gel-vol-inc:%s:%d", st.ID, i), "+5 µL", false, func() {
-							st.Model.Lanes[i].LoadVolUL += 5
-							st.SelectedLane = st.Model.Lanes[i].LaneNo
-							st.touch(true)
-						})
-					}
-				})
-				if i < len(st.Model.Lanes)-1 {
-					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
-				}
+		renderLaneList := func() {
+			listAttrs := []s.Attr{
+				s.Radius(float32(tok.PanelRadius)),
+				s.Background(tok.Elevated),
+				s.BorderWidth(1),
+				s.BorderColor(tok.BorderSubtle),
 			}
-		})
+			if mobile {
+				listAttrs = append(listAttrs, s.Width(s.Fill))
+			} else {
+				listAttrs = append(listAttrs, s.Grow(2), s.MinWidth(260))
+			}
+			ui.Column().Style(listAttrs...).Children(func() {
+				for idx, ln := range st.Model.Lanes {
+					i := idx
+					lane := ln
+					overflow := st.Model.MaxWellVolUL > 0 && lane.LoadVolUL > st.Model.MaxWellVolUL
+					bg := s.Transparent
+					if lane.LaneNo == st.SelectedLane {
+						bg = tok.SelectedRow
+					} else if overflow {
+						bg = tok.Danger.Alpha(0.08)
+					}
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.Gap(float32(tok.Spacing4)),
+						s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+						s.Background(bg),
+						wave1InteractiveMicro(tok.SelectedRow),
+					).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+							ui.Text(fmt.Sprintf("L%d", lane.LaneNo)).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(tok.InfoText))
+							name := lane.Label
+							if name == "" {
+								name = lane.SampleID
+							}
+							if name == "" {
+								name = "未命名泳道"
+							}
+							ui.Text(name).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+							wave1StatusBadge(tok, lane.Role, roleToneForGel(lane.Role))
+							ui.Spacer()
+							volTxt := fmt.Sprintf("%.1f / %.0f µL", lane.LoadVolUL, st.Model.MaxWellVolUL)
+							volTone := "neutral"
+							if overflow {
+								volTone = "danger"
+							}
+							wave1StatusBadge(tok, volTxt, volTone)
+						})
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+							if len(lane.TargetProteins) > 0 {
+								ui.Text("面板 " + strings.Join(lane.TargetProteins, "/")).Style(
+									s.FontSize(float32(tok.TextMeta)),
+									s.TextColor(tok.TextMuted),
+								)
+							} else if lane.ExpectedSize > 0 {
+								rfTxt := ""
+								if rf, ok := asterdoc.LogRfFromSize(st.Model.LadderMarks, lane.ExpectedSize); ok {
+									rfTxt = fmt.Sprintf(" · Rf %.2f", math.Round(rf*100)/100)
+								}
+								ui.Text(fmt.Sprintf("目的条带 %.0f %s%s", lane.ExpectedSize, lane.ExpectedUnit, rfTxt)).ContentTransition(motion.NumericRoll()).Style(
+									s.FontSize(float32(tok.TextMeta)),
+									s.FontFeatures("tnum"),
+									s.TextColor(tok.TextMuted),
+								)
+							}
+							ui.Spacer()
+							if !st.ReadOnly {
+								wave1PillKey(tok, fmt.Sprintf("gel-vol-dec:%s:%d", st.ID, i), "-5 µL", false, func() {
+									if st.Model.Lanes[i].LoadVolUL >= 5 {
+										st.Model.Lanes[i].LoadVolUL -= 5
+									}
+									st.SelectedLane = st.Model.Lanes[i].LaneNo
+									st.touch(true)
+								})
+								wave1PillKey(tok, fmt.Sprintf("gel-vol-inc:%s:%d", st.ID, i), "+5 µL", false, func() {
+									st.Model.Lanes[i].LoadVolUL += 5
+									st.SelectedLane = st.Model.Lanes[i].LaneNo
+									st.touch(true)
+								})
+							}
+						})
+					})
+					if i < len(st.Model.Lanes)-1 {
+						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+					}
+				}
+			})
+		}
+
+		if mobile {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing12))).Children(func() {
+				renderGelCassette()
+				renderLaneList()
+			})
+		} else {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(float32(tok.Spacing16))).Children(func() {
+				renderGelCassette()
+				renderLaneList()
+			})
+		}
 	})
 }
 
 func roleToneForGel(role string) string {
 	switch strings.ToLower(strings.TrimSpace(role)) {
 	case "ladder":
-		return "accent"
+		return "info"
 	case "negative_control", "blank":
-		return "warning"
+		return "neutral"
 	default:
 		return "neutral"
 	}

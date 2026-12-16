@@ -36,12 +36,14 @@ type DoseResponseBlockState struct {
 	XLabel        string
 	YLabel        string
 	Arms          []DoseResponseArm
-	ReadOnly         bool
-	Compact          bool
-	Expanded         *ui.Signal[bool]
-	DebugMode        bool
-	HideHeaderToggle bool
-	CompactFooter    func()
+	ReadOnly            bool
+	Compact             bool
+	Expanded            *ui.Signal[bool]
+	DebugMode           bool
+	HideHeaderToggle    bool
+	ReplaceCompactBadge bool
+	CompactHeaderExtra  func()
+	CompactFooter       func()
 	Rev           *ui.Signal[uint64]
 	OnToggleMode  func(string)
 }
@@ -137,7 +139,7 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 						title = "动力学曲线"
 					}
 				}
-				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.TextColor(tok.Text))
+				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 				ui.Spacer()
 				wave1PillKey(tok, "w2-dose:mode-dose", "剂量–反应", isDose, func() {
 					st.Mode = "dose_response"
@@ -368,11 +370,13 @@ func renderDoseResponseCompact(tok tokens.Tokens, st *DoseResponseBlockState, mo
 			}
 		}
 		return compactZoomHeader{
-			Title:            title,
-			Subtitle:         sub,
-			BadgeLabel:       badgeLbl,
-			BadgeTone:        badgeTone,
-			HideHeaderToggle: st.HideHeaderToggle,
+			Title:               title,
+			Subtitle:            sub,
+			BadgeLabel:          badgeLbl,
+			BadgeTone:           badgeTone,
+			HideHeaderToggle:    st.HideHeaderToggle,
+			ReplaceCompactBadge: st.ReplaceCompactBadge,
+			CompactHeaderExtra:  st.CompactHeaderExtra,
 		}
 	}
 
@@ -392,46 +396,58 @@ func renderDoseResponseCompact(tok tokens.Tokens, st *DoseResponseBlockState, mo
 					return
 				}
 				if st.HasNonConverged() {
-					ui.Row().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing8)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.WarningBg), s.BorderWidth(1), s.BorderColor(tok.Warning)).Children(func() {
-						ui.Text("模型未收敛 · 禁止捏造 IC50").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Bold), s.TextColor(tok.WarningText))
+					ui.Row().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Warning.Alpha(0.12)), s.BorderWidth(0)).Children(func() {
+						ui.Text("模型未收敛 · 禁止捏造 IC50").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.WarningText))
 					})
 				}
-				for _, a := range st.Arms {
-					arm := a
-					col := doseArmColor(tok, arm.ColorIdx)
-					ic50 := arm.IC50Text
-					if isDose && !arm.Converged {
-						ic50 = "未收敛"
-					}
-					if strings.TrimSpace(ic50) == "" {
-						ic50 = "—"
-					}
-					ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
-						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-							ui.Box().Style(s.Width(float32(tok.Spacing8)), s.Height(float32(tok.Spacing8)), s.Radius(float32(tok.PillRadius)), s.Background(col), s.NoShrink(true))
-							ui.Text(arm.GroupName).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-							if isDose {
-								ui.Text("IC50 " + ic50).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
-							} else {
-								ui.Text(ic50).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
-							}
-							ui.Spacer()
-							ui.Text(fmt.Sprintf("R² = %.3f", arm.R2)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
-						})
-						r2Frac := arm.R2
-						if r2Frac < 0 {
-							r2Frac = 0
-						}
-						if r2Frac > 1 {
-							r2Frac = 1
-						}
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Padding(float32(tok.Spacing12), float32(tok.Spacing16)),
+					s.Radius(tok.InnerPanelRadius(tok.Spacing4)),
+					s.Background(tok.RecessedWell),
+					s.BorderWidth(0),
+					s.Gap(float32(tok.Spacing8)),
+				).Children(func() {
+					for idx, a := range st.Arms {
+						arm := a
+						col := doseArmColor(tok, arm.ColorIdx)
+						ic50 := arm.IC50Text
 						if isDose && !arm.Converged {
-							renderCompactProportionalBar(tok, float32(tok.Spacing4)+2, compactBarSegment{Frac: r2Frac, Color: tok.Warning})
-						} else {
-							renderCompactProportionalBar(tok, float32(tok.Spacing4)+2, compactBarSegment{Frac: r2Frac, Color: col})
+							ic50 = "未收敛"
 						}
-					})
-				}
+						if strings.TrimSpace(ic50) == "" {
+							ic50 = "—"
+						}
+						ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+								ui.Box().Style(s.Width(float32(tok.Spacing8)), s.Height(float32(tok.Spacing8)), s.Radius(float32(tok.PillRadius)), s.Background(col), s.NoShrink(true))
+								ui.Text(arm.GroupName).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Medium), s.TextColor(tok.Text))
+								if isDose {
+									ui.Text("IC50 " + ic50).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
+								} else {
+									ui.Text(ic50).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
+								}
+								ui.Spacer()
+								ui.Text(fmt.Sprintf("R² = %.3f", arm.R2)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
+							})
+							r2Frac := arm.R2
+							if r2Frac < 0 {
+								r2Frac = 0
+							}
+							if r2Frac > 1 {
+								r2Frac = 1
+							}
+							if isDose && !arm.Converged {
+								renderCompactProportionalBar(tok, float32(tok.Spacing8)*0.75, compactBarSegment{Frac: r2Frac, Color: tok.Warning})
+							} else {
+								renderCompactProportionalBar(tok, float32(tok.Spacing8)*0.75, compactBarSegment{Frac: r2Frac, Color: col})
+							}
+						})
+						if idx < len(st.Arms)-1 {
+							ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+						}
+					}
+				})
 			})
 		},
 		func() {
