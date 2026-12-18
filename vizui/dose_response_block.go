@@ -141,17 +141,17 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 				}
 				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 				ui.Spacer()
-				wave1PillKey(tok, "w2-dose:mode-dose", "剂量–反应", isDose, func() {
-					st.Mode = "dose_response"
+				activeMode := "dose_response"
+				if !isDose {
+					activeMode = "kinetic"
+				}
+				wave1SegmentedSwitcher(tok, "w2-dose:mode", "w2-dose-mode-pill", activeMode, []wave1SegmentOption{
+					{Key: "dose_response", Label: "剂量–反应"},
+					{Key: "kinetic", Label: "动力学"},
+				}, func(next string) {
+					st.Mode = next
 					if st.OnToggleMode != nil {
-						st.OnToggleMode("dose_response")
-					}
-					bumpRev(st.Rev)
-				})
-				wave1PillKey(tok, "w2-dose:mode-kinetic", "动力学", !isDose, func() {
-					st.Mode = "kinetic"
-					if st.OnToggleMode != nil {
-						st.OnToggleMode("kinetic")
+						st.OnToggleMode(next)
 					}
 					bumpRev(st.Rev)
 				})
@@ -163,8 +163,8 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 			}
 
 			if st.HasNonConverged() {
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.WarningBg), s.BorderWidth(1), s.BorderColor(tok.Warning)).Children(func() {
-					ui.Text("模型未收敛 · 禁止捏造 IC50").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Bold), s.TextColor(tok.WarningText))
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Warning.Alpha(0.10)), s.BorderWidth(0)).Children(func() {
+					ui.Text("拟合未收敛 · 暂不输出 IC50").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.WarningText))
 					for _, a := range st.Arms {
 						if !a.Converged && a.ConvergenceErr != "" {
 							ui.Text(fmt.Sprintf("%s：%s", a.GroupName, a.ConvergenceErr)).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.WarningText))
@@ -178,7 +178,7 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 			if mobile {
 				plotH = float32(tok.Spacing48)*2 + float32(tok.Spacing24)
 			}
-			ui.Box().Style(s.Width(s.Fill), s.Height(plotH), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Elevated), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle)).Draw(func(p *ui.Painter, r ui.Rect) {
+			ui.Box().Style(s.Width(s.Fill), s.Height(plotH), s.Radius(tok.InnerPanelRadius(tok.Spacing4)), s.Background(tok.RecessedWell), s.BorderWidth(0)).Draw(func(p *ui.Painter, r ui.Rect) {
 				padL := float32(tok.Spacing48)
 				padR := float32(tok.Spacing16)
 				padT := float32(tok.Spacing12)
@@ -261,7 +261,7 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 					yl = "响应"
 				}
 				ui.Text(fmt.Sprintf("%s →", xl)).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
-				ui.Text(fmt.Sprintf("↑ %s · Mean ± SD · error bars", yl)).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
+				ui.Text(fmt.Sprintf("↑ %s（均值 ± SD）", yl)).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
 				ui.Spacer()
 				for _, a := range st.Arms {
 					col := doseArmColor(tok, a.ColorIdx)
@@ -271,71 +271,86 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 					})
 				}
 			})
-			ui.Text("Mean ± SD").Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
 
-			// Summary table
+			// Summary table with aligned columns and hairline dividers
 			if len(st.Arms) > 0 {
-				ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing4)*0.25), s.Background(tok.HairlineDivider))
-				// header
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-					ui.Text("组别").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted), s.MinWidth(float32(tok.Spacing48)*2), s.SingleLine(true))
-					if isDose {
-						ui.Text("IC50").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted), s.SingleLine(true))
-					} else {
-						ui.Text("终点").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted), s.SingleLine(true))
-					}
-					ui.Text("R²").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted), s.SingleLine(true))
-					ui.Text("状态").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted), s.SingleLine(true))
-				})
-				for _, a := range st.Arms {
-					arm := a
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-						ui.Box().Style(s.Width(float32(tok.Spacing12)), s.Height(float32(tok.Spacing12)), s.Radius(float32(tok.PillRadius)), s.Background(doseArmColor(tok, arm.ColorIdx)), s.NoShrink(true))
-						ui.Text(arm.GroupName).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text), s.MinWidth(float32(tok.Spacing48)*2), s.SingleLine(true))
-						ic50 := arm.IC50Text
-						if isDose && !arm.Converged {
-							ic50 = "未收敛"
-						}
-						if strings.TrimSpace(ic50) == "" {
-							ic50 = "—"
-						}
-						if isDose {
-							ui.Text(fmt.Sprintf("IC50 %s", ic50)).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.SingleLine(true))
-						} else {
-							ui.Text(ic50).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
-						}
-						ui.Text(fmt.Sprintf("R² = %.4f", arm.R2)).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
-						if isDose && !arm.Converged {
-							wave1StatusBadge(tok, "未收敛", "warning")
-						} else if arm.Converged {
-							wave1StatusBadge(tok, "已收敛", "success")
-						} else {
-							wave1StatusBadge(tok, "—", "draft")
-						}
-						// N / SEM detail per arm (first point N shown)
-						detail := ""
-						if len(arm.Points) > 0 && arm.Points[0].N > 0 {
-							detail = fmt.Sprintf("n=%d", arm.Points[0].N)
-						}
-						if detail != "" {
-							ui.Text(detail).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
-						}
-					})
-					// per-point SEM detail line (compact)
-					if !mobile {
-						parts := []string{}
-						for _, pt := range arm.Points {
-							lbl := pt.XLabel
-							if lbl == "" {
-								lbl = formatFloatCleanZero(pt.XVal)
+				ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+					// header
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(float32(tok.Spacing4), 0), s.Gap(float32(tok.Spacing8))).Children(func() {
+						ui.Box().Style(s.Grow(2), s.MinWidth(96)).Children(func() {
+							ui.Text("组别").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted), s.SingleLine(true))
+						})
+						ui.Row().Style(s.Width(112), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+							if isDose {
+								ui.Text("IC50").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted), s.SingleLine(true))
+							} else {
+								ui.Text("终点").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted), s.SingleLine(true))
 							}
-							parts = append(parts, fmt.Sprintf("%s: %s±%s (SEM %s)", lbl, formatFloatCleanZero(pt.Mean), formatFloatCleanZero(pt.SD), formatFloatCleanZero(pt.SEM)))
-						}
-						if len(parts) > 0 {
-							ui.Text(strings.Join(parts, " · ")).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
-						}
+						})
+						ui.Row().Style(s.Width(96), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+							ui.Text("R²").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted), s.SingleLine(true))
+						})
+						ui.Row().Style(s.Width(80), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+							ui.Text("状态").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted), s.SingleLine(true))
+						})
+					})
+					for _, a := range st.Arms {
+						arm := a
+						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+						ui.Column().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing4), 0), s.Gap(2)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+								ui.Row().Style(s.Grow(2), s.MinWidth(96), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+									ui.Box().Style(s.Width(float32(tok.Spacing8)), s.Height(float32(tok.Spacing8)), s.Radius(float32(tok.PillRadius)), s.Background(doseArmColor(tok, arm.ColorIdx)), s.NoShrink(true))
+									ui.Text(arm.GroupName).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text), s.SingleLine(true))
+									if len(arm.Points) > 0 && arm.Points[0].N > 0 {
+										ui.Text(fmt.Sprintf("n=%d", arm.Points[0].N)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+									}
+								})
+								ic50 := arm.IC50Text
+								if isDose && !arm.Converged {
+									ic50 = "未收敛"
+								}
+								if strings.TrimSpace(ic50) == "" {
+									ic50 = "—"
+								}
+								ui.Row().Style(s.Width(112), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+									if isDose {
+										ui.Text(fmt.Sprintf("IC50 %s", ic50)).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.SingleLine(true))
+									} else {
+										ui.Text(ic50).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+									}
+								})
+								ui.Row().Style(s.Width(96), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+									ui.Text(fmt.Sprintf("%.4f", arm.R2)).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+								})
+								ui.Row().Style(s.Width(80), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+									if isDose && !arm.Converged {
+										wave1StatusBadge(tok, "未收敛", "warning")
+									} else if arm.Converged {
+										wave1StatusBadge(tok, "已收敛", "success")
+									} else {
+										wave1StatusBadge(tok, "—", "draft")
+									}
+								})
+							})
+							// per-point SEM detail line (compact)
+							if !mobile {
+								parts := []string{}
+								for _, pt := range arm.Points {
+									lbl := pt.XLabel
+									if lbl == "" {
+										lbl = formatFloatCleanZero(pt.XVal)
+									}
+									parts = append(parts, fmt.Sprintf("%s: %s±%s (SEM %s)", lbl, formatFloatCleanZero(pt.Mean), formatFloatCleanZero(pt.SD), formatFloatCleanZero(pt.SEM)))
+								}
+								if len(parts) > 0 {
+									ui.Text(strings.Join(parts, " · ")).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
+								}
+							}
+						})
 					}
-				}
+				})
 			}
 		})
 	})
@@ -360,7 +375,7 @@ func renderDoseResponseCompact(tok tokens.Tokens, st *DoseResponseBlockState, mo
 		if yl == "" {
 			yl = "响应"
 		}
-		sub := fmt.Sprintf("%d 组臂 · %s → %s", len(st.Arms), xl, yl)
+		sub := fmt.Sprintf("%d 个分组 · %s → %s", len(st.Arms), xl, yl)
 		badgeLbl, badgeTone := "待绑定数据", "draft"
 		if len(st.Arms) > 0 {
 			if st.HasNonConverged() {
@@ -396,8 +411,8 @@ func renderDoseResponseCompact(tok tokens.Tokens, st *DoseResponseBlockState, mo
 					return
 				}
 				if st.HasNonConverged() {
-					ui.Row().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Warning.Alpha(0.12)), s.BorderWidth(0)).Children(func() {
-						ui.Text("模型未收敛 · 禁止捏造 IC50").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.WarningText))
+					ui.Row().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Warning.Alpha(0.10)), s.BorderWidth(0)).Children(func() {
+						ui.Text("拟合未收敛 · 暂不输出 IC50").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.WarningText))
 					})
 				}
 				ui.Column().Style(
@@ -453,17 +468,17 @@ func renderDoseResponseCompact(tok tokens.Tokens, st *DoseResponseBlockState, mo
 		func() {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 				ui.Text("曲线模式").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-				wave1PillKey(tok, "w2-dose-compact:mode-dose", "剂量–反应", st.Mode != "kinetic", func() {
-					st.Mode = "dose_response"
+				activeMode := "dose_response"
+				if st.Mode == "kinetic" {
+					activeMode = "kinetic"
+				}
+				wave1SegmentedSwitcher(tok, "w2-dose-compact:mode", "w2-dose-compact-mode-pill", activeMode, []wave1SegmentOption{
+					{Key: "dose_response", Label: "剂量–反应"},
+					{Key: "kinetic", Label: "动力学"},
+				}, func(next string) {
+					st.Mode = next
 					if st.OnToggleMode != nil {
-						st.OnToggleMode("dose_response")
-					}
-					bumpRev(st.Rev)
-				})
-				wave1PillKey(tok, "w2-dose-compact:mode-kinetic", "动力学", st.Mode == "kinetic", func() {
-					st.Mode = "kinetic"
-					if st.OnToggleMode != nil {
-						st.OnToggleMode("kinetic")
+						st.OnToggleMode(next)
 					}
 					bumpRev(st.Rev)
 				})

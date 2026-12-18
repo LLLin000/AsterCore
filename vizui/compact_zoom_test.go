@@ -138,7 +138,7 @@ func TestSemanticZoom_AllFiveBlocks_CompactExpandFooterAndDebug(t *testing.T) {
 	}
 	ttDose := ui.NewTesterWith(func() { RenderDoseResponseBlock(tok, doseSt, false) }, 900, 600, ui.TesterOptions{})
 	ttDose.Frame()
-	assertHas(t, ttDose, "剂量反应", "模型未收敛 · 禁止捏造 IC50", "DrugA", "导出 IC50")
+	assertHas(t, ttDose, "剂量反应", "拟合未收敛 · 暂不输出 IC50", "DrugA", "导出 IC50")
 	if strings.Contains(strings.Join(ttDose.Texts(), "\n"), "SC-26") {
 		t.Fatalf("DoseResponse DebugMode=false leaked SC-26")
 	}

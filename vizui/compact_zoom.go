@@ -191,10 +191,77 @@ func renderCompactZoomCard(
 	})
 }
 
+func isCompactNarrow(mobile bool) bool {
+	if mobile {
+		return true
+	}
+	if c := ui.Current(); c != nil {
+		if sz := c.Size().Peek(); sz.Width > 0 && sz.Width < 380 {
+			return true
+		}
+	}
+	return false
+}
+
+type compactMetricItem struct {
+	Label     string
+	Value     string
+	Emphasize bool
+}
+
+func renderCompactMetricItems(tok tokens.Tokens, mobile bool, items ...compactMetricItem) {
+	if len(items) == 0 {
+		return
+	}
+	if isCompactNarrow(mobile) && len(items) >= 3 {
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Padding(float32(tok.Spacing12)),
+			s.Radius(tok.InnerPanelRadius(tok.Spacing4)),
+			s.Background(tok.RecessedWell),
+			s.BorderWidth(0),
+			s.Gap(float32(tok.Spacing8)),
+		).Children(func() {
+			if len(items) == 3 {
+				compactMetricPair(tok, items[0].Label, items[0].Value, items[0].Emphasize)
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(float32(tok.Spacing12))).Children(func() {
+					compactMetricPair(tok, items[1].Label, items[1].Value, items[1].Emphasize)
+					compactMetricPair(tok, items[2].Label, items[2].Value, items[2].Emphasize)
+				})
+				return
+			}
+			// 4+ items: balanced 2-column rows
+			for i := 0; i < len(items); i += 2 {
+				if i > 0 {
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+				}
+				end := i + 2
+				if end > len(items) {
+					end = len(items)
+				}
+				rowItems := items[i:end]
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(float32(tok.Spacing12))).Children(func() {
+					for _, it := range rowItems {
+						compactMetricPair(tok, it.Label, it.Value, it.Emphasize)
+					}
+				})
+			}
+		})
+		return
+	}
+	renderCompactMetricStrip(tok, func() {
+		for _, it := range items {
+			compactMetricPair(tok, it.Label, it.Value, it.Emphasize)
+		}
+	})
+}
+
 func renderCompactMetricStrip(tok tokens.Tokens, cols func()) {
 	ui.Row().Style(
 		s.Width(s.Fill),
-		s.Align(s.Center),
+		s.Wrap(true),
+		s.Align(s.Start),
 		s.Gap(float32(tok.Spacing12)),
 		s.Padding(float32(tok.Spacing12), float32(tok.Spacing16)),
 		s.Radius(tok.InnerPanelRadius(tok.Spacing4)),
@@ -223,43 +290,19 @@ func splitMetricValueUnit(raw string) (string, string) {
 func compactMetricPair(tok tokens.Tokens, label, value string, emphasize bool) {
 	valColor := tok.Text
 	if emphasize {
-		valColor = tok.Accent
+		valColor = tok.InfoText
 	}
-	numPart, unitPart := splitMetricValueUnit(value)
-	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-		if unitPart != "" {
-			ui.Spans([]ui.Span{
-				{
-					Text: numPart,
-					Style: s.Of(
-						s.FontSize(float32(tok.TextSection)),
-						s.FontWeight(s.Semibold),
-						s.FontFeatures("tnum"),
-						s.TextColor(valColor),
-					),
-				},
-				{
-					Text: " " + unitPart,
-					Style: s.Of(
-						s.FontSize(float32(tok.TextMeta)),
-						s.FontWeight(s.Regular),
-						s.TextColor(tok.TextMuted),
-					),
-				},
-			})
-		} else {
-			ui.Text(numPart).Style(
-				s.FontSize(float32(tok.TextSection)),
-				s.FontWeight(s.Semibold),
-				s.FontFeatures("tnum"),
-				s.TextColor(valColor),
-				s.SingleLine(true),
-			)
-		}
+	ui.Column().Style(s.Grow(1), s.MinWidth(88), s.Gap(2)).Children(func() {
+		ui.Text(value).ContentTransition(motion.NumericRoll()).Style(
+			s.FontSize(float32(tok.TextSection)),
+			s.FontWeight(s.Semibold),
+			s.FontFeatures("tnum"),
+			s.TextColor(valColor),
+			s.SingleLine(true),
+		)
 		ui.Text(label).Style(
 			s.FontSize(float32(tok.TextMeta)),
 			s.TextColor(tok.TextMuted),
-			s.SingleLine(true),
 		)
 	})
 }

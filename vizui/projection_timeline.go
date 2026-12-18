@@ -20,6 +20,7 @@ type ProportionalTimelineState struct {
 	Density     string // "micro" | "small" | "medium" | "large"
 	Mode        string // "design" | "reading" | "run"
 	ReadOnly    bool
+	DebugMode   bool
 	Model       asterdoc.ProportionalTimelineModel
 	NowFunc     func() time.Time
 	Rev         *ui.Signal[uint64]
@@ -199,7 +200,11 @@ func RenderProportionalTimelineContent(tok tokens.Tokens, st *ProportionalTimeli
 
 		if density == "micro" {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				wave1StatusBadge(tok, "SC-21", "accent")
+				microBadge := "时间分布"
+				if st.DebugMode {
+					microBadge = "SC-21"
+				}
+				wave1StatusBadge(tok, microBadge, "accent")
 				ui.Text(title).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 				ui.Spacer()
 				extra := ""

@@ -343,6 +343,8 @@ func wave1CompactInput(key string, sig *ui.Signal[string], ph string, width floa
 		s.Background(tok.Surface),
 		s.BorderWidth(1),
 		s.BorderColor(tok.BorderSubtle),
+		s.FocusVisible(s.BorderColor(tok.InfoText)),
+		ui.Animate(&ui.Transition{Animation: motion.Effective(motion.Micro), Colors: true}),
 		s.FontSize(float32(tok.TextData)),
 		s.FontFeatures("tnum"),
 		s.TextColor(tok.Text),
@@ -384,14 +386,16 @@ func renderCalcBindingBar(
 	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			ui.Text("计算来源").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-			wave1PillKey(tok, prefix+":src-bound", "关联容器", sourceMode != "manual", func() {
+			activeSrc := "bound"
+			if sourceMode == "manual" {
+				activeSrc = "manual"
+			}
+			wave1SegmentedSwitcher(tok, prefix+":src", prefix+":src-pill", activeSrc, []wave1SegmentOption{
+				{Key: "bound", Label: "关联容器"},
+				{Key: "manual", Label: "独立手动"},
+			}, func(next string) {
 				if onModeChange != nil {
-					onModeChange("bound")
-				}
-			})
-			wave1PillKey(tok, prefix+":src-manual", "独立手动", sourceMode == "manual", func() {
-				if onModeChange != nil {
-					onModeChange("manual")
+					onModeChange(next)
 				}
 			})
 

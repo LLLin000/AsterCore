@@ -18,6 +18,7 @@ type ImageCompareBlockState struct {
 	Density       string // "micro" | "small" | "medium" | "large"
 	Mode          string // "design" | "reading" | "run"
 	ReadOnly      bool
+	DebugMode     bool
 	Model         asterdoc.ImageCompareModel
 	ActiveChannel string // optional mobile filter ("" = all)
 	SelectedSlot  string
@@ -227,7 +228,11 @@ func RenderImageCompareContent(tok tokens.Tokens, st *ImageCompareBlockState, mo
 
 		if density == "micro" {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				wave1StatusBadge(tok, "SC-32", "accent")
+				microBadge := "图像对照"
+				if st.DebugMode {
+					microBadge = "SC-32"
+				}
+				wave1StatusBadge(tok, microBadge, "accent")
 				ui.Text(title).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 				ui.Spacer()
 				ui.Text(fmt.Sprintf("%d 组×%d 通道 · 已采 %d / 缺失 %d",

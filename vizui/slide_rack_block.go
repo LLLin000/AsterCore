@@ -20,6 +20,7 @@ type SlideRackBlockState struct {
 	Density     string // "micro" | "small" | "medium" | "large"
 	Mode        string // "design" | "reading" | "run"
 	ReadOnly    bool
+	DebugMode   bool
 	Model       asterdoc.SlideRackModel
 	RunStages   map[string]string // slotID -> "待固定" | "封闭中" | "一抗" | "二抗" | "已封片" | "脱片异常"
 	Rev         *ui.Signal[uint64]
@@ -201,7 +202,11 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 
 		if density == "micro" {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				wave1StatusBadge(tok, "SC-04", "accent")
+				microBadge := "玻片染色架"
+				if st.DebugMode {
+					microBadge = "SC-04"
+				}
+				wave1StatusBadge(tok, microBadge, "accent")
 				ui.Text(title).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 				ui.Spacer()
 				ui.Text(fmt.Sprintf("%d 玻片 · 一抗 %d 区 / 二抗 %d 区",
@@ -222,7 +227,7 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 			}
 			wave1StatusBadge(tok, fmt.Sprintf("原始样本 %d", counts.OriginalSampleCount), "accent")
 			wave1StatusBadge(tok, fmt.Sprintf("切片 %d · 玻片 %d · 槽位 %d", counts.SectionCount, counts.PhysicalSlideCount, counts.RackSlotCount), "neutral")
-			wave1StatusBadge(tok, fmt.Sprintf("一抗 %d 区 / 二抗 %d 区", counts.TotalPrimaryRegions, counts.TotalSecondaryRegions), "warning")
+			wave1StatusBadge(tok, fmt.Sprintf("一抗 %d 区 / 二抗 %d 区", counts.TotalPrimaryRegions, counts.TotalSecondaryRegions), "info")
 			ui.Spacer()
 			if !st.ReadOnly && st.Mode == "design" && st.OnSyncAlloc != nil {
 				wave1PillKey(tok, "sc04-sync-alloc:"+st.ID, "从样本矩阵同步", false, st.OnSyncAlloc)
@@ -241,10 +246,9 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 						s.Align(s.Center),
 						s.Gap(float32(tok.Spacing8)),
 						s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
-						s.Radius(float32(tok.ControlRadius)),
-						s.Background(tok.Elevated),
-						s.BorderWidth(1),
-						s.BorderColor(tok.BorderSubtle),
+						s.Radius(tok.InnerPanelRadius(tok.Spacing4)),
+						s.Background(tok.RecessedWell),
+						s.BorderWidth(0),
 					).Children(func() {
 						ui.Box().Style(s.Width(8), s.Height(8), s.Radius(float32(tok.PillRadius)), s.Background(pal.Dot))
 						ui.Text(pn.Label).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
@@ -329,11 +333,10 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 				ui.Column().Style(
 					s.Width(s.Fill),
 					s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
-					s.Radius(float32(tok.ControlRadius)),
-					s.Background(tok.Canvas),
-					s.BorderWidth(1),
-					s.BorderColor(tok.BorderSubtle),
-					s.Gap(float32(tok.Spacing4)),
+					s.Radius(tok.InnerPanelRadius(tok.Spacing4)),
+					s.Background(tok.RecessedWell),
+					s.BorderWidth(0),
+					s.Gap(float32(tok.Spacing8)),
 				).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 						ui.Text(sg.slideID).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
@@ -353,10 +356,8 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 							}
 							pal := resolveMarkerPalette(tok, tone)
 							bg := pal.Fill
-							bd := pal.Border
 							if reg.Excluded {
 								bg = tok.DangerBg
-								bd = tok.Danger.Alpha(0.4)
 							}
 							modeTxt := "独立区"
 							if reg.RegionMode == "shared" {
@@ -371,8 +372,7 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 								s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
 								s.Radius(float32(tok.ControlRadius)),
 								s.Background(bg),
-								s.BorderWidth(1),
-								s.BorderColor(bd),
+								s.BorderWidth(0),
 							).Children(func() {
 								ui.Box().Style(s.Width(8), s.Height(8), s.Radius(float32(tok.PillRadius)), s.Background(pal.Dot))
 								ui.Text(fmt.Sprintf("#%s %s", reg.SlotID, reg.SampleID)).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
@@ -421,18 +421,17 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 			}
 		})
 
-		// Dedicated bottom dashed No-primary control group row
+		// Dedicated bottom No-primary control group band (borderless recessed well)
 		ui.Column().Style(
 			s.Width(s.Fill),
-			s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
-			s.Radius(float32(tok.ControlRadius)),
-			s.Background(tok.Elevated),
-			s.BorderWidth(1),
-			s.BorderColor(tok.BorderStrong),
+			s.Padding(float32(tok.Spacing12)),
+			s.Radius(tok.InnerPanelRadius(tok.Spacing4)),
+			s.Background(tok.RecessedWell),
+			s.BorderWidth(0),
 			s.Gap(float32(tok.Spacing8)),
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				ui.Text("独立二抗阴性对照玻片（No-primary）").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+				ui.Text("独立二抗阴性对照玻片（无一抗）").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 				ui.Spacer()
 				ui.Text(fmt.Sprintf("共 %d 张 / %d 区域 · 计入二抗/封闭液，排除一抗", counts.ControlSlideCount, counts.ControlRegionCount)).Style(
 					s.FontSize(float32(tok.TextMeta)),
@@ -441,23 +440,21 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 				)
 			})
 			if len(controlIndices) == 0 {
-				ui.Text("暂无独立阴性对照片").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.WarningText))
+				ui.Text("暂无独立阴性对照片").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 			} else {
-				ctrlFlow := func() {
-					for _, cIdx := range controlIndices {
+				ui.Column().Style(s.Width(s.Fill)).Children(func() {
+					for idx, cIdx := range controlIndices {
 						reg := st.Model.Regions[cIdx]
+						if idx > 0 {
+							ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+						}
 						ui.Row().Style(
-							s.Grow(1),
-							s.MinWidth(180),
+							s.Width(s.Fill),
 							s.Align(s.Center),
 							s.Gap(float32(tok.Spacing8)),
-							s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
-							s.Radius(float32(tok.ControlRadius)),
-							s.Background(tok.Canvas),
-							s.BorderWidth(1),
-							s.BorderColor(tok.BorderSubtle),
+							s.Padding(float32(tok.Spacing8), 0),
 						).Children(func() {
-							wave1StatusBadge(tok, "No-primary", "warning")
+							wave1StatusBadge(tok, "无一抗对照", "info")
 							ui.Text(fmt.Sprintf("%s (%s)", reg.SlideID, strings.Join(reg.PanelIDs, "+"))).Style(
 								s.FontSize(float32(tok.TextData)),
 								s.FontWeight(s.Semibold),
@@ -467,12 +464,7 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 							ui.Text("槽位 " + reg.RackSlot).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 						})
 					}
-				}
-				if mobile {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(ctrlFlow)
-				} else {
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(float32(tok.Spacing8))).Children(ctrlFlow)
-				}
+				})
 			}
 		})
 
@@ -496,17 +488,16 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 
 		// Diagnostics
 		for _, d := range diags {
-			bg, fg, bd := tok.WarningBg, tok.WarningText, tok.Warning.Alpha(0.35)
+			bg, fg := tok.WarningBg, tok.WarningText
 			if d.Severity == "error" {
-				bg, fg, bd = tok.DangerBg, tok.DangerText, tok.Danger.Alpha(0.35)
+				bg, fg = tok.DangerBg, tok.DangerText
 			}
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 				s.Radius(float32(tok.ControlRadius)),
 				s.Background(bg),
-				s.BorderWidth(1),
-				s.BorderColor(bd),
+				s.BorderWidth(0),
 			).Children(func() {
 				ui.Text(d.Message).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(fg))
 			})

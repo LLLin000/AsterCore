@@ -8,6 +8,7 @@ import (
 
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterCore/scimath"
+	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -397,12 +398,25 @@ func renderCellSeedingCompact(tok tokens.Tokens, st *CellSeedingBlockState, mobi
 		}
 		sub := ""
 		if targetWells > 0 {
-			sub = fmt.Sprintf("%d 孔 · %s cells/孔 · %s/孔 · %.0f%% 余量",
-				targetWells,
-				formatFloatComma(st.SeedingInput.TargetCellsPerWell),
-				formatVolumeSmart(st.SeedingInput.VolumePerWellUL),
-				st.SeedingInput.OveragePct,
-			)
+			if mobile {
+				volStr := formatVolumeSmart(st.SeedingInput.VolumePerWellUL)
+				if st.SeedingInput.VolumePerWellUL < 1000 && st.SeedingInput.VolumePerWellUL == float64(int(st.SeedingInput.VolumePerWellUL)) {
+					volStr = fmt.Sprintf("%.0f µL", st.SeedingInput.VolumePerWellUL)
+				}
+				sub = fmt.Sprintf("%d 孔 · %s/孔 · %s · +%.0f%%",
+					targetWells,
+					formatFloatComma(st.SeedingInput.TargetCellsPerWell),
+					volStr,
+					st.SeedingInput.OveragePct,
+				)
+			} else {
+				sub = fmt.Sprintf("%d 孔 · %s cells/孔 · %s/孔 · %.0f%% 余量",
+					targetWells,
+					formatFloatComma(st.SeedingInput.TargetCellsPerWell),
+					formatVolumeSmart(st.SeedingInput.VolumePerWellUL),
+					st.SeedingInput.OveragePct,
+				)
+			}
 		}
 		return compactZoomHeader{
 			Title:               title,
@@ -434,8 +448,7 @@ func renderCellSeedingCompact(tok tokens.Tokens, st *CellSeedingBlockState, mobi
 						s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 						s.Radius(float32(tok.ControlRadius)),
 						s.Background(tok.DangerBg),
-						s.BorderWidth(1),
-						s.BorderColor(tok.Danger.Alpha(0.35)),
+						s.BorderWidth(0),
 					).Children(func() {
 						ui.Text(errNow).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.DangerText))
 					})
@@ -444,12 +457,12 @@ func renderCellSeedingCompact(tok tokens.Tokens, st *CellSeedingBlockState, mobi
 
 				if !hasConc || sRes.Readiness == scimath.OpReadinessDraftWaitingCount {
 					// State A: strictly no fabricated stock/media volumes
-					renderCompactMetricStrip(tok, func() {
-						compactMetricPair(tok, "原细胞悬液", "待计算", false)
-						compactMetricPair(tok, "培养基", "待计算", false)
-						compactMetricPair(tok, "总需求细胞", formatFloatComma(sRes.TotalCellsNeeded), false)
-						compactMetricPair(tok, "总混悬液", formatVolumeSmart(sRes.TotalSuspensionUL), false)
-					})
+					renderCompactMetricItems(tok, mobile,
+						compactMetricItem{Label: "原细胞悬液", Value: "待计算", Emphasize: false},
+						compactMetricItem{Label: "培养基", Value: "待计算", Emphasize: false},
+						compactMetricItem{Label: "总需求细胞", Value: formatFloatComma(sRes.TotalCellsNeeded), Emphasize: false},
+						compactMetricItem{Label: "总混悬液", Value: formatVolumeSmart(sRes.TotalSuspensionUL), Emphasize: false},
+					)
 					renderCompactProportionalBar(tok, float32(tok.Spacing8)*0.75, compactBarSegment{Frac: 0})
 					ui.Text("等待活细胞浓度或血球计数结果").Style(
 						s.FontSize(float32(tok.TextMeta)),
@@ -482,8 +495,7 @@ func renderCellSeedingCompact(tok tokens.Tokens, st *CellSeedingBlockState, mobi
 						s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 						s.Radius(float32(tok.ControlRadius)),
 						s.Background(tok.DangerBg),
-						s.BorderWidth(1),
-						s.BorderColor(tok.Danger.Alpha(0.35)),
+						s.BorderWidth(0),
 					).Children(func() {
 						ui.Text(sRes.ErrorMsg).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.DangerText))
 					})
@@ -494,12 +506,12 @@ func renderCellSeedingCompact(tok tokens.Tokens, st *CellSeedingBlockState, mobi
 				if sRes.TotalSuspensionUL > 0 {
 					frac = *sRes.StockSuspensionUL / sRes.TotalSuspensionUL
 				}
-				renderCompactProportionalBar(tok, float32(tok.Spacing8)*0.75, compactBarSegment{Frac: frac, Color: tok.Accent})
-				renderCompactMetricStrip(tok, func() {
-					compactMetricPair(tok, "原细胞悬液", formatVolumeSmart(*sRes.StockSuspensionUL), true)
-					compactMetricPair(tok, "培养基", formatVolumeSmart(*sRes.MediaVolumeUL), false)
-					compactMetricPair(tok, "总混悬液", formatVolumeSmart(sRes.TotalSuspensionUL), false)
-				})
+				renderCompactProportionalBar(tok, float32(tok.Spacing8)*0.75, compactBarSegment{Frac: frac, Color: tok.InfoText})
+				renderCompactMetricItems(tok, mobile,
+					compactMetricItem{Label: "原细胞悬液", Value: formatVolumeSmart(*sRes.StockSuspensionUL), Emphasize: true},
+					compactMetricItem{Label: "培养基", Value: formatVolumeSmart(*sRes.MediaVolumeUL), Emphasize: false},
+					compactMetricItem{Label: "总混悬液", Value: formatVolumeSmart(sRes.TotalSuspensionUL), Emphasize: false},
+				)
 				if sRes.MicroPipetteWarn && len(sRes.Warnings) > 0 {
 					ui.Text("微量移液提醒：" + sRes.Warnings[0]).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.WarningText))
 				}
@@ -887,8 +899,7 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 				s.Radius(float32(tok.ControlRadius)),
 				s.Background(tok.DangerBg),
-				s.BorderWidth(1),
-				s.BorderColor(tok.Danger.Alpha(0.35)),
+				s.BorderWidth(0),
 			).Children(func() {
 				ui.Text("参数或目标孔位异常：" + errNow).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.DangerText))
 			})
@@ -903,10 +914,9 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 		ui.Column().Style(
 			s.Width(s.Fill),
 			s.Padding(float32(tok.Spacing12)),
-			s.Radius(float32(tok.ControlRadius)),
-			s.Background(tok.Canvas),
-			s.BorderWidth(1),
-			s.BorderColor(tok.BorderSubtle),
+			s.Radius(tok.InnerPanelRadius(tok.Spacing4)),
+			s.Background(tok.RecessedWell),
+			s.BorderWidth(0),
 			s.Gap(float32(tok.Spacing8)),
 		).Children(body)
 	}
@@ -1092,21 +1102,21 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 					case scimath.OpReadinessReady:
 						if sRes.StockSuspensionUL != nil && sRes.MediaVolumeUL != nil {
 							ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Baseline), s.Gap(float32(tok.Spacing4))).Children(func() {
-								ui.Text(formatVolumeSmart(*sRes.StockSuspensionUL)+" 细胞悬液").Style(
+								ui.Text(formatVolumeSmart(*sRes.StockSuspensionUL)+" 细胞悬液").ContentTransition(motion.NumericRoll()).Style(
 									s.FontSize(float32(tok.TextBody)),
 									s.FontWeight(s.Bold),
 									s.FontFeatures("tnum"),
-									s.TextColor(tok.Accent),
+									s.TextColor(tok.InfoText),
 								)
 								ui.Text("+").Style(s.FontSize(float32(tok.TextBody)), s.TextColor(tok.TextMuted))
-								ui.Text(formatVolumeSmart(*sRes.MediaVolumeUL)+" 培养基").Style(
+								ui.Text(formatVolumeSmart(*sRes.MediaVolumeUL)+" 培养基").ContentTransition(motion.NumericRoll()).Style(
 									s.FontSize(float32(tok.TextBody)),
 									s.FontWeight(s.Bold),
 									s.FontFeatures("tnum"),
 									s.TextColor(tok.Text),
 								)
 								ui.Text("=").Style(s.FontSize(float32(tok.TextBody)), s.TextColor(tok.TextMuted))
-								ui.Text(formatVolumeSmart(sRes.TotalSuspensionUL)).Style(
+								ui.Text(formatVolumeSmart(sRes.TotalSuspensionUL)).ContentTransition(motion.NumericRoll()).Style(
 									s.FontSize(float32(tok.TextBody)),
 									s.FontWeight(s.Bold),
 									s.FontFeatures("tnum"),
@@ -1136,11 +1146,10 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 					default:
 						ui.Row().Style(
 							s.Width(s.Fill),
-							s.Padding(float32(tok.Spacing8)),
+							s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 							s.Radius(float32(tok.ControlRadius)),
 							s.Background(tok.DangerBg),
-							s.BorderWidth(1),
-							s.BorderColor(tok.Danger.Alpha(0.35)),
+							s.BorderWidth(0),
 						).Children(func() {
 							ui.Text(sRes.ErrorMsg).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.DangerText))
 						})

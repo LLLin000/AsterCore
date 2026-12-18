@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -18,6 +19,7 @@ type AllocationMatrixBlockState struct {
 	Density     string // "micro" | "small" | "medium" | "large"
 	Mode        string // "design" | "reading" | "run"
 	ReadOnly    bool
+	DebugMode   bool
 	Model          asterdoc.AllocationMatrixModel
 	RunProgress    map[string]string // "sampleID::assayKey" -> "pending" | "sampled" | "completed"
 	SyncDiffNotice string
@@ -224,7 +226,11 @@ func RenderAllocationMatrixContent(tok tokens.Tokens, st *AllocationMatrixBlockS
 
 		if density == "micro" {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				wave1StatusBadge(tok, "SC-09", "accent")
+				microBadge := "样本分配"
+				if st.DebugMode {
+					microBadge = "SC-09"
+				}
+				wave1StatusBadge(tok, microBadge, "accent")
 				ui.Text(title).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 				ui.Spacer()
 				ui.Text(fmt.Sprintf("独立样本 %d · 检测单元 %d · 独立对照 %d",
@@ -289,26 +295,16 @@ func RenderAllocationMatrixContent(tok tokens.Tokens, st *AllocationMatrixBlockS
 			return
 		}
 
-		// Design toolbar
+		// Design toolbar (structural actions only; per-assay negative control toggles live in the control band below)
 		if !st.ReadOnly && st.Mode == "design" {
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
 				wave1PillKey(tok, "sc09-add-sample:"+st.ID, "+ 样本", false, st.AddSample)
 				if len(st.Model.Samples) > 1 {
 					wave1PillKey(tok, "sc09-del-sample:"+st.ID, "- 样本", false, st.RemoveLastSample)
 				}
-				wave1PillKey(tok, "sc09-add-assay:"+st.ID, "+ 检测指标", false, func() {
+				wave1PillKey(tok, "sc09-add-assay:"+st.ID, "+ 指标", false, func() {
 					st.AddAssay(fmt.Sprintf("Target %d", len(st.Model.Assays)+1))
 				})
-				for aIdx, a := range st.Model.Assays {
-					idx := aIdx
-					lbl := a.Label + " 对照:关"
-					if a.ControlEnabled {
-						lbl = a.Label + " 对照:开"
-					}
-					wave1PillKey(tok, fmt.Sprintf("sc09-ctrl-%d:%s", idx, st.ID), lbl, a.ControlEnabled, func() {
-						st.ToggleAssayControl(idx)
-					})
-				}
 			})
 		}
 
@@ -326,17 +322,16 @@ func RenderAllocationMatrixContent(tok tokens.Tokens, st *AllocationMatrixBlockS
 
 		// Diagnostics
 		for _, d := range audit.Diagnostics {
-			bg, fg, bd := tok.WarningBg, tok.WarningText, tok.Warning.Alpha(0.35)
+			bg, fg := tok.WarningBg, tok.WarningText
 			if d.Severity == "error" {
-				bg, fg, bd = tok.DangerBg, tok.DangerText, tok.Danger.Alpha(0.35)
+				bg, fg = tok.DangerBg, tok.DangerText
 			}
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 				s.Radius(float32(tok.ControlRadius)),
 				s.Background(bg),
-				s.BorderWidth(1),
-				s.BorderColor(bd),
+				s.BorderWidth(0),
 			).Children(func() {
 				ui.Text(d.Message).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(fg))
 			})
@@ -423,22 +418,31 @@ func renderAllocationDesktopMatrix(tok tokens.Tokens, st *AllocationMatrixBlockS
 						fg = tok.Text
 						fw = s.Medium
 					}
+					clickable := !st.ReadOnly && (st.Mode == "design" || (st.Mode == "run" && assigned))
+					hoverBg := tok.GhostHover
+					if assigned {
+						hoverBg = pal.Border
+					}
+					cellAttrs := []s.Attr{
+						s.Grow(1),
+						s.MinWidth(68),
+						s.Height(float32(tok.Spacing24)),
+						s.Radius(float32(tok.ControlRadius)),
+						s.Background(bg),
+						s.BorderWidth(0),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+					}
+					if clickable {
+						cellAttrs = append(cellAttrs, motion.TactilePress(), wave1InteractiveMicro(hoverBg), s.Cursor(s.CursorPointer))
+					}
 					btn := ui.ButtonBase().Key(fmt.Sprintf("sc09-cell:%s:%d:%s", st.ID, sIdx, assay.Key)).
 						Label(fmt.Sprintf("%s × %s", row.SampleID, assay.Label)).
-						Style(
-							s.Grow(1),
-							s.MinWidth(68),
-							s.Height(float32(tok.Spacing24)),
-							s.Radius(float32(tok.ControlRadius)),
-							s.Background(bg),
-							s.BorderWidth(0),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-						)
+						Style(cellAttrs...)
 					btn.Children(func() {
 						ui.Text(cellLabel).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(fw), s.TextColor(fg), s.SingleLine(true))
 					})
-					if !st.ReadOnly && (st.Mode == "design" || (st.Mode == "run" && assigned)) {
+					if clickable {
 						btn.OnClick(func() {
 							st.ToggleAssignment(sIdx, assay.Key)
 						})
@@ -461,44 +465,82 @@ func renderAllocationMobileCards(tok tokens.Tokens, st *AllocationMatrixBlockSta
 	if normalizeDensityTier(st.Density) == "medium" && maxRows > 8 {
 		maxRows = 8
 	}
-	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Padding(float32(tok.Spacing4), float32(tok.Spacing12)),
+		s.Radius(tok.InnerPanelRadius(tok.Spacing4)),
+		s.Background(tok.RecessedWell),
+		s.BorderWidth(0),
+	).Children(func() {
 		for rIdx := 0; rIdx < maxRows; rIdx++ {
 			row := st.Model.Samples[rIdx]
 			sIdx := rIdx
-			ui.Column().Style(
+			if rIdx > 0 {
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+			}
+			ui.Row().Style(
 				s.Width(s.Fill),
-				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
-				s.Radius(float32(tok.ControlRadius)),
-				s.Background(tok.Canvas),
-				s.BorderWidth(1),
-				s.BorderColor(tok.BorderSubtle),
-				s.Gap(float32(tok.Spacing4)),
+				s.Wrap(true),
+				s.Align(s.Center),
+				s.Justify(s.SpaceBetween),
+				s.Padding(float32(tok.Spacing8), 0),
+				s.Gap(float32(tok.Spacing8)),
 			).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-					ui.Text(row.SampleID).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Bold), s.TextColor(tok.Text))
+				ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.NoShrink(true)).Children(func() {
+					ui.Text(row.SampleID).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
 					if row.Group != "" {
 						ui.Text(row.Group).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 					}
 				})
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(float32(tok.Spacing4))).Children(func() {
+				ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Justify(s.End), s.Gap(float32(tok.Spacing4))).Children(func() {
 					for _, a := range st.Model.Assays {
 						assay := a
 						assigned := row.Assignments != nil && row.Assignments[assay.Key]
 						lbl := assay.Label
+						bg := tok.Surface
+						fg := tok.TextMuted
+						hoverBg := tok.GhostHover
 						if assigned {
 							lbl = assay.Label + " ✓"
+							bg = tok.InfoBg
+							fg = tok.InfoText
+							hoverBg = tok.InfoBg
 						}
-						wave1PillKey(tok, fmt.Sprintf("sc09-mcell:%s:%d:%s", st.ID, sIdx, assay.Key), lbl, assigned, func() {
-							if !st.ReadOnly {
+						btn := ui.ButtonBase().
+							Key(fmt.Sprintf("sc09-mcell:%s:%d:%s", st.ID, sIdx, assay.Key)).
+							Label(lbl).
+							Style(
+								s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
+								s.Radius(float32(tok.PillRadius)),
+								s.Background(bg),
+								s.BorderWidth(0),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								motion.TactilePress(),
+								wave1InteractiveMicro(hoverBg),
+							).
+							Children(func() {
+								ui.Text(lbl).Style(
+									s.FontSize(float32(tok.TextMeta)),
+									s.FontWeight(s.Medium),
+									s.TextColor(fg),
+									s.SingleLine(true),
+								)
+							})
+						if !st.ReadOnly {
+							btn.OnClick(func() {
 								st.ToggleAssignment(sIdx, assay.Key)
-							}
-						})
+							})
+						}
 					}
 				})
 			})
 		}
 		if maxRows < len(st.Model.Samples) {
-			ui.Text(fmt.Sprintf("已展示前 %d/%d 样本", maxRows, len(st.Model.Samples))).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+			ui.Row().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing4), 0)).Children(func() {
+				ui.Text(fmt.Sprintf("已展示前 %d/%d 样本", maxRows, len(st.Model.Samples))).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+			})
 		}
 	})
 }
@@ -513,16 +555,30 @@ func renderAllocationControlBand(tok tokens.Tokens, st *AllocationMatrixBlockSta
 		s.Gap(float32(tok.Spacing8)),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-			ui.Text("独立阴性对照行（No-primary）").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+			ui.Text("阴性对照（无一抗）").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			ui.Spacer()
 			ui.Text(fmt.Sprintf("共 %d 个独立对照 · 不计入独立样本数 n", audit.ControlCount)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
 		})
+		if !st.ReadOnly && st.Mode == "design" && len(st.Model.Assays) > 0 {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
+				for aIdx, a := range st.Model.Assays {
+					idx := aIdx
+					lbl := a.Label + " 无一抗:关"
+					if a.ControlEnabled {
+						lbl = a.Label + " 无一抗:开"
+					}
+					wave1PillKey(tok, fmt.Sprintf("sc09-ctrl-%d:%s", idx, st.ID), lbl, a.ControlEnabled, func() {
+						st.ToggleAssayControl(idx)
+					})
+				}
+			})
+		}
 		if len(st.Model.Controls) == 0 {
-			ui.Text("暂无独立阴性对照").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.WarningText))
+			ui.Text("暂无独立阴性对照").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 			return
 		}
-		dir := func() {
-			for _, ctrl := range st.Model.Controls {
+		ui.Column().Style(s.Width(s.Fill)).Children(func() {
+			for idx, ctrl := range st.Model.Controls {
 				c := ctrl
 				assayLbl := c.AssayKey
 				for _, a := range st.Model.Assays {
@@ -531,28 +587,22 @@ func renderAllocationControlBand(tok tokens.Tokens, st *AllocationMatrixBlockSta
 						break
 					}
 				}
+				if idx > 0 {
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+				}
 				ui.Row().Style(
-					s.Grow(1),
-					s.MinWidth(160),
+					s.Width(s.Fill),
 					s.Align(s.Center),
 					s.Gap(float32(tok.Spacing8)),
-					s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
-					s.Radius(float32(tok.ControlRadius)),
-					s.Background(tok.Canvas),
-					s.BorderWidth(1),
-					s.BorderColor(tok.BorderSubtle),
+					s.Padding(float32(tok.Spacing8), 0),
 				).Children(func() {
-					wave1StatusBadge(tok, "对照", "warning")
+					wave1StatusBadge(tok, "对照", "info")
 					ui.Text(c.Label).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 					ui.Spacer()
 					ui.Text("仅绑定 " + assayLbl).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 				})
 			}
-		}
-		if mobile {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(dir)
-		} else {
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(float32(tok.Spacing8))).Children(dir)
-		}
+		})
+		_ = mobile
 	})
 }

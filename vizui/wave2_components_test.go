@@ -151,7 +151,7 @@ func TestWave2StandardCurveDesktopAndMobile(t *testing.T) {
 		st.OnModelChange = func(m string) { model = m }
 		tt := ui.NewTesterWith(func() { RenderStandardCurveBlock(tok, st, sz.mobile) }, sz.w, sz.h, ui.TesterOptions{})
 		tt.Frame()
-		assertHas(t, tt, "BCA 标准曲线", "OLS", "1/x", "4PL", "R² = 0.9980", "[10 – 500]", "<LLOQ", ">ULOQ", "U-low", "U-mid", "残差")
+		assertHas(t, tt, "BCA 标准曲线", "OLS", "1/x", "4PL", "R² = 0.9980", "定量区间 10–500", "<LLOQ", ">ULOQ", "U-low", "U-mid", "残差")
 		if err := tt.Click("4PL"); err != nil {
 			t.Fatalf("click 4PL: %v texts=%v", err, tt.Texts())
 		}
@@ -180,7 +180,7 @@ func TestWave2DoseResponseDesktopAndMobile(t *testing.T) {
 		st.OnToggleMode = func(m string) { mode = m }
 		tt := ui.NewTesterWith(func() { RenderDoseResponseBlock(tok, st, sz.mobile) }, sz.w, sz.h, ui.TesterOptions{})
 		tt.Frame()
-		assertHas(t, tt, "剂量反应", "模型未收敛 · 禁止捏造 IC50", "DrugA", "IC50", "未收敛", "Mean ± SD")
+		assertHas(t, tt, "剂量反应", "拟合未收敛 · 暂不输出 IC50", "DrugA", "IC50", "未收敛", "均值 ± SD")
 		joined := strings.Join(tt.Texts(), "\n")
 		// fabricated IC50 for non-converged arm must be suppressed in summary
 		if strings.Contains(joined, "IC50 9.99") {
@@ -194,7 +194,7 @@ func TestWave2DoseResponseDesktopAndMobile(t *testing.T) {
 			t.Fatalf("expected kinetic, got %q/%q", st.Mode, mode)
 		}
 		joined2 := strings.Join(tt.Texts(), "\n")
-		if strings.Contains(joined2, "禁止捏造 IC50") {
+		if strings.Contains(joined2, "暂不输出 IC50") {
 			t.Fatalf("kinetic mode must not show dose guard banner:\n%s", joined2)
 		}
 	}

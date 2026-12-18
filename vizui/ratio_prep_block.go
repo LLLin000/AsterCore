@@ -7,6 +7,7 @@ import (
 
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterCore/scimath"
+	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -257,10 +258,23 @@ func renderRatioPrepCompact(tok tokens.Tokens, st *RatioPrepBlockState, mobile b
 				}
 			}
 		}
-		sub := fmt.Sprintf("%d %s · %s/%s · %.0f%% 余量",
-			targetCount, unitWord, formatVolumeSmart(st.Input.VolumePerTargetUL), unitWord, st.Input.OveragePct)
-		if targetCount <= 0 {
-			sub = fmt.Sprintf("%s/%s · %.0f%% 余量", formatVolumeSmart(st.Input.VolumePerTargetUL), unitWord, st.Input.OveragePct)
+		var sub string
+		if mobile {
+			volStr := formatVolumeSmart(st.Input.VolumePerTargetUL)
+			if st.Input.VolumePerTargetUL < 1000 && st.Input.VolumePerTargetUL == float64(int(st.Input.VolumePerTargetUL)) {
+				volStr = fmt.Sprintf("%.0f µL", st.Input.VolumePerTargetUL)
+			}
+			if targetCount > 0 {
+				sub = fmt.Sprintf("%d %s · %s · +%.0f%%", targetCount, unitWord, volStr, st.Input.OveragePct)
+			} else {
+				sub = fmt.Sprintf("%s/%s · +%.0f%%", volStr, unitWord, st.Input.OveragePct)
+			}
+		} else {
+			sub = fmt.Sprintf("%d %s · %s/%s · %.0f%% 余量",
+				targetCount, unitWord, formatVolumeSmart(st.Input.VolumePerTargetUL), unitWord, st.Input.OveragePct)
+			if targetCount <= 0 {
+				sub = fmt.Sprintf("%s/%s · %.0f%% 余量", formatVolumeSmart(st.Input.VolumePerTargetUL), unitWord, st.Input.OveragePct)
+			}
 		}
 		return compactZoomHeader{
 			Title:               title,
@@ -291,8 +305,7 @@ func renderRatioPrepCompact(tok tokens.Tokens, st *RatioPrepBlockState, mobile b
 						s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 						s.Radius(float32(tok.ControlRadius)),
 						s.Background(tok.DangerBg),
-						s.BorderWidth(1),
-						s.BorderColor(tok.Danger.Alpha(0.35)),
+						s.BorderWidth(0),
 					).Children(func() {
 						ui.Text("无效配液比例：" + rNow.ErrorMsg).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.DangerText))
 					})
@@ -302,12 +315,12 @@ func renderRatioPrepCompact(tok tokens.Tokens, st *RatioPrepBlockState, mobile b
 				if rNow.TotalVolumeUL > 0 {
 					frac = rNow.StockVolumeUL / rNow.TotalVolumeUL
 				}
-				renderCompactProportionalBar(tok, float32(tok.Spacing8)*0.75, compactBarSegment{Frac: frac, Color: tok.Accent})
-				renderCompactMetricStrip(tok, func() {
-					compactMetricPair(tok, st.StockLabel, formatVolumeSmart(rNow.StockVolumeUL), true)
-					compactMetricPair(tok, st.DiluentLabel, formatVolumeSmart(rNow.DiluentVolumeUL), false)
-					compactMetricPair(tok, st.TotalLabel, formatVolumeSmart(rNow.TotalVolumeUL), false)
-				})
+				renderCompactProportionalBar(tok, float32(tok.Spacing8), compactBarSegment{Frac: frac, Color: tok.InfoText})
+				renderCompactMetricItems(tok, mobile,
+					compactMetricItem{Label: st.StockLabel, Value: formatVolumeSmart(rNow.StockVolumeUL), Emphasize: true},
+					compactMetricItem{Label: st.DiluentLabel, Value: formatVolumeSmart(rNow.DiluentVolumeUL), Emphasize: false},
+					compactMetricItem{Label: st.TotalLabel, Value: formatVolumeSmart(rNow.TotalVolumeUL), Emphasize: false},
+				)
 				if rNow.MicroPipetteWarn {
 					ui.Text(fmt.Sprintf("微量移液提醒：母液取用量 %s 较小，建议二次稀释", formatVolumeSmart(rNow.StockVolumeUL))).Style(
 						s.FontSize(float32(tok.TextMeta)),
@@ -713,11 +726,10 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 			if !rNow.Valid {
 				ui.Row().Style(
 					s.Width(s.Fill),
-					s.Padding(float32(tok.Spacing12)),
+					s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 					s.Radius(float32(tok.ControlRadius)),
 					s.Background(tok.DangerBg),
-					s.BorderWidth(1),
-					s.BorderColor(tok.Danger.Alpha(0.35)),
+					s.BorderWidth(0),
 				).Children(func() {
 					ui.Text("无效配液比例：" + rNow.ErrorMsg).Style(
 						s.FontSize(float32(tok.TextData)),
@@ -734,29 +746,16 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 			}
 			stockPct := frac * 100
 			dilPct := 100 - stockPct
-			mid, _, mist := editorialSteelColors(tok)
+			accentCol := tok.InfoText
 
-			// Proportional RatioBar track
-			ui.Box().Style(s.Width(s.Fill), s.Height(14)).Draw(func(p *ui.Painter, r ui.Rect) {
-				p.Fill(r, mist, 5)
-				p.Border(r, tok.BorderSubtle, 1, 5)
-				if frac > 0 {
-					w := float32(frac) * r.W
-					if w < 4 {
-						w = 4
-					}
-					if w > r.W {
-						w = r.W
-					}
-					p.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, mid, 5)
-				}
-			})
+			// Proportional RatioBar track (borderless 8px pill with cobalt fill)
+			renderCompactProportionalBar(tok, float32(tok.Spacing8), compactBarSegment{Frac: frac, Color: accentCol})
 
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 				ui.Text(fmt.Sprintf("%.2f%% %s", stockPct, st.StockLabel)).Style(
 					s.FontSize(float32(tok.TextMeta)),
 					s.FontFeatures("tnum"),
-					s.TextColor(mid),
+					s.TextColor(accentCol),
 				)
 				ui.Spacer()
 				ui.Text(fmt.Sprintf("%.2f%% %s", dilPct, st.DiluentLabel)).Style(
@@ -775,22 +774,21 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 				if !st.Embedded {
 					mathAttrs = append(mathAttrs,
 						s.Padding(float32(tok.Spacing12)),
-						s.Radius(float32(tok.ControlRadius)),
-						s.Background(tok.Canvas),
-						s.BorderWidth(1),
-						s.BorderColor(tok.BorderSubtle),
+						s.Radius(tok.InnerPanelRadius(tok.Spacing4)),
+						s.Background(tok.RecessedWell),
+						s.BorderWidth(0),
 					)
 				}
 				// Vertical non-split mobile math (never leaves '=' dangling at end of row)
 				ui.Column().Style(mathAttrs...).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 						ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
-							ui.Text(stockStr).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(mid))
+							ui.Text(stockStr).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(accentCol))
 							ui.Text(st.StockLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 						})
 						ui.Text("+").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
 						ui.Column().Style(s.Grow(1), s.Align(s.End), s.Gap(2)).Children(func() {
-							ui.Text(dilStr).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
+							ui.Text(dilStr).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
 							ui.Text(st.DiluentLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 						})
 					})
@@ -798,7 +796,7 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Baseline)).Children(func() {
 						ui.Text(st.TotalLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 						ui.Spacer()
-						ui.Text(totStr).Style(s.FontSize(float32(tok.TextPage)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
+						ui.Text(totStr).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextPage)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
 					})
 				})
 			} else {
@@ -806,11 +804,11 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing16))).Children(func() {
 					term := func(val, label string, col s.Color) {
 						ui.Column().Style(s.Gap(2)).Children(func() {
-							ui.Text(val).Style(s.FontSize(float32(tok.TextPage)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(col))
+							ui.Text(val).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextPage)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(col))
 							ui.Text(label).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 						})
 					}
-					term(stockStr, st.StockLabel, mid)
+					term(stockStr, st.StockLabel, accentCol)
 					ui.Text("+").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
 					term(dilStr, st.DiluentLabel, tok.Text)
 					ui.Text("=").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
