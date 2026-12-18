@@ -44,7 +44,7 @@ func IsRandomizationModule(data map[string]any) bool {
 func BlankRandomizationModel() RandomizationModel {
 	return RandomizationModel{
 		ID:        "table-randomize",
-		Title:     "分层区组随机与盲码分配 (SC-10)",
+		Title:     "分层区组随机与盲码分配",
 		Seed:      101,
 		Arms:      []string{"Vehicle", "DrugX"},
 		BlockSize: 4,

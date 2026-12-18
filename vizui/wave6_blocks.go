@@ -114,7 +114,7 @@ func RenderCultureDishContent(tok tokens.Tokens, st *CultureDishState, mobile bo
 			wave1StatusBadge(tok, fmt.Sprintf("%d 器皿 · 总生长面积 %.2f cm²", len(st.Model.Slots), st.Model.TotalGrowthAreaCM2()), "accent")
 		})
 		if len(st.Model.Slots) == 0 {
-			ui.Text("空培养器皿 — 支持关联 SC-14 按面积接种与 TEER 记录").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+			ui.Text("空培养器皿 · 可按面积关联细胞接种与 TEER 记录").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 		} else {
 			wave6ListBox(tok, func() {
 				for idx, sl := range st.Model.Slots {

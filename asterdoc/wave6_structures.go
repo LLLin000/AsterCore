@@ -46,7 +46,7 @@ func IsMultilayerStackModule(data map[string]any) bool {
 func BlankMultilayerStackModel() MultilayerStackModel {
 	return MultilayerStackModel{
 		ID:                 "table-stack",
-		Title:              "多层结构截面规划 (SC-29)",
+		Title:              "多层结构截面规划",
 		StackMode:          "coating",
 		MaxFunctionalSumUM: 500,
 		Layers: []StackLayer{
@@ -182,7 +182,7 @@ func IsQuantCanvasAttachment(data map[string]any) bool {
 func BlankQuantCanvasModel() QuantCanvasModel {
 	return QuantCanvasModel{
 		ID:             "att-quant-canvas",
-		Title:          "定量二维物理标尺画布 (SC-31)",
+		Title:          "定量二维物理标尺画布",
 		CanvasWidthMM:  90,
 		CanvasHeightMM: 90,
 		Unit:           "mm",
@@ -299,7 +299,7 @@ func IsSchematicFigure(data map[string]any) bool {
 func BlankSchematicFigureModel() SchematicFigureModel {
 	return SchematicFigureModel{
 		ID:      "fig-schematic",
-		Title:   "机制通路与器皿概念示意图 (SC-33)",
+		Title:   "机制通路与器皿概念示意图",
 		Caption: SchematicNonQuantitativeBanner,
 		SVG:     `<svg viewBox="0 0 360 120" xmlns="http://www.w3.org/2000/svg"><rect x="24" y="34" width="90" height="44" rx="8" fill="none" stroke="currentColor"/><line x1="114" y1="56" x2="226" y2="56" stroke="currentColor"/><rect x="226" y="34" width="106" height="44" rx="8" fill="none" stroke="currentColor"/></svg>`,
 	}

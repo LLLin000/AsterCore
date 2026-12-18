@@ -142,11 +142,11 @@ func wave1PillKey(tok tokens.Tokens, key, label string, active bool, onClick fun
 	fg := tok.Text
 	hoverBg := tok.SelectedRow
 	if active {
-		bg = tok.Accent.Alpha(0.11)
+		bg = tok.InfoBg
 		bd = s.Transparent
 		bw = 0
-		fg = tok.Accent
-		hoverBg = tok.Accent.Alpha(0.16)
+		fg = tok.InfoText
+		hoverBg = tok.InfoBg.Alpha(0.18)
 	}
 	btn := ui.ButtonBase().Label(label)
 	if key != "" {

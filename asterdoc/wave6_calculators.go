@@ -34,7 +34,7 @@ func IsCentrifugeCalculator(data map[string]any) bool {
 
 func BlankCentrifugeModel() CentrifugeModel {
 	return CentrifugeModel{
-		ID: "calc-centrifuge", Title: "离心转速与离心力换算 (SC-15)",
+		ID: "calc-centrifuge", Title: "离心转速与离心力换算",
 		Mode: "rcf_to_rpm", RotorName: "F45-24-11 (24孔微量转子)",
 		RadiusMM: 85, RCF: 12000, MaxRotorRPM: 15000, DurationMin: 15, TempC: 4,
 	}
@@ -118,7 +118,7 @@ func IsMolarityCalculator(data map[string]any) bool {
 
 func BlankMolarityModel() MolarityModel {
 	return MolarityModel{
-		ID: "calc-molarity", Title: "摩尔与质量体积配液计算 (SC-16)",
+		ID: "calc-molarity", Title: "摩尔与质量体积配液计算",
 		Mode: "mass_from_molarity", SoluteName: "NaCl", MWGPerMol: 58.44, MolarityMM: 150, VolumeML: 500,
 	}
 }
@@ -212,7 +212,7 @@ func IsReagentBudgetModule(data map[string]any) bool {
 }
 
 func BlankReagentBudgetModel() ReagentBudgetModel {
-	return ReagentBudgetModel{ID: "table-budget", Title: "试剂与耗材预算校验 (pantry://)"}
+	return ReagentBudgetModel{ID: "table-budget", Title: "试剂与耗材预算校验"}
 }
 
 func EvaluateReagentBudget(m ReagentBudgetModel) ReagentBudgetEval {

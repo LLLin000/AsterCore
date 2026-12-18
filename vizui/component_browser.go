@@ -81,7 +81,7 @@ func DefaultWave6BrowserItems() []ComponentBrowserItem {
 		{Kind: "randomization_blinding", Title: "分层区组随机与盲码", Subtitle: "分层区组平衡 · 盲码脱敏导出与解盲", Category: "实验设计"},
 		{Kind: "centrifuge_calc", Title: "离心转速与 RCF 换算", Subtitle: "转子半径 RPM ↔ ×g · 最高转速警示", Category: "计算配制"},
 		{Kind: "molarity_calc", Title: "摩尔与质量体积配液", Subtitle: "MW / mM / % w/v / mg/mL 精确守恒换算", Category: "计算配制"},
-		{Kind: "reagent_budget", Title: "试剂与耗材预算校验", Subtitle: "关联 pantry:// 余量 · 缺口阻断提醒", Category: "计算配制"},
+		{Kind: "reagent_budget", Title: "试剂与耗材预算校验", Subtitle: "关联试剂库存余量 · 缺口阻断提醒", Category: "计算配制"},
 		{Kind: "multilayer_stack", Title: "多层结构截面规划", Subtitle: "涂层/组织厚度 µm · 功能层总厚约束", Category: "手稿结构"},
 		{Kind: "quantitative_canvas", Title: "定量二维物理标尺画布", Subtitle: "1:1 mm/µm 标尺 · 未校定禁止物理读数", Category: "数据呈现"},
 		{Kind: "conceptual_schematic", Title: "自由概念示意图", Subtitle: "Schematic 非定量事实源插图", Category: "手稿结构"},
