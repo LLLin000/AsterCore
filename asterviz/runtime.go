@@ -110,12 +110,16 @@ func validateInteractivePayload(sceneID string, specJSON []byte, spec *Interacti
 	if rawNodes, ok := raw["nodes"]; ok {
 		var nodes []map[string]json.RawMessage
 		if err := json.Unmarshal(rawNodes, &nodes); err == nil {
-			for _, n := range nodes {
+			for i, n := range nodes {
 				if b, ok := n["bind"]; ok {
 					var bind string
-					if json.Unmarshal(b, &bind) == nil && bindIDs[bind] && !isAllowedBindTarget(bind) {
-						enc, _ := json.Marshal("total_ml")
-						n["bind"] = enc
+					if json.Unmarshal(b, &bind) == nil && bind != "" && !isAllowedBindTarget(bind) {
+						if !bindIDs[bind] {
+							return fmt.Errorf("invalid binding at nodes[%d].bind: %q is not declared in inputs/derived or bind whitelist", i, bind)
+						}
+						// Declared in spec.Inputs/Derived: omit only from the temporary static
+						// whitelist validation copy without rewriting to any fabricated target.
+						delete(n, "bind")
 					}
 				}
 			}
@@ -728,10 +732,26 @@ func (s *InteractiveScene) CompileToAsterML() (string, error) {
 		}
 	}
 	if len(s.Spec.State) != 0 {
-		if sb, err := yaml.Marshal(struct {
-			State []StateDecl `yaml:"state"`
-		}{State: s.Spec.State}); err == nil {
-			b.Write(sb)
+		persisted := make([]StateDecl, 0, len(s.Spec.State))
+		for _, st := range s.Spec.State {
+			if st.Ephemeral {
+				continue
+			}
+			cur := st
+			if c, ok := s.State[st.ID]; ok {
+				if c.Ephemeral {
+					continue
+				}
+				cur = c
+			}
+			persisted = append(persisted, cur)
+		}
+		if len(persisted) != 0 {
+			if sb, err := yaml.Marshal(struct {
+				State []StateDecl `yaml:"state"`
+			}{State: persisted}); err == nil {
+				b.Write(sb)
+			}
 		}
 	}
 	if len(s.Spec.Data) != 0 {

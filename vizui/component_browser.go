@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/LLLin000/AsterCore/asterviz/ir"
+	"github.com/LLLin000/AsterCore/asterviz/registry"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -15,6 +17,8 @@ type ComponentBrowserItem struct {
 	Title    string
 	Subtitle string
 	Category string
+	Tier     ir.Tier
+	Origin   ir.Origin
 }
 
 // DefaultWave1BrowserItems returns the canonical blank-notebook scientific component catalog.
@@ -101,10 +105,14 @@ func DefaultAllBrowserItems() []ComponentBrowserItem {
 
 // ComponentBrowserState controls filtering and live insertion of components.
 type ComponentBrowserState struct {
-	Items    []ComponentBrowserItem
-	Query    *ui.Signal[string]
-	LastKind string
-	OnInsert func(kind string)
+	Items        []ComponentBrowserItem
+	CustomItems  []ComponentBrowserItem
+	ShowAdvanced bool
+	Registry     *registry.Registry
+	customDefs   []*ir.ComponentDef
+	Query        *ui.Signal[string]
+	LastKind     string
+	OnInsert     func(kind string)
 }
 
 func NewComponentBrowserState(onInsert func(kind string)) *ComponentBrowserState {
@@ -131,6 +139,140 @@ func NewAllComponentBrowserState(onInsert func(kind string)) *ComponentBrowserSt
 	}
 }
 
+// BrowserItemsFromRegistry builds picker items from reg.PickerItems(includeAdvanced)
+// plus any extra customDefs not already registered in reg.
+func BrowserItemsFromRegistry(reg *registry.Registry, customDefs []*ir.ComponentDef, includeAdvanced bool) []ComponentBrowserItem {
+	if reg == nil {
+		reg = registry.DefaultRegistry()
+	}
+	defs := reg.PickerItems(includeAdvanced)
+	seen := make(map[string]bool, len(defs))
+	items := make([]ComponentBrowserItem, 0, len(defs)+len(customDefs))
+	for _, d := range defs {
+		if d == nil {
+			continue
+		}
+		seen[d.ID] = true
+		items = append(items, componentDefToBrowserItem(d))
+	}
+	for _, cd := range customDefs {
+		if cd == nil || seen[cd.ID] {
+			continue
+		}
+		seen[cd.ID] = true
+		items = append(items, componentDefToBrowserItem(cd))
+	}
+	return items
+}
+
+func componentDefToBrowserItem(d *ir.ComponentDef) ComponentBrowserItem {
+	title := strings.TrimSpace(d.Title)
+	if title == "" {
+		title = d.ID
+	}
+	subtitle := strings.TrimSpace(d.Subtitle)
+	if subtitle == "" {
+		subtitle = strings.TrimSpace(d.Description)
+	}
+	cat := strings.TrimSpace(d.Category)
+	if d.Origin == ir.OriginCustom || d.Origin == ir.OriginGenerated {
+		if cat == "" {
+			cat = "自定义组件"
+		}
+	} else {
+		switch d.Tier {
+		case ir.TierL2:
+			if cat == "" || cat == "scientific_primitive" {
+				cat = "科学原语 (L2)"
+			}
+		case ir.TierL1:
+			if cat == "" || cat == "primitive" || cat == "layout" || cat == "control" || cat == "display" || cat == "visual" {
+				cat = "基础原语 (L1)"
+			}
+		default:
+			if cat == "" {
+				cat = "科学模块"
+			}
+		}
+	}
+	return ComponentBrowserItem{
+		Kind:     d.ID,
+		Title:    title,
+		Subtitle: subtitle,
+		Category: cat,
+		Tier:     d.Tier,
+		Origin:   d.Origin,
+	}
+}
+
+// NewRegistryComponentBrowserState creates a registry-driven picker defaulting to L3 + Custom
+// (when includeAdvanced == false). Setting includeAdvanced == true (or toggling SetShowAdvanced)
+// additionally reveals L2 scientific primitives and L1 basic UI primitives.
+func NewRegistryComponentBrowserState(reg *registry.Registry, customDefs []*ir.ComponentDef, includeAdvanced bool) *ComponentBrowserState {
+	if reg == nil {
+		reg = registry.DefaultRegistry()
+	}
+	clonedDefs := make([]*ir.ComponentDef, 0, len(customDefs))
+	customItems := make([]ComponentBrowserItem, 0, len(customDefs))
+	for _, cd := range customDefs {
+		if cd == nil {
+			continue
+		}
+		cp := cd.Clone()
+		clonedDefs = append(clonedDefs, cp)
+		customItems = append(customItems, componentDefToBrowserItem(cp))
+	}
+	return &ComponentBrowserState{
+		Items:        BrowserItemsFromRegistry(reg, clonedDefs, includeAdvanced),
+		CustomItems:  customItems,
+		ShowAdvanced: includeAdvanced,
+		Registry:     reg,
+		customDefs:   clonedDefs,
+		Query:        ui.NewSignal(""),
+	}
+}
+
+// SetShowAdvanced updates the advanced L2/L1 primitive visibility flag and refreshes Items
+// when this browser state is backed by a Registry.
+func (st *ComponentBrowserState) SetShowAdvanced(show bool) {
+	if st == nil {
+		return
+	}
+	st.ShowAdvanced = show
+	if st.Registry != nil {
+		st.Items = BrowserItemsFromRegistry(st.Registry, st.customDefs, show)
+	}
+}
+
+// VisibleItems returns the active list of browser items honoring ShowAdvanced and CustomItems.
+func (st *ComponentBrowserState) VisibleItems() []ComponentBrowserItem {
+	if st == nil {
+		return nil
+	}
+	var base []ComponentBrowserItem
+	if st.Registry != nil {
+		base = BrowserItemsFromRegistry(st.Registry, st.customDefs, st.ShowAdvanced)
+	} else if len(st.Items) > 0 {
+		base = append([]ComponentBrowserItem(nil), st.Items...)
+	} else {
+		base = DefaultWave1BrowserItems()
+	}
+	if len(st.CustomItems) == 0 {
+		return base
+	}
+	seen := make(map[string]bool, len(base))
+	for _, it := range base {
+		seen[it.Kind] = true
+	}
+	for _, ci := range st.CustomItems {
+		if !seen[ci.Kind] {
+			seen[ci.Kind] = true
+			base = append(base, ci)
+		}
+	}
+	return base
+}
+
 // RenderComponentBrowser renders a visual thumbnail component picker whose clicks
 // invoke OnInsert(item.Kind) directly without any no-op stubs.
 func RenderComponentBrowser(tok tokens.Tokens, st *ComponentBrowserState, mobile bool) ui.Element {
@@ -145,6 +287,8 @@ func RenderComponentBrowser(tok tokens.Tokens, st *ComponentBrowserState, mobile
 		items = DefaultWave1BrowserItems()
 	}
 
+	advSig := ui.NewSignal(st.ShowAdvanced)
+
 	return ui.Column().Key("w1-component-browser").Style(
 		s.Width(s.Fill),
 		s.Radius(float32(tok.PanelRadius)),
@@ -157,6 +301,31 @@ func RenderComponentBrowser(tok tokens.Tokens, st *ComponentBrowserState, mobile
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
 			ui.Text("插入科学组件").Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.TextColor(tok.Text))
 			ui.Spacer()
+			if st.Registry != nil {
+				ui.Dynamic(func() {
+					show := advSig.Get()
+					toggleLabel := "显示高级原语 (L2/L1)"
+					if show {
+						toggleLabel = "隐藏高级原语 (L2/L1)"
+					}
+					tbtn := ui.ButtonBase().Key("w1-cb-toggle-advanced").Label(toggleLabel).Style(
+						s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
+						s.Radius(float32(tok.ControlRadius)),
+						s.Background(tok.Canvas),
+						s.BorderWidth(1),
+						s.BorderColor(tok.BorderSubtle),
+						s.FontSize(float32(tok.TextMeta)),
+						s.TextColor(tok.TextMuted),
+					).Children(func() {
+						ui.Text(toggleLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+					})
+					tbtn.OnClick(func() {
+						next := !st.ShowAdvanced
+						st.SetShowAdvanced(next)
+						advSig.Set(next)
+					})
+				})
+			}
 			ui.TextInputBase(st.Query).Placeholder("搜索孔板、分组、接种、配液…").Style(
 				s.MinWidth(240),
 				s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
@@ -171,8 +340,13 @@ func RenderComponentBrowser(tok tokens.Tokens, st *ComponentBrowserState, mobile
 
 		ui.Dynamic(func() {
 			q := strings.ToLower(strings.TrimSpace(st.Query.Get()))
+			_ = advSig.Get()
+			visible := st.VisibleItems()
+			if len(visible) == 0 {
+				visible = items
+			}
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Stretch), s.Gap(float32(tok.Spacing8))).Children(func() {
-				for _, item := range items {
+				for _, item := range visible {
 					it := item
 					if q != "" {
 						hay := strings.ToLower(it.Kind + " " + it.Title + " " + it.Subtitle + " " + it.Category)

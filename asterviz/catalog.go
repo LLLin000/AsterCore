@@ -45,6 +45,11 @@ var validComponentTypes = []string{
 	// Visual Projections (L2)
 	"ratio_bar", "multi_component", "ladder", "allocation_matrix",
 	"plate", "plate_grid", "plate_heatmap", "serial_dilution", "standard_curve", "dose_response", "data_table", "chart", "timeline",
+	// Wave 3-6 Scientific Components (23 missing; allocation_matrix listed above)
+	"slide_rack", "proportional_timeline", "image_compare",
+	"gel_lanes", "wb_membrane_cut", "thermocycler", "group_mastermix",
+	"factorial_matrix", "workflow_dag", "aliquot_transfer", "qc_gate", "schedule_calendar", "group_compare",
+	"cryo_box", "culture_dish", "animal_cage", "randomization_blinding", "centrifuge_calc", "molarity_calc", "reagent_budget", "multilayer_stack", "quantitative_canvas", "conceptual_schematic",
 	// Primitives & Controls (L1)
 	"vessel", "pipette", "dish", "slide",
 	"number_input", "segmented", "checkbox", "chip_select", "readout", "badge",
