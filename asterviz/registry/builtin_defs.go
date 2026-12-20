@@ -53,6 +53,26 @@ func populateBuiltins(r *Registry) error {
 			}
 		}
 	}
+
+	// 6. Legacy InteractiveScene node-kind aliases so lifted scenes resolve cleanly
+	//    against L1/L2 primitives without losing validation strictness.
+	for alias, target := range map[string]string{
+		"vessel":     "container",
+		"tube":       "container",
+		"flask":      "container",
+		"beaker":     "container",
+		"bottle":     "container",
+		"reagent":    "container",
+		"process":    "card",
+		"instrument": "card",
+		"readout":    "metric",
+	} {
+		if _, exists := r.Get(alias); !exists {
+			if err := r.RegisterAlias(alias, target); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
