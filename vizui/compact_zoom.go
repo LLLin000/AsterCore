@@ -106,7 +106,7 @@ func renderCompactZoomBody(
 		dispSub := stripDebugTags(hdr.Subtitle, dbg)
 
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Start), s.Gap(float32(tok.Spacing8))).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(float32(tok.Spacing4))).Children(func() {
 				ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 					ui.Text(dispTitle).Style(
 						s.FontSize(float32(tok.TextSection)),
@@ -149,14 +149,15 @@ func renderCompactZoomBody(
 		ui.Show(func() bool { return expanded.Get() }, func() {
 			ui.Column().Style(
 				s.Width(s.Fill),
-				s.Padding(float32(tok.Spacing12)),
-				s.Radius(tok.InnerPanelRadius(tok.Spacing4)),
-				s.Background(tok.Canvas),
-				s.BorderWidth(1),
-				s.BorderColor(tok.BorderSubtle),
-				s.Gap(float32(tok.Spacing8)),
+				s.Gap(float32(tok.Spacing12)),
 				motion.AccordionTransition(),
-			).Children(paramBody)
+			).Children(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.Line1))
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Gap(float32(tok.Spacing8)),
+				).Children(paramBody)
+			})
 		})
 	}
 
@@ -292,7 +293,7 @@ func compactMetricPair(tok tokens.Tokens, label, value string, emphasize bool) {
 	if emphasize {
 		valColor = tok.InfoText
 	}
-	ui.Column().Style(s.Grow(1), s.MinWidth(88), s.Gap(2)).Children(func() {
+	ui.Column().Style(s.Grow(1), s.MinWidth(88), s.Gap(float32(tok.Spacing4))).Children(func() {
 		ui.Text(value).ContentTransition(motion.NumericRoll()).Style(
 			s.FontSize(float32(tok.TextSection)),
 			s.FontWeight(s.Semibold),

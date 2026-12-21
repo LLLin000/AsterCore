@@ -265,7 +265,7 @@ func renderRatioBody(tok tokens.Tokens, data asterviz.RatioProjectionData, mobil
 				midCol, _, _ := editorialSteelColors(tok)
 				ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-						ui.Column().Style(s.Gap(2)).Children(func() {
+						ui.Column().Style(s.Gap(float32(tok.Spacing4))).Children(func() {
 							ui.Text(data.StockVolText).Style(
 								s.FontSize(float32(tok.TextSection)),
 								s.FontWeight(s.Bold),
@@ -277,7 +277,7 @@ func renderRatioBody(tok tokens.Tokens, data asterviz.RatioProjectionData, mobil
 						ui.Spacer()
 						ui.Text("+").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
 						ui.Spacer()
-						ui.Column().Style(s.Align(s.End), s.Gap(2)).Children(func() {
+						ui.Column().Style(s.Align(s.End), s.Gap(float32(tok.Spacing4))).Children(func() {
 							ui.Text(data.DiluentVolText).Style(
 								s.FontSize(float32(tok.TextSection)),
 								s.FontWeight(s.Bold),
@@ -296,11 +296,11 @@ func renderRatioBody(tok tokens.Tokens, data asterviz.RatioProjectionData, mobil
 						p.StrokePath((&ui.Path{}).MoveTo(cx, r.Y+8).LineTo(cx, r.Y+16), 1.2, midCol)
 						p.StrokePath((&ui.Path{}).MoveTo(cx-4, r.Y+12).LineTo(cx, r.Y+16).LineTo(cx+4, r.Y+12), 1.2, midCol)
 					})
-					ui.Column().Style(s.Gap(2)).Children(func() {
+					ui.Column().Style(s.Gap(float32(tok.Spacing4))).Children(func() {
 						ui.Text(data.TotalLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 						ui.Text(data.TargetVolText).Style(
-							s.FontSize(float32(tok.TextPage)),
-							s.FontWeight(s.Bold),
+							s.FontSize(float32(tok.TextSection)),
+							s.FontWeight(s.Semibold),
 							s.FontFeatures("tnum"),
 							s.TextColor(tok.Text),
 						)
@@ -308,30 +308,30 @@ func renderRatioBody(tok tokens.Tokens, data asterviz.RatioProjectionData, mobil
 				})
 			} else {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
-					ui.Column().Style(s.Gap(2)).Children(func() {
+					ui.Column().Style(s.Gap(float32(tok.Spacing4))).Children(func() {
 						ui.Text(data.StockVolText).Style(
-							s.FontSize(float32(tok.TextPage)),
-							s.FontWeight(s.Bold),
+							s.FontSize(float32(tok.TextSection)),
+							s.FontWeight(s.Semibold),
 							s.FontFeatures("tnum"),
 							s.TextColor(deep),
 						)
 						ui.Text(data.StockLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 					})
 					ui.Text("+").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
-					ui.Column().Style(s.Gap(2)).Children(func() {
+					ui.Column().Style(s.Gap(float32(tok.Spacing4))).Children(func() {
 						ui.Text(data.DiluentVolText).Style(
-							s.FontSize(float32(tok.TextPage)),
-							s.FontWeight(s.Bold),
+							s.FontSize(float32(tok.TextSection)),
+							s.FontWeight(s.Semibold),
 							s.FontFeatures("tnum"),
 							s.TextColor(tok.Text),
 						)
 						ui.Text(data.DiluentLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 					})
 					ui.Text("=").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
-					ui.Column().Style(s.Gap(2)).Children(func() {
+					ui.Column().Style(s.Gap(float32(tok.Spacing4))).Children(func() {
 						ui.Text(data.TargetVolText).Style(
-							s.FontSize(float32(tok.TextPage)),
-							s.FontWeight(s.Bold),
+							s.FontSize(float32(tok.TextSection)),
+							s.FontWeight(s.Semibold),
 							s.FontFeatures("tnum"),
 							s.TextColor(tok.Text),
 						)
@@ -378,19 +378,19 @@ func renderRatioBody(tok tokens.Tokens, data asterviz.RatioProjectionData, mobil
 			s.Gap(float32(tok.Spacing24)),
 		).Children(func() {
 			ui.Column().Style(s.Gap(float32(tok.Spacing4))).Children(func() {
-				ui.Text("Ab stock").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				ui.Text("母液").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 				ui.Text(data.StockVolText).Style(
-					s.FontSize(float32(tok.TextPage)),
-					s.FontWeight(s.Bold),
+					s.FontSize(float32(tok.TextSection)),
+					s.FontWeight(s.Semibold),
 					s.FontFeatures("tnum"),
 					s.TextColor(deep),
 				)
 			})
 			ui.Column().Style(s.Gap(float32(tok.Spacing4))).Children(func() {
-				ui.Text("Target total").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				ui.Text("目标总量").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 				ui.Text(data.TargetVolText).Style(
-					s.FontSize(float32(tok.TextPage)),
-					s.FontWeight(s.Bold),
+					s.FontSize(float32(tok.TextSection)),
+					s.FontWeight(s.Semibold),
 					s.FontFeatures("tnum"),
 					s.TextColor(tok.Text),
 				)
@@ -586,20 +586,20 @@ func renderRatioOperate(tok tokens.Tokens, st *SceneCardState, data asterviz.Rat
 			s.Gap(float32(tok.Spacing24)),
 		).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(140), s.Gap(float32(tok.Spacing4))).Children(func() {
-				ui.Text("Ab stock").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				ui.Text("母液").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 				ui.Text(fmt.Sprintf("%.2f μL", data.StockVolUL)).Style(
-					s.FontSize(float32(tok.TextPage)),
-					s.FontWeight(s.Bold),
+					s.FontSize(float32(tok.TextSection)),
+					s.FontWeight(s.Semibold),
 					s.FontFeatures("tnum"),
 					s.TextColor(deep),
 				)
 				ui.Text("Stock aliquot").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(140), s.Gap(float32(tok.Spacing4))).Children(func() {
-				ui.Text("Diluent").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				ui.Text("稀释液").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 				ui.Text(fmt.Sprintf("%.2f μL", data.DiluentVolUL)).Style(
-					s.FontSize(float32(tok.TextPage)),
-					s.FontWeight(s.Bold),
+					s.FontSize(float32(tok.TextSection)),
+					s.FontWeight(s.Semibold),
 					s.FontFeatures("tnum"),
 					s.TextColor(tok.Text),
 				)

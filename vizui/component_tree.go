@@ -980,7 +980,7 @@ func firstNonEmpty(vals ...string) string {
 // --- Layer 1, 3, 4 Composable Editorial & Schematic Primitives ---
 
 func renderHeadingComp(tok tokens.Tokens, comp asterviz.ComponentDecl) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
 		if comp.Kicker != "" {
 			ui.Text(comp.Kicker).Style(
 				s.FontSize(float32(tok.TextMeta)),
@@ -989,13 +989,10 @@ func renderHeadingComp(tok tokens.Tokens, comp asterviz.ComponentDecl) {
 			)
 		}
 		if comp.Label != "" {
-			fs := float32(tok.TextSection)
-			if comp.Role == "primary" {
-				fs = float32(tok.TextPage)
-			}
 			ui.Text(comp.Label).Style(
-				s.FontSize(fs),
-				s.FontWeight(s.Bold),
+				s.FontSize(float32(tok.TextSection)),
+				s.FontWeight(s.Semibold),
+				s.FontFeatures("tnum"),
 				s.TextColor(tok.Text),
 			)
 		}

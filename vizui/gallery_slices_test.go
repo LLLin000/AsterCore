@@ -110,7 +110,7 @@ func TestSlice03_MixedDensityManuscriptVisualBudget(t *testing.T) {
 				RenderManuscriptStep(tok, tc.mobile, tc.w, dilSt, allocSt, timeline)
 			}, tc.w, tc.h, ui.TesterOptions{})
 			tt.Frame()
-			if !tt.HasText("02 · Primary antibody staining") || !tt.HasText("Reagent preparation") || !tt.HasText("Sample allocation") || !tt.HasText("Timing") {
+			if !tt.HasText("02 · 一抗孵育") || !tt.HasText("Reagent preparation") || !tt.HasText("Sample allocation") || !tt.HasText("Timing") {
 				t.Fatalf("missing manuscript sections on %s: %v", tc.name, tt.Texts())
 			}
 			if !tt.HasText("14 slides") || !tt.HasText("14.5 h total") || tt.Image() == nil {

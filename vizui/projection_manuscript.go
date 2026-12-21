@@ -350,9 +350,10 @@ func RenderManuscriptStep(
 		}
 
 		// Step header
-		ui.Text("02 · Primary antibody staining").Style(
-			s.FontSize(float32(tok.TextPage)),
-			s.FontWeight(s.Bold),
+		ui.Text("02 · 一抗孵育").Style(
+			s.FontSize(float32(tok.TextSection)),
+			s.FontWeight(s.Semibold),
+			s.FontFeatures("tnum"),
 			s.TextColor(tok.Text),
 		)
 

@@ -55,7 +55,7 @@ func RenderDilutionLadderProjection(
 
 func renderLadderMicro(tok tokens.Tokens, data asterviz.DilutionLadderProjectionData) {
 	ui.Row().Style(s.Width(s.Fill), s.MinHeight(28), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(3)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
 			for _, step := range data.Steps {
 				fill, _ := ladderToneColor(tok, step.IntensityNorm)
 				ui.Box().Style(s.Width(8), s.Height(8), s.Radius(float32(tok.PillRadius)), s.Background(fill))
@@ -174,7 +174,7 @@ func renderLadderStepsGrid(tok tokens.Tokens, data asterviz.DilutionLadderProjec
 							)
 						}
 					})
-					ui.Column().Style(s.Padding(float32(tok.Spacing8)), s.Gap(2)).Children(func() {
+					ui.Column().Style(s.Padding(float32(tok.Spacing8)), s.Gap(float32(tok.Spacing4))).Children(func() {
 						ui.Text(stItem.ConcText).Style(
 							s.FontSize(float32(tok.TextData)),
 							s.FontWeight(s.Semibold),

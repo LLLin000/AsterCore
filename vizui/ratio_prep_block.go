@@ -782,12 +782,12 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 				// Vertical non-split mobile math (never leaves '=' dangling at end of row)
 				ui.Column().Style(mathAttrs...).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-						ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.Gap(float32(tok.Spacing4))).Children(func() {
 							ui.Text(stockStr).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(accentCol))
 							ui.Text(st.StockLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 						})
 						ui.Text("+").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
-						ui.Column().Style(s.Grow(1), s.Align(s.End), s.Gap(2)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.Align(s.End), s.Gap(float32(tok.Spacing4))).Children(func() {
 							ui.Text(dilStr).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
 							ui.Text(st.DiluentLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 						})
@@ -796,15 +796,15 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Baseline)).Children(func() {
 						ui.Text(st.TotalLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 						ui.Spacer()
-						ui.Text(totStr).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextPage)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
+						ui.Text(totStr).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
 					})
 				})
 			} else {
 				// Desktop horizontal fused equation: Stock + Diluent = Working solution
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing16))).Children(func() {
 					term := func(val, label string, col s.Color) {
-						ui.Column().Style(s.Gap(2)).Children(func() {
-							ui.Text(val).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextPage)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(col))
+						ui.Column().Style(s.Gap(float32(tok.Spacing4))).Children(func() {
+							ui.Text(val).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(col))
 							ui.Text(label).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 						})
 					}

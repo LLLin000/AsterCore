@@ -282,7 +282,7 @@ func renderGroupsBody(tok tokens.Tokens, st *GroupsEditorState, compact bool) {
 	// Clean KPI footer: Independent Units | Seeded Wells | Blank (if any) | Total Occupied
 	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing16))).Children(func() {
 		kpiCell := func(lbl string, val int) {
-			ui.Column().Style(s.Gap(2)).Children(func() {
+			ui.Column().Style(s.Gap(float32(tok.Spacing4))).Children(func() {
 				ui.Text(lbl).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 				ui.Text(fmt.Sprintf("%d", val)).Style(
 					s.FontSize(float32(tok.TextSection)),

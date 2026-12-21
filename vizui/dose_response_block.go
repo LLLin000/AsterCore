@@ -298,7 +298,7 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 					for _, a := range st.Arms {
 						arm := a
 						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
-						ui.Column().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing4), 0), s.Gap(2)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing4), 0), s.Gap(float32(tok.Spacing4))).Children(func() {
 							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 								ui.Row().Style(s.Grow(2), s.MinWidth(96), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 									ui.Box().Style(s.Width(float32(tok.Spacing8)), s.Height(float32(tok.Spacing8)), s.Radius(float32(tok.PillRadius)), s.Background(doseArmColor(tok, arm.ColorIdx)), s.NoShrink(true))

@@ -66,7 +66,7 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 	wave1Show(rev, func() {
 		issues := asterdoc.ValidateWBMembrane(st.Model)
 
-		ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
 			title := st.Model.Title
 			if title == "" {
 				title = "Western Blot 裁膜与条带校准"

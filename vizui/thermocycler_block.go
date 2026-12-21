@@ -65,7 +65,7 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 		blkIssue, isBlocked := asterdoc.HasBlockingThermocyclerIssue(eval)
 
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(float32(tok.Spacing4))).Children(func() {
 				title := st.Model.Title
 				if title == "" {
 					title = "PCR / qPCR 热循环程序"
@@ -202,7 +202,7 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 						pillW := float32(cTs.Width) + 10
 						pillH := float32(cTs.Height) + 4
 						pillX := zx0 + ((zx1-zx0)-pillW)*0.5
-						p.Fill(ui.Rect{X: pillX, Y: r.Y + 4, W: pillW, H: pillH}, tok.InfoBg, float32(tok.PillRadius))
+						p.Fill(ui.Rect{X: pillX, Y: r.Y + 4, W: pillW, H: pillH}, tok.InfoBg, float32(tok.ControlRadius))
 						p.Text(cTs, pillX+5, r.Y+6, tok.InfoText)
 					}
 				}

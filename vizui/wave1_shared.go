@@ -175,28 +175,36 @@ func wave1PillKey(tok tokens.Tokens, key, label string, active bool, onClick fun
 }
 
 func wave1StatusBadge(tok tokens.Tokens, label, tone string) {
-	bg, fg := tok.TextMuted.Alpha(0.11), tok.TextMuted
+	bg, fg, dot := tok.TextMuted.Alpha(0.11), tok.TextMuted, tok.TextMuted
 	switch tone {
 	case "ready", "success":
-		bg, fg = tok.Success.Alpha(0.12), tok.SuccessText
+		bg, fg, dot = tok.Success.Alpha(0.12), tok.SuccessText, tok.Success
 	case "warning", "draft":
-		bg, fg = tok.Warning.Alpha(0.12), tok.WarningText
+		bg, fg, dot = tok.Warning.Alpha(0.12), tok.WarningText, tok.Warning
 	case "danger", "error":
-		bg, fg = tok.Danger.Alpha(0.12), tok.DangerText
+		bg, fg, dot = tok.Danger.Alpha(0.12), tok.DangerText, tok.Danger
 	case "info", "cobalt":
-		bg, fg = tok.InfoBg, tok.InfoText
+		bg, fg, dot = tok.InfoBg, tok.InfoText, tok.InfoText
 	case "accent":
-		bg, fg = tok.Accent.Alpha(0.11), tok.Accent
+		bg, fg, dot = tok.Accent.Alpha(0.11), tok.Accent, tok.Accent
 	}
 	ui.Row().Style(
 		s.Padding(float32(tok.Spacing4)*0.5, float32(tok.Spacing8)),
-		s.Radius(float32(tok.PillRadius)),
+		s.Radius(float32(tok.ControlRadius)),
 		s.Background(bg),
 		s.BorderWidth(0),
 		s.Align(s.Center),
 		s.Justify(s.Center),
+		s.Gap(float32(tok.Spacing4)),
 		s.NoShrink(true),
 	).Children(func() {
+		ui.Box().Style(
+			s.Width(6),
+			s.Height(6),
+			s.Radius(float32(tok.PillRadius)),
+			s.Background(dot),
+			s.NoShrink(true),
+		)
 		ui.Text(label).Style(
 			s.FontSize(float32(tok.TextMeta)),
 			s.FontWeight(s.Medium),

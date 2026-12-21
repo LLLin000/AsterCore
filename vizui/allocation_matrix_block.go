@@ -246,7 +246,7 @@ func RenderAllocationMatrixContent(tok tokens.Tokens, st *AllocationMatrixBlockS
 
 		// Header row with clean title + single KPI badge + quiet inline metadata
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(float32(tok.Spacing4))).Children(func() {
 				ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 					if !st.Embedded {
 						ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
@@ -511,7 +511,7 @@ func renderAllocationMobileCards(tok tokens.Tokens, st *AllocationMatrixBlockSta
 							Label(lbl).
 							Style(
 								s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
-								s.Radius(float32(tok.PillRadius)),
+								s.Radius(float32(tok.ControlRadius)),
 								s.Background(bg),
 								s.BorderWidth(0),
 								s.Align(s.Center),

@@ -136,7 +136,7 @@ func renderCurveCompact(tok tokens.Tokens, data asterviz.StandardCurveProjection
 					p.Fill(ui.Rect{X: toX(data.UnknownConc) - 3, Y: toY(data.UnknownSignal) - 3, W: 6, H: 6}, amber, 3)
 				}
 			})
-			ui.Column().Style(s.Align(s.End), s.Gap(2)).Children(func() {
+			ui.Column().Style(s.Align(s.End), s.Gap(float32(tok.Spacing4))).Children(func() {
 				ui.Text(data.UnknownText).Style(
 					s.FontSize(float32(tok.TextBody)),
 					s.FontWeight(s.Bold),
@@ -342,17 +342,17 @@ func renderCurveOperate(tok tokens.Tokens, st *SceneCardState, data asterviz.Sta
 		renderCurvePlotCanvas(tok, data, 164)
 
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(mobile), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
-			ui.Column().Style(s.Gap(2)).Children(func() {
-				ui.Text("Interpolated concentration").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+			ui.Column().Style(s.Gap(float32(tok.Spacing4))).Children(func() {
+				ui.Text("反算浓度").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 				ui.Text(data.UnknownText).Style(
-					s.FontSize(float32(tok.TextPage)),
-					s.FontWeight(s.Bold),
+					s.FontSize(float32(tok.TextSection)),
+					s.FontWeight(s.Semibold),
 					s.FontFeatures("tnum"),
 					s.TextColor(deep),
 				)
 			})
 			ui.Spacer()
-			ui.Column().Style(s.Align(s.End), s.Gap(2)).Children(func() {
+			ui.Column().Style(s.Align(s.End), s.Gap(float32(tok.Spacing4))).Children(func() {
 				ui.Text(data.EquationText).Style(
 					s.FontSize(float32(tok.TextMeta)),
 					s.FontFeatures("tnum"),
