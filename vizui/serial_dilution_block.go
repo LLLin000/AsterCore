@@ -216,9 +216,6 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 				if st.DilutionFactor > 0 {
 					ui.Text(fmt.Sprintf("1:%s", formatFloatCleanZero(st.DilutionFactor))).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
 				}
-				if st.HasMicroWarn() {
-					wave1StatusBadge(tok, "< 2 µL", "warning")
-				}
 			})
 
 			if st.ValidationErr != "" {
@@ -452,7 +449,11 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 						}
 						ui.Text(concText).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.MinWidth(float32(tok.Spacing48)*2), s.SingleLine(true))
 						if !compact {
-							ui.Text(fmt.Sprintf("移入 %s µL", formatFloatCleanZero(stp.TransferUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+							transferCol := tok.TextMuted
+							if stp.MicroPipetteWarn {
+								transferCol = tok.WarningText
+							}
+							ui.Text(fmt.Sprintf("移入 %s µL", formatFloatCleanZero(stp.TransferUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(transferCol), s.SingleLine(true))
 							ui.Text(fmt.Sprintf("稀释液 %s µL", formatFloatCleanZero(stp.DiluentUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
 							ui.Text(fmt.Sprintf("保留 %s µL", formatFloatCleanZero(stp.RetainedUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
 						}
@@ -460,9 +461,6 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 							ui.Text(strings.Join(stp.MappedWells, ",")).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
 						}
 						ui.Spacer()
-						if stp.MicroPipetteWarn {
-							wave1StatusBadge(tok, "< 2 µL", "warning")
-						}
 					})
 					// cool-cobalt concentration-decay tonal meter via geo.DensityMeter
 					meterCol := tok.InfoText.Alpha(stepCobaltAlpha)
@@ -510,9 +508,6 @@ func renderSerialDilutionCompact(tok tokens.Tokens, st *SerialDilutionBlockState
 		if st.ValidationErr != "" {
 			badgeLbl = "参数有误"
 			badgeTone = "danger"
-		} else if st.HasMicroWarn() {
-			badgeLbl = "< 2 µL"
-			badgeTone = "warning"
 		}
 		return compactZoomHeader{
 			Title:               title,
@@ -560,8 +555,15 @@ func renderSerialDilutionCompact(tok tokens.Tokens, st *SerialDilutionBlockState
 					transferTxt = formatVolumeSmart(st.Steps[0].TransferUL)
 					dilTxt = formatVolumeSmart(st.Steps[0].DiluentUL)
 				}
+				stockTotal := st.Steps[0].TransferUL
+				dilTotal := 0.0
+				for _, stp := range st.Steps {
+					dilTotal += stp.DiluentUL
+				}
 				renderCompactMetricStrip(tok, func() {
 					compactMetricPair(tok, "浓度跨度", fmt.Sprintf("%s → %s %s", formatFloatCleanZero(st.TopConc), formatFloatCleanZero(lowConc), unit), true)
+					compactMetricPair(tok, "总母液", formatVolumeSmart(stockTotal), false)
+					compactMetricPair(tok, "总稀释液", formatVolumeSmart(dilTotal), false)
 					compactMetricPair(tok, "单级移入", transferTxt, false)
 					compactMetricPair(tok, "单级稀释液", dilTxt, false)
 				})

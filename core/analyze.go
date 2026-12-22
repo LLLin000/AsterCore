@@ -81,7 +81,7 @@ func AnalyzeDocument(doc *asterdoc.Document, docID string) []AssaySummary {
 
 	defaultPlateID := ""
 	if graph != nil {
-		if pl := graph.PrimaryPlate(); pl != nil {
+		if pl := graph.SinglePlate(); pl != nil {
 			defaultPlateID = pl.ID
 		}
 	}

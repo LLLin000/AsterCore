@@ -169,6 +169,22 @@ func TestWave2StandardCurveDesktopAndMobile(t *testing.T) {
 	assertHas(t, tt, "模型未收敛", "雅可比奇异")
 }
 
+func TestStandardCurve4PLHonestDisplay(t *testing.T) {
+	tok := tokens.LightTokens()
+	st := wave2StdFixture()
+	st.Model = "4pl"
+	st.EquationText = ""
+	st.Converged = true
+	tt := ui.NewTesterWith(func() { RenderStandardCurveBlock(tok, st, false) }, 1120, 900, ui.TesterOptions{})
+	tt.Frame()
+	assertHas(t, tt, "4PL / 加权拟合结果以顶部方程与 R² 为准，此处展示实测标准点")
+	assertHas(t, tt, "非 OLS 模型未提供采样残差数据，此处不绘制线性近似残差")
+	joined := strings.Join(tt.Texts(), "\n")
+	if strings.Contains(joined, "y = ") {
+		t.Fatalf("4PL without EquationText must not fabricate OLS equation, got: %s", joined)
+	}
+}
+
 func TestWave2DoseResponseDesktopAndMobile(t *testing.T) {
 	tok := tokens.LightTokens()
 	for _, sz := range []struct {

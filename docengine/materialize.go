@@ -552,10 +552,10 @@ func MaterializePlate(src *asterdoc.Plate, params map[string]asterdoc.QuantityVa
 			if !ok || topVal <= 0 {
 				continue
 			}
-			df := op.Factor
-			if df <= 1 {
-				df = 2
+			if op.Factor <= 1 {
+				return MaterializedPlate{}, fmt.Errorf("serial_dilution op %q requires factor > 1 (got %v)", op.ID, op.Factor)
 			}
+			df := op.Factor
 			// Filter out excluded and blank wells cleanly so the dilution ladder never hits blanks.
 			active := make([]string, 0, len(wells))
 			for _, w := range wells {

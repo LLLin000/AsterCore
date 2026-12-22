@@ -6,6 +6,58 @@ import (
 )
 
 func TestBiologicalUnitsVsTechnicalWells(t *testing.T) {
+	// Without explicit samples or bio_replicates mapping, biological units must NOT be fabricated by slicing wells.
+	srcUnmapped := `---
+asterml: "2.1"
+title: BiologicalUnit vs TechWells (Unmapped)
+---
+
+` + "```asterlab" + `
+id: gt-bio
+kind: group_table
+schema: 1
+title: 分组设计
+rows:
+  - id: g_ctrl
+    name: 对照组
+    role: control
+    independent_n: 3
+    technical_repeats: 4
+  - id: g_treat
+    name: 给药组
+    role: treatment
+    independent_n: 3
+    technical_repeats: 4
+` + "```" + `
+
+` + "```asterlab" + `
+id: plate-bio
+kind: plate
+schema: 1
+format: 48
+groups:
+  g_ctrl: [A1, A2, A3, A4, B1, B2, B3, B4, C1, C2, C3, C4]
+  g_treat: [D1, D2, D3, D4, D5, D6, E1, E2, E3, E4, E5, E6, F1]
+roles:
+  F1: blank
+` + "```" + `
+`
+	docUnmapped, err := Parse(srcUnmapped)
+	if err != nil {
+		t.Fatalf("Parse unmapped error: %v", err)
+	}
+	gUnmapped := BuildSciGraph(docUnmapped)
+	if gUnmapped.ExperimentalUnitIndependence != "unknown" || gUnmapped.IndependentNKnown || gUnmapped.IndependentN != 0 {
+		t.Fatalf("expected unknown/false/0 when samples & bio_replicates are omitted, got (%q, %v, %d)",
+			gUnmapped.ExperimentalUnitIndependence, gUnmapped.IndependentNKnown, gUnmapped.IndependentN)
+	}
+	for _, bu := range gUnmapped.BiologicalUnits {
+		if bu.ExperimentalUnitIndependence != "unknown" || bu.IndependentNKnown || bu.BioRepIndex != 0 {
+			t.Fatalf("expected unfabricated unknown BiologicalUnit placeholder, got %+v", bu)
+		}
+	}
+
+	// With explicit samples mapping, biological units group accurately and exclude blank wells.
 	src := `---
 asterml: "2.1"
 title: BiologicalUnit vs TechWells
@@ -37,6 +89,31 @@ format: 48
 groups:
   g_ctrl: [A1, A2, A3, A4, B1, B2, B3, B4, C1, C2, C3, C4]
   g_treat: [D1, D2, D3, D4, D5, D6, E1, E2, E3, E4, E5, E6, F1]
+samples:
+  A1: C1
+  A2: C1
+  A3: C1
+  A4: C1
+  B1: C2
+  B2: C2
+  B3: C2
+  B4: C2
+  C1: C3
+  C2: C3
+  C3: C3
+  C4: C3
+  D1: T1
+  D2: T1
+  D3: T1
+  D4: T1
+  D5: T2
+  D6: T2
+  E1: T2
+  E2: T2
+  E3: T3
+  E4: T3
+  E5: T3
+  E6: T3
 roles:
   F1: blank
 ` + "```" + `
@@ -132,6 +209,13 @@ schema: 1
 format: 12
 groups:
   g_shared: [A1, A2, A3, A4, B1, B2]
+samples:
+  A1: S1
+  A2: S1
+  A3: S2
+  A4: S2
+  B1: S3
+  B2: S3
 ` + "```" + `
 
 ` + "```asterlab" + `
@@ -141,6 +225,13 @@ schema: 1
 format: 12
 groups:
   g_shared: [A1, A2, A3, A4, B1, B2]
+samples:
+  A1: S1
+  A2: S1
+  A3: S2
+  A4: S2
+  B1: S3
+  B2: S3
 ` + "```" + `
 `
 	doc, err := Parse(src)
@@ -418,10 +509,10 @@ samples:
 		}
 	})
 
-	t.Run("inferred_from_explicit_group_independent_n", func(t *testing.T) {
+	t.Run("unknown_when_no_samples_or_bio_replicates_mapping", func(t *testing.T) {
 		src := `---
 asterml: "2.1"
-title: Inferred Group Independent N
+title: Unmapped Group Independent N
 ---
 
 ` + "```asterlab" + `
@@ -449,17 +540,15 @@ groups:
 			t.Fatalf("Parse error: %v", err)
 		}
 		g := BuildSciGraph(doc)
-		if g.ExperimentalUnitIndependence != "inferred" || g.IndependentN != 3 || g.UnitStatus != "inferred" {
-			t.Fatalf("expected inferred/3, got (%q, %d, %q)",
-				g.ExperimentalUnitIndependence, g.IndependentN, g.UnitStatus)
+		if g.ExperimentalUnitIndependence != "unknown" || g.IndependentN != 0 || g.IndependentNKnown || g.UnitStatus != "unknown" {
+			t.Fatalf("expected unknown/0/false/unknown without samples/bio_replicates, got (%q, %d, %v, %q)",
+				g.ExperimentalUnitIndependence, g.IndependentN, g.IndependentNKnown, g.UnitStatus)
 		}
-		if len(g.BiologicalUnits) != 3 {
-			t.Fatalf("expected 3 BiologicalUnits, got %d", len(g.BiologicalUnits))
+		if len(g.BiologicalUnits) != 1 || g.BiologicalUnits[0].ID != "g_ctrl:unknown" {
+			t.Fatalf("expected 1 unfabricated unknown BiologicalUnit, got %+v", g.BiologicalUnits)
 		}
-		for _, bu := range g.BiologicalUnits {
-			if bu.ExperimentalUnitIndependence != "inferred" || bu.IndependentN != 3 || bu.UnitStatus != "inferred" {
-				t.Errorf("unexpected inferred BiologicalUnit: %+v", bu)
-			}
+		if g.BiologicalUnits[0].ExperimentalUnitIndependence != "unknown" || g.BiologicalUnits[0].IndependentNKnown {
+			t.Fatalf("unexpected BiologicalUnit: %+v", g.BiologicalUnits[0])
 		}
 	})
 

@@ -66,10 +66,16 @@ blocks:
 		}
 		return false
 	}
-	for _, want := range []string{"TARGET_EXCEEDS_STOCK", "ARRIVE_MISSING_N", "NO_CONTROL_GROUP", "UNSCHEDULED_DATE"} {
+	for _, want := range []string{"TARGET_EXCEEDS_STOCK", "ARRIVE_MISSING_N", "UNSCHEDULED_DATE"} {
 		if !hasCode(want) {
 			t.Fatalf("expected diagnostic %s, got %+v", want, rep.Diagnostics)
 		}
+	}
+	if hasCode("NO_CONTROL_GROUP") {
+		t.Fatalf("single-treatment-group doc should NOT emit NO_CONTROL_GROUP, got %+v", rep.Diagnostics)
+	}
+	if hasCode("NO_GROUPS") {
+		t.Fatalf("must NOT emit NO_GROUPS, got %+v", rep.Diagnostics)
 	}
 }
 
@@ -406,5 +412,158 @@ stage: planned
 	rep := AssessDocument(doc, nil)
 	if !rep.Ready || rep.Blocking != 0 || rep.Confirm != 0 {
 		t.Fatalf("freeform Markdown note must be Ready with 0 Blocking/Confirm, got %+v", rep)
+	}
+}
+
+func TestAssessDocumentCollapsesMissingNAndSkipsBlankRoleWells(t *testing.T) {
+	src := `---
+title: "Grouped Diagnostic Test"
+date: "2026-12-22"
+---
+
+` + "```asterlab" + `
+id: gt-8
+kind: group_table
+schema: 1
+title: 八组实验设计
+rows:
+  - {id: t1, name: T1, role: treatment, independent_n: 0}
+  - {id: t2, name: T2, role: treatment, independent_n: 0}
+  - {id: t3, name: T3, role: treatment, independent_n: 0}
+  - {id: t4, name: T4, role: treatment, independent_n: 0}
+  - {id: t5, name: T5, role: treatment, independent_n: 0}
+  - {id: t6, name: T6, role: treatment, independent_n: 0}
+  - {id: t7, name: T7, role: treatment, independent_n: 0}
+  - {id: edge_pbs, name: Edge PBS, role: other, independent_n: 0}
+` + "```" + `
+
+` + "```asterlab" + `
+id: p-1
+kind: plate
+schema: 1
+format: 12
+groups:
+  edge_pbs: [A4, B4, C4]
+roles:
+  A4: blank
+  B4: blank
+  C4: blank
+` + "```" + `
+`
+	doc, err := asterdoc.Parse(src)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	rep := AssessDocument(doc, nil)
+	var missingN []Diagnostic
+	hasNoCtrl := false
+	for _, d := range rep.Diagnostics {
+		if d.Code == "ARRIVE_MISSING_N" {
+			missingN = append(missingN, d)
+		}
+		if d.Code == "NO_CONTROL_GROUP" {
+			hasNoCtrl = true
+		}
+	}
+	if len(missingN) != 1 {
+		t.Fatalf("expected 1 collapsed ARRIVE_MISSING_N diagnostic, got %d: %+v", len(missingN), missingN)
+	}
+	if !strings.Contains(missingN[0].Message, "7 个实验组") {
+		t.Fatalf("expected 7 missing treatment groups (excluding blank-mapped edge_pbs), got %q", missingN[0].Message)
+	}
+	if !hasNoCtrl {
+		t.Fatalf("expected NO_CONTROL_GROUP when group_table declares >=2 treatment groups and no control, got %+v", rep.Diagnostics)
+	}
+}
+
+func TestAssessDocumentNoGroupsNotRequiredForPrepProtocol(t *testing.T) {
+	src := `---
+title: "缓冲液配制方案"
+date: "2026-12-22"
+---
+
+` + "```asterlab" + `
+id: step-prep
+kind: step
+schema: 1
+title: 配制 PBS
+blocks: []
+` + "```" + `
+`
+	doc, err := asterdoc.Parse(src)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	rep := AssessDocument(doc, nil)
+	for _, d := range rep.Diagnostics {
+		if d.Code == "NO_GROUPS" {
+			t.Fatalf("preparative protocol without group_table must NOT emit NO_GROUPS: %+v", rep.Diagnostics)
+		}
+	}
+	if !rep.Ready {
+		t.Fatalf("expected Ready=true for preparative protocol, got %+v", rep)
+	}
+}
+
+func TestAnalyzeDocumentMultiPlateUnlinkedDataTableDoesNotGuessPlateZero(t *testing.T) {
+	src := `---
+title: "Multi-plate Unlinked DT"
+date: "2026-12-22"
+---
+
+` + "```asterlab" + `
+id: gt-mp
+kind: group_table
+schema: 1
+rows:
+  - {id: g_p1, name: G_P1, role: treatment}
+  - {id: g_p2, name: G_P2, role: treatment}
+` + "```" + `
+
+` + "```asterlab" + `
+id: plate-1
+kind: plate
+schema: 1
+format: 12
+groups:
+  g_p1: [A1]
+excluded_wells: [A1]
+` + "```" + `
+
+` + "```asterlab" + `
+id: plate-2
+kind: plate
+schema: 1
+format: 12
+groups:
+  g_p2: [B1]
+` + "```" + `
+
+` + "```asterlab" + `
+id: dt-unlinked
+kind: data_table
+schema: 1
+title: "未绑定孔板读数"
+columns:
+  - {key: well, label: 孔位, value_kind: text}
+  - {key: group, label: 分组, value_kind: text}
+  - {key: value, label: Value, value_kind: number}
+rows:
+  - {well: A1, group: ExplicitGroup, value: 42}
+` + "```" + `
+`
+	doc, err := asterdoc.Parse(src)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	sums := AnalyzeDocument(doc, "mp-unlinked")
+	if len(sums) != 1 {
+		t.Fatalf("expected 1 summary, got %+v", sums)
+	}
+	if sums[0].PlateID != "" {
+		t.Fatalf("multi-plate unlinked data_table must NOT default to plate-1, got PlateID=%q", sums[0].PlateID)
+	}
+	if sums[0].ExcludedN != 0 {
+		t.Fatalf("multi-plate unlinked data_table must NOT inherit plate-1 excluded_wells, got ExcludedN=%d", sums[0].ExcludedN)
 	}
 }

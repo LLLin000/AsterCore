@@ -70,34 +70,169 @@ func AssessDocument(doc *asterdoc.Document, knownPantryCodes map[string]bool) As
 	}
 
 	var hasControlGroup, hasAnyGroup, hasPlate, hasStep bool
+	var multiTreatmentGroupTable bool
 	var plateTotalAssigned int
 	if st := asterdoc.ParseStepTree(doc.Source, doc); st != nil && len(st.Roots) > 0 {
 		hasStep = true
 	}
+
+	// Pre-scan all plates so group_table diagnostics can cross-check explicit blank well roles
+	// regardless of module order in the document.
+	type plateWellRef struct {
+		plateID string
+		well    string
+	}
+	groupMappedWells := map[string][]plateWellRef{}
+	plateWellRoles := map[string]map[string]string{}
+	recordPlate := func(pid string, groups map[string][]string, roles map[string]string) {
+		if pid == "" {
+			return
+		}
+		if plateWellRoles[pid] == nil {
+			plateWellRoles[pid] = map[string]string{}
+		}
+		for w, r := range roles {
+			uw := strings.ToUpper(strings.TrimSpace(w))
+			if uw != "" {
+				plateWellRoles[pid][uw] = strings.ToLower(strings.TrimSpace(r))
+			}
+		}
+		for gk, ws := range groups {
+			key := strings.TrimSpace(gk)
+			if key == "" {
+				continue
+			}
+			for _, w := range ws {
+				uw := strings.ToUpper(strings.TrimSpace(w))
+				if uw != "" {
+					groupMappedWells[key] = append(groupMappedWells[key], plateWellRef{plateID: pid, well: uw})
+				}
+			}
+		}
+	}
+	for _, m := range doc.Modules {
+		switch m.Kind {
+		case "plate":
+			if m.Plate != nil {
+				recordPlate(m.ID, m.Plate.Groups, m.Plate.Roles)
+			} else {
+				grps := map[string][]string{}
+				if rawG, ok := m.Data["groups"].(map[string]any); ok {
+					for gk, gv := range rawG {
+						if arr, ok := gv.([]any); ok {
+							for _, item := range arr {
+								if ws, ok := item.(string); ok {
+									grps[gk] = append(grps[gk], ws)
+								}
+							}
+						}
+					}
+				}
+				roles := map[string]string{}
+				if rawR, ok := m.Data["roles"].(map[string]any); ok {
+					for w, rv := range rawR {
+						if rs, ok := rv.(string); ok {
+							roles[w] = rs
+						}
+					}
+				}
+				recordPlate(m.ID, grps, roles)
+			}
+		case "step":
+			if blks, ok := m.Data["blocks"].([]any); ok {
+				for _, raw := range blks {
+					bm, _ := raw.(map[string]any)
+					if bm == nil {
+						continue
+					}
+					if bk, _ := bm["kind"].(string); bk == "plate" {
+						bid, _ := bm["id"].(string)
+						grps := map[string][]string{}
+						if rawG, ok := bm["groups"].(map[string]any); ok {
+							for gk, gv := range rawG {
+								if arr, ok := gv.([]any); ok {
+									for _, item := range arr {
+										if ws, ok := item.(string); ok {
+											grps[gk] = append(grps[gk], ws)
+										}
+									}
+								}
+							}
+						}
+						roles := map[string]string{}
+						if rawR, ok := bm["roles"].(map[string]any); ok {
+							for w, rv := range rawR {
+								if rs, ok := rv.(string); ok {
+									roles[w] = rs
+								}
+							}
+						}
+						recordPlate(bid, grps, roles)
+					}
+				}
+			}
+		}
+	}
+	groupAllMappedWellsBlank := func(gid, gname string) bool {
+		var refs []plateWellRef
+		if k := strings.TrimSpace(gid); k != "" {
+			refs = append(refs, groupMappedWells[k]...)
+		}
+		if k := strings.TrimSpace(gname); k != "" && k != strings.TrimSpace(gid) {
+			refs = append(refs, groupMappedWells[k]...)
+		}
+		if len(refs) == 0 {
+			return false
+		}
+		for _, r := range refs {
+			if plateWellRoles[r.plateID][r.well] != "blank" {
+				return false
+			}
+		}
+		return true
+	}
+
 	checkGroupTable := func(bid string, bm map[string]any) {
 		hasAnyGroup = true
 		rows, _ := bm["rows"].([]any)
-		for rIdx, rRaw := range rows {
+		missingCount := 0
+		treatmentCount := 0
+		tableHasControl := false
+		for _, rRaw := range rows {
 			rm, _ := rRaw.(map[string]any)
 			if rm == nil {
 				continue
 			}
-			role, _ := rm["role"].(string)
-			if role == "control" || role == "reference" || role == "blank" || role == "negative_control" || role == "vehicle" {
+			gid, _ := rm["id"].(string)
+			name, _ := rm["name"].(string)
+			role := strings.ToLower(strings.TrimSpace(stringVal(rm["role"])))
+			allBlankWells := groupAllMappedWellsBlank(gid, name)
+			isControlOrBlank := role == "control" || role == "reference" || role == "blank" || role == "negative_control" || role == "vehicle"
+			if isControlOrBlank {
 				hasControlGroup = true
+				tableHasControl = true
 			}
-			// Blank / edge-PBS anti-evaporation control rows do not represent biological experimental units.
-			if role == "blank" {
+			// Blank rows (or groups whose mapped plate wells are all role == "blank") do not represent biological experimental units.
+			if role == "blank" || allBlankWells {
 				continue
+			}
+			if !isControlOrBlank {
+				treatmentCount++
 			}
 			indN := numericFromAny(rm["independent_n"])
 			if indN <= 0 {
-				name, _ := rm["name"].(string)
-				add("ARRIVE_MISSING_N", SeverityNeedsConfirmation,
-					fmt.Sprintf("%s.rows[%d]", bid, rIdx),
-					fmt.Sprintf("分组「%s」未填写独立样本数 n（技术复孔数不能替代独立 n）。", firstNonEmpty(name, "未命名组")),
-					"在分组表中补充独立样本数 n。")
+				missingCount++
 			}
+		}
+		if missingCount > 0 {
+			tableTitle := firstNonEmpty(stringVal(bm["title"]), bid)
+			add("ARRIVE_MISSING_N", SeverityNeedsConfirmation,
+				bid,
+				fmt.Sprintf("实验分组表「%s」有 %d 个实验组未声明独立样本数 n。", tableTitle, missingCount),
+				"在分组表 n 列补充独立样本数，或为空白孔设置 blank 角色")
+		}
+		if treatmentCount >= 2 && !tableHasControl {
+			multiTreatmentGroupTable = true
 		}
 	}
 	checkCalcStock := func(bid string, bm map[string]any) {
@@ -170,8 +305,13 @@ func AssessDocument(doc *asterdoc.Document, knownPantryCodes map[string]bool) As
 			checkCalcStock(m.ID, m.Data)
 		case "group":
 			hasAnyGroup = true
-			if role, _ := m.Data["role"].(string); role == "control" || role == "reference" {
+			gname, _ := m.Data["name"].(string)
+			role := strings.ToLower(strings.TrimSpace(stringVal(m.Data["role"])))
+			if role == "control" || role == "reference" || role == "blank" || role == "negative_control" || role == "vehicle" {
 				hasControlGroup = true
+			}
+			if role == "blank" || groupAllMappedWellsBlank(m.ID, gname) {
+				continue
 			}
 			if numericFromAny(m.Data["independent_n"]) <= 0 {
 				add("ARRIVE_MISSING_N", SeverityNeedsConfirmation, m.ID, "该实验分组尚未填写独立样本数 n。", "在分组中补充独立样本数 n。")
@@ -203,9 +343,7 @@ func AssessDocument(doc *asterdoc.Document, knownPantryCodes map[string]bool) As
 		return rep
 	}
 
-	if !hasAnyGroup {
-		add("NO_GROUPS", SeverityNeedsConfirmation, "groups", "已创建步骤或孔板，但尚未声明分组与对照关系。", "如涉及对照比较，可插入「实验分组表」。")
-	} else if !hasControlGroup {
+	if multiTreatmentGroupTable && !hasControlGroup {
 		add("NO_CONTROL_GROUP", SeverityNeedsConfirmation, "groups", "当前分组中缺少对照组。", "将空白或溶剂组角色设为「对照组」。")
 	}
 	if hasPlate && plateTotalAssigned == 0 {

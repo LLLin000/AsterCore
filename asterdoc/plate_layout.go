@@ -133,7 +133,7 @@ func ComputePlateLayout(spec PlateLayoutSpec) PlateLayoutPlan {
 		if rep < 1 {
 			rep = 1
 		}
-		if strings.EqualFold(g.Role, "blank") || strings.Contains(strings.ToLower(g.ID), "blank") || strings.Contains(strings.ToLower(g.ID), "pbs") {
+		if strings.EqualFold(g.Role, "blank") {
 			if blankGroupID == "" {
 				blankGroupID = g.ID
 			}
@@ -307,11 +307,21 @@ func PlateHasRecordedData(doc *Document, p *Plate) (bool, string) {
 		return false, ""
 	}
 	flat, _ := flattenModules(doc.Modules)
+	plateCount := 0
+	for _, m := range flat {
+		if m.Kind == "plate" {
+			plateCount++
+		}
+	}
 	for _, m := range flat {
 		switch m.Kind {
 		case "data_table":
 			ref := strings.TrimSpace(firstNonEmpty(textValue(m.Data, "container_ref"), textValue(m.Data, "plate_id")))
-			if ref != "" && ref != p.ID {
+			if ref != "" {
+				if ref != p.ID {
+					continue
+				}
+			} else if plateCount != 1 {
 				continue
 			}
 			for _, rm := range mapSlice(m.Data["rows"]) {

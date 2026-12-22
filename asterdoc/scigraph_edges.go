@@ -420,7 +420,7 @@ func BuildSciEdges(doc *Document, g *SciGraph) []SciEdge {
 								PropagatesExclusion: false,
 							})
 						}
-					} else if p := g.PrimaryPlate(); p != nil {
+					} else if p := g.SinglePlate(); p != nil {
 						addEdge(SciEdge{
 							Kind:                EdgeCalcDependency,
 							FromID:              p.ID,

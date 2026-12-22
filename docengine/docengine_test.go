@@ -759,3 +759,34 @@ func BenchmarkDragSessionPreview(b *testing.B) {
 	}
 	_ = fmt.Sprintf("%v", elapsed)
 }
+
+func TestSerialDilutionInvalidFactorErrors(t *testing.T) {
+	eng, err := New(sampleDecision4Doc())
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	for _, badFactor := range []float64{0, 1, -2} {
+		_, err := eng.ApplyTx(TxRequest{
+			ExpectRev: eng.Rev(),
+			Author:    "human",
+			Mode:      "design",
+			Commands: []TxCommand{
+				ApplyPlateFillOpCmd{
+					PlateID: "p_dose",
+					Op: asterdoc.FillOp{
+						ID:     "op_bad_factor",
+						Kind:   "serial_dilution",
+						Wells:  []string{"A1:A4"},
+						Layer:  "concentration",
+						TopRef: "$param.top_conc",
+						Factor: badFactor,
+						Unit:   "uM",
+					},
+				},
+			},
+		})
+		if err == nil || !strings.Contains(err.Error(), "factor > 1") {
+			t.Fatalf("expected error for serial_dilution Factor=%v, got %v", badFactor, err)
+		}
+	}
+}

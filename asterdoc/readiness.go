@@ -217,7 +217,7 @@ var (
 		"ntc":              true,
 		"other":            true,
 	}
-	reProseWellCount = regexp.MustCompile(`(?i)(?:按|每组)?\s*(\d+)\s*孔`)
+	reProseWellCount = regexp.MustCompile(`(?i)(?:每组|单组)\s*(\d+)\s*孔`)
 	reProseStatClaim = regexp.MustCompile(`(?i)(显著上调|显著下降|显著降低|显著升高|显著差异|显著|协同作用|协同效应|协同清除|协同|p\s*<\s*0\.\d+|statistically\s+significant|synerg)`)
 )
 

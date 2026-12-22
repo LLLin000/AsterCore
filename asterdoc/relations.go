@@ -664,17 +664,35 @@ func SetInlineRelationAtSpan(source string, spanStart, spanEnd int, rel InlineRe
 	return "", fmt.Errorf("no embed or link found at span [%d:%d]", spanStart, spanEnd)
 }
 
-// SetInlineRelationByAsset finds the first embed/link matching assetPath and sets its `{...}` attribute.
+// SetInlineRelationByAsset finds the embed/link matching assetPath and sets its `{...}` attribute.
+// Matches exact normalized path first; only falls back to basename match if exactly one asset
+// in the document has that basename.
 func SetInlineRelationByAsset(source, assetPath string, rel InlineRelation) (string, error) {
 	want := strings.TrimSpace(filepath.ToSlash(assetPath))
 	wantTrim := strings.TrimPrefix(want, "./")
+	wantBase := filepath.Base(wantTrim)
 	all := ExtractInlineRelations(source, false)
 	for _, item := range all {
 		cur := strings.TrimSpace(filepath.ToSlash(item.Asset))
-		if cur == want || strings.TrimPrefix(cur, "./") == wantTrim || filepath.Base(cur) == filepath.Base(wantTrim) {
+		if cur == want || strings.TrimPrefix(cur, "./") == wantTrim {
 			formatted := FormatRelationAttr(rel)
 			return source[:item.AttrStart] + formatted + source[item.AttrEnd:], nil
 		}
+	}
+	var baseMatches []InlineRelation
+	for _, item := range all {
+		cur := strings.TrimSpace(filepath.ToSlash(item.Asset))
+		if filepath.Base(strings.TrimPrefix(cur, "./")) == wantBase {
+			baseMatches = append(baseMatches, item)
+		}
+	}
+	if len(baseMatches) == 1 {
+		item := baseMatches[0]
+		formatted := FormatRelationAttr(rel)
+		return source[:item.AttrStart] + formatted + source[item.AttrEnd:], nil
+	}
+	if len(baseMatches) > 1 {
+		return "", fmt.Errorf("ambiguous asset basename %q matched %d links in document", assetPath, len(baseMatches))
 	}
 	return "", fmt.Errorf("asset link %q not found in document", assetPath)
 }

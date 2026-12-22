@@ -474,14 +474,21 @@ func EvalCalculatorWithActuals(doc *Document, data map[string]any, actuals *Calc
 		}
 		groupCounts := map[string]int{}
 		groupOrder := []string{}
-		if ref := firstNonEmpty(textValue(data, "plate_ref"), textValue(data, "container_ref")); ref != "" && doc != nil {
-			if p, found := doc.PlateByID(ref); found {
-				for _, g := range p.GroupNames() {
-					n := len(p.Groups[g])
-					if n > 0 {
-						groupCounts[g] = n
-						groupOrder = append(groupOrder, g)
-					}
+		if ref := firstNonEmpty(textValue(data, "plate_ref"), textValue(data, "container_ref")); ref != "" {
+			if doc == nil {
+				res.Err = fmt.Errorf("未找到关联孔板 %q", ref)
+				return res
+			}
+			p, found := doc.PlateByID(ref)
+			if !found {
+				res.Err = fmt.Errorf("未找到关联孔板 %q", ref)
+				return res
+			}
+			for _, g := range p.GroupNames() {
+				n := len(p.Groups[g])
+				if n > 0 {
+					groupCounts[g] = n
+					groupOrder = append(groupOrder, g)
 				}
 			}
 		}

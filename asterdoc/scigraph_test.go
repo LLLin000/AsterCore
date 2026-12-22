@@ -176,3 +176,213 @@ rows:
 	}
 
 }
+
+func TestBackendHardeningPrinciple2(t *testing.T) {
+	t.Run("multi_plate_no_silent_fallback_to_plate_zero", func(t *testing.T) {
+		src := `---
+asterml: "2.1"
+title: Multi-Plate Strict Addressing
+---
+
+` + "```asterlab" + `
+id: gt-mp
+kind: group_table
+schema: 1
+rows:
+  - {id: g1, name: G1, role: treatment}
+` + "```" + `
+
+` + "```asterlab" + `
+id: plate-1
+kind: plate
+schema: 1
+format: 12
+groups:
+  g1: [A1, A2]
+` + "```" + `
+
+` + "```asterlab" + `
+id: plate-2
+kind: plate
+schema: 1
+format: 12
+groups:
+  g1: [B1, B2]
+` + "```" + `
+
+` + "```asterlab" + `
+id: calc-unqual
+kind: calculator
+schema: 1
+mode: formula
+rows:
+  - {key: n, label: Unqualified, value: "@plate.sample_wells", unit: 孔}
+` + "```" + `
+`
+		doc, err := Parse(src)
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		g := BuildSciGraph(doc)
+		if g.SinglePlate() != nil {
+			t.Fatalf("expected SinglePlate() == nil for 2-plate doc, got %+v", g.SinglePlate())
+		}
+		if g.ContainerByID("") != nil {
+			t.Fatalf("expected ContainerByID(\"\") == nil for 2-plate doc, got %+v", g.ContainerByID(""))
+		}
+		if c := g.ContainerByID("plate-2"); c == nil || c.ID != "plate-2" {
+			t.Fatalf("expected ContainerByID(\"plate-2\") to return plate-2, got %+v", c)
+		}
+		if _, ok := g.UnitForWell("", "A1"); ok {
+			t.Fatalf("expected UnitForWell(\"\", \"A1\") == false for 2-plate doc")
+		}
+		if _, ok := g.UnitForWell("plate-2", "A1"); ok {
+			t.Fatalf("expected UnitForWell(\"plate-2\", \"A1\") == false (must not fall back to plate-1)")
+		}
+		if u, ok := g.UnitForWell("plate-2", "B1"); !ok || u.PlateID != "plate-2" {
+			t.Fatalf("expected UnitForWell(\"plate-2\", \"B1\") == plate-2:B1, got (%+v, %v)", u, ok)
+		}
+		vars := map[string]float64{}
+		units := map[string]string{}
+		populatePlateVarsFromSciGraph(g, vars, units)
+		for _, forbidden := range []string{"plate_sample_wells", "plate_blank_wells", "plate_wells", "n_wells", "group_g1_wells"} {
+			if _, exists := vars[forbidden]; exists {
+				t.Fatalf("multi-plate doc must NOT populate unqualified var %q, got vars=%+v", forbidden, vars)
+			}
+		}
+		if vars["plate_plate_1_sample_wells"] != 2 || vars["plate_plate_2_sample_wells"] != 2 {
+			t.Fatalf("expected qualified plate vars = 2, got %+v", vars)
+		}
+		edges := BuildSciEdges(doc, g)
+		for _, e := range edges {
+			if e.Kind == EdgeCalcDependency && e.ToID == "calc-unqual" && e.Label == "@plate.sample_wells" {
+				t.Fatalf("multi-plate doc must NOT bind unqualified @plate.sample_wells edge to plate #0: %+v", e)
+			}
+		}
+	})
+
+	t.Run("group_mastermix_missing_plate_ref_errors", func(t *testing.T) {
+		doc, err := Parse("```asterlab\nid: gt-a\nkind: group_table\nschema: 1\nrows:\n  - {id: g1, name: G1, role: treatment}\n```\n```asterlab\nid: plate-a\nkind: plate\nschema: 1\nformat: 12\ngroups:\n  g1: [A1, A2]\n```\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := EvalCalculatorWithActuals(doc, map[string]any{
+			"mode":            "group_mastermix",
+			"plate_ref":       "plate-missing",
+			"volume_per_unit": map[string]any{"value": 100.0, "unit": "uL"},
+		}, nil)
+		if res.Err == nil || !strings.Contains(res.Err.Error(), "plate-missing") {
+			t.Fatalf("expected error mentioning missing plate_ref, got %+v", res)
+		}
+	})
+
+	t.Run("pbs_vehicle_not_misclassified_as_blank", func(t *testing.T) {
+		plan := ComputePlateLayout(PlateLayoutSpec{
+			Format: 12,
+			Groups: []PlateLayoutGroupSpec{
+				{ID: "pbs-vehicle", Name: "PBS Vehicle", Role: "control", Replicates: 3},
+				{ID: "blank-vector-ctrl", Name: "Blank Vector Ctrl", Role: "control", Replicates: 3},
+				{ID: "drug", Name: "Drug", Role: "treatment", Replicates: 3},
+			},
+		})
+		if plan.TotalSamples != 9 || len(plan.Plates) != 1 || plan.Plates[0].BlankWells != 0 {
+			t.Fatalf("pbs-vehicle / blank-vector-ctrl must NOT be misclassified as blank: %+v", plan)
+		}
+		if len(plan.Plates[0].Groups["pbs-vehicle"]) != 3 || len(plan.Plates[0].Groups["blank-vector-ctrl"]) != 3 {
+			t.Fatalf("expected 3 sample wells each, got %+v", plan.Plates[0].Groups)
+		}
+	})
+
+	t.Run("plate_has_recorded_data_multi_plate_unlinked_dt", func(t *testing.T) {
+		src := `---
+title: Two Plates Unlinked DT
+---
+` + "```asterlab" + `
+id: gt-u
+kind: group_table
+schema: 1
+rows:
+  - {id: g1, name: G1, role: treatment}
+` + "```" + `
+` + "```asterlab" + `
+id: p1
+kind: plate
+schema: 1
+format: 12
+groups: {g1: [A1]}
+` + "```" + `
+` + "```asterlab" + `
+id: p2
+kind: plate
+schema: 1
+format: 12
+groups: {g1: [B1]}
+` + "```" + `
+` + "```asterlab" + `
+id: dt-unlinked
+kind: data_table
+schema: 1
+title: Unlinked
+columns:
+  - {key: well, label: 孔位, value_kind: text}
+  - {key: value, label: Value, value_kind: number}
+rows:
+  - {well: A1, value: 1.0}
+` + "```" + `
+`
+		doc, err := Parse(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p1, _ := doc.PlateByID("p1")
+		if has, reason := PlateHasRecordedData(doc, p1); has {
+			t.Fatalf("unlinked data_table in 2-plate doc must NOT falsely lock p1, got %q", reason)
+		}
+	})
+
+	t.Run("set_inline_relation_ambiguous_basename_rejected", func(t *testing.T) {
+		src := "![[dir1/img.png]]\n![[dir2/img.png]]\n"
+		if _, err := SetInlineRelationByAsset(src, "img.png", InlineRelation{Timepoint: "1h"}); err == nil {
+			t.Fatalf("expected error on ambiguous basename matching 2 assets")
+		}
+		next, err := SetInlineRelationByAsset(src, "dir2/img.png", InlineRelation{Timepoint: "1h"})
+		if err != nil {
+			t.Fatalf("exact normalized path should succeed: %v", err)
+		}
+		if !strings.Contains(next, "![[dir2/img.png]]{1h}") || strings.Contains(next, "![[dir1/img.png]]{1h}") {
+			t.Fatalf("unexpected mutation: %s", next)
+		}
+	})
+
+	t.Run("prose_well_count_requires_per_group_qualifier", func(t *testing.T) {
+		src := `---
+title: Pilot Prose Test
+---
+` + "```asterlab" + `
+id: gt-1
+kind: group_table
+schema: 1
+rows:
+  - {id: g1, name: G1, role: control, independent_n: 3, technical_repeats: 1}
+` + "```" + `
+` + "```asterlab" + `
+id: p1
+kind: plate
+schema: 1
+format: 12
+groups:
+  g1: [A1, A2, A3]
+` + "```" + `
+本步骤先取 2 孔做预实验，共 6 孔准备缓冲液。
+`
+		doc, err := Parse(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range DiagnoseDocument(doc, nil) {
+			if d.Code == "SCI-01" && d.Severity == SeverityNeedsConfirmation {
+				t.Fatalf("free prose without 每组/单组 must NOT trigger false SCI-01 conflict: %+v", d)
+			}
+		}
+	})
+}

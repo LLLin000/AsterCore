@@ -877,44 +877,8 @@ func populateSciUnitsWithMeta(g *SciGraph, meta unitDesignMeta) {
 				continue
 			}
 
-			W := len(unitIdxs)
-			base := W / indN
-			rem := W % indN
-			pos := 0
-			for b := 0; b < indN; b++ {
-				count := base
-				if b < rem {
-					count++
-				}
-				bioID := fmt.Sprintf("%s:bio-%d", gid, b+1)
-				var techWells []string
-				var sampleIDs []string
-				seenSample := map[string]bool{}
-				for t := 0; t < count && pos < W; t++ {
-					uIdx := unitIdxs[pos]
-					pos++
-					g.Units[uIdx].BiologicalUnitID = bioID
-					g.Units[uIdx].TechRepIndex = t + 1
-					g.UnitByPlateWell[g.Units[uIdx].PlateID+":"+g.Units[uIdx].WellID] = g.Units[uIdx]
-					techWells = append(techWells, g.Units[uIdx].PlateID+":"+g.Units[uIdx].WellID)
-					if sid := strings.TrimSpace(g.Units[uIdx].SampleID); sid != "" && !seenSample[sid] {
-						seenSample[sid] = true
-						sampleIDs = append(sampleIDs, sid)
-					}
-				}
-				g.BiologicalUnits = append(g.BiologicalUnits, BiologicalUnit{
-					ID:                           bioID,
-					GroupID:                      gid,
-					GroupName:                    gName,
-					BioRepIndex:                  b + 1,
-					SampleIDs:                    sampleIDs,
-					TechWells:                    techWells,
-					ExperimentalUnitIndependence: indepStatus,
-					IndependentN:                 indN,
-					UnitStatus:                   indepStatus,
-				})
-			}
-			continue
+			// Without explicit samples or bio_replicates mapping, do NOT fabricate biological units
+			// by slicing unitIdxs evenly in list order. Fall through to mark independence "unknown".
 		}
 
 		// Explicit bio_replicates mapping + randomization/experimental_unit without explicit independent_n
@@ -973,6 +937,7 @@ func populateSciUnitsWithMeta(g *SciGraph, meta unitDesignMeta) {
 			TechWells:                    techWells,
 			ExperimentalUnitIndependence: "unknown",
 			IndependentN:                 0,
+			IndependentNKnown:            false,
 			UnitStatus:                   "unknown",
 		})
 	}
@@ -1067,20 +1032,21 @@ func (g *SciGraph) AllSampleWells() int {
 }
 
 // UnitForWell looks up the unified SciUnit for a plate+well coordinate.
+// When plateID is specified, ONLY that plate is searched (never falling back to other plates).
+// When plateID is empty, lookup succeeds only for genuine single-plate documents.
 func (g *SciGraph) UnitForWell(plateID, wellID string) (SciUnit, bool) {
 	if g == nil || g.UnitByPlateWell == nil {
 		return SciUnit{}, false
 	}
 	uw := strings.ToUpper(strings.TrimSpace(wellID))
-	if plateID != "" {
-		if u, ok := g.UnitByPlateWell[plateID+":"+uw]; ok {
-			return u, true
-		}
+	pid := strings.TrimSpace(plateID)
+	if pid != "" {
+		u, ok := g.UnitByPlateWell[pid+":"+uw]
+		return u, ok
 	}
-	for _, c := range g.Containers {
-		if u, ok := g.UnitByPlateWell[c.ID+":"+uw]; ok {
-			return u, true
-		}
+	if sp := g.SinglePlate(); sp != nil {
+		u, ok := g.UnitByPlateWell[sp.ID+":"+uw]
+		return u, ok
 	}
 	return SciUnit{}, false
 }
@@ -1249,7 +1215,7 @@ func populatePlateVarsFromSciGraph(g *SciGraph, vars map[string]float64, varUnit
 	if g == nil {
 		return
 	}
-	if pl := g.PrimaryPlate(); pl != nil && pl.Assigned {
+	if pl := g.SinglePlate(); pl != nil && pl.Assigned {
 		if pl.SampleWells > 0 {
 			vars["plate_sample_wells"] = float64(pl.SampleWells)
 			varUnits["plate_sample_wells"] = "孔"
@@ -1878,13 +1844,24 @@ func (g *SciGraph) PrimaryPlate() *SciContainer {
 	return &cp
 }
 
-// ContainerByID looks up a compiled container by module ID (falling back to PrimaryPlate if id is empty).
+// SinglePlate returns the sole plate container ONLY when len(g.Containers) == 1.
+// Returns nil for empty or multi-plate documents so callers never silently guess plate #0.
+func (g *SciGraph) SinglePlate() *SciContainer {
+	if g == nil || len(g.Containers) != 1 {
+		return nil
+	}
+	cp := g.Containers[0]
+	return &cp
+}
+
+// ContainerByID looks up a compiled container by module ID.
+// When id is empty, it resolves ONLY if len(g.Containers) == 1 (never silently guessing plate #0).
 func (g *SciGraph) ContainerByID(id string) *SciContainer {
 	if g == nil || len(g.Containers) == 0 {
 		return nil
 	}
 	if strings.TrimSpace(id) == "" {
-		return g.PrimaryPlate()
+		return g.SinglePlate()
 	}
 	for i := range g.Containers {
 		if g.Containers[i].ID == id {

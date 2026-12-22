@@ -64,17 +64,27 @@ func RenderMasterMixContent(tok tokens.Tokens, st *MasterMixState, mobile bool) 
 	wave1Show(rev, func() {
 		plan, resolvedWells := asterdoc.EvalMasterMixBlock(st.Doc, st.Model)
 
-		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-			title := st.Model.Title
-			if title == "" {
-				title = "Master Mix 配制清单"
-			}
-			ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-			wave1StatusBadge(tok, fmt.Sprintf("N=%d 反应 · %.1f µL/反应 · 余量 +%.0f%%", plan.ReactionCount, plan.ReactionVolUL, plan.OveragePct), "info")
-			if len(resolvedWells) > 0 {
-				wave1StatusBadge(tok, fmt.Sprintf("联动容器 %s (%d 孔)", st.Model.TargetRef.ContainerID, len(resolvedWells)), "success")
-			}
-			wave1StatusBadge(tok, fmt.Sprintf("单管母液分装 %.2f µL/孔 (总 %.1f µL)", plan.MasterMixPerWellUL, plan.MasterMixTotalUL), "neutral")
+		ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				title := st.Model.Title
+				if title == "" {
+					title = "Master Mix 配制清单"
+				}
+				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+				if len(resolvedWells) > 0 {
+					wave1StatusBadge(tok, fmt.Sprintf("联动 %s · %d 孔", st.Model.TargetRef.ContainerID, len(resolvedWells)), "success")
+				}
+			})
+			ui.Text(fmt.Sprintf("%d 反应 · %.1f µL/反应 · +%.0f%%", plan.ReactionCount, plan.ReactionVolUL, plan.OveragePct)).
+				Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				ui.Text("单管母液分装").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				ui.Text(fmt.Sprintf("%.2f µL/孔", plan.MasterMixPerWellUL)).
+					ContentTransition(motion.NumericRoll()).
+					Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
+				ui.Text(fmt.Sprintf("总 %.1f µL", plan.MasterMixTotalUL)).
+					Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
+			})
 		})
 
 		if !st.ReadOnly {

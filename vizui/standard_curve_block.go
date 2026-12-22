@@ -174,7 +174,8 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 	if minY < 0 && minY > -padY { /* keep */
 	}
 
-	// OLS fit for curve/residuals (display approx for all models)
+	// OLS fit for linear curve/residuals ONLY when model is linear/OLS.
+	isLinearModel := st.Model == "" || strings.EqualFold(st.Model, "ols") || strings.EqualFold(st.Model, "linear")
 	var sx, sy float64
 	n := 0
 	for _, p := range st.Points {
@@ -185,7 +186,7 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 		}
 	}
 	slope, intercept := 0.0, 0.0
-	if n >= 2 {
+	if isLinearModel && n >= 2 {
 		mx, my := sx/float64(n), sy/float64(n)
 		var num, den float64
 		for _, p := range st.Points {
@@ -260,7 +261,7 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 				})
 				ui.Spacer()
 				eq := st.EquationText
-				if eq == "" && n >= 2 {
+				if eq == "" && isLinearModel && n >= 2 {
 					eq = fmt.Sprintf("y = %s·x + %s", formatFloatCleanZero(slope), formatFloatCleanZero(intercept))
 				}
 				if eq != "" {
@@ -336,8 +337,8 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 					}
 					// axes
 					p.StrokePath((&ui.Path{}).MoveTo(r.X+padL, r.Y+padT).LineTo(r.X+padL, r.Y+padT+ph).LineTo(r.X+padL+pw, r.Y+padT+ph), 1.2, tok.BorderStrong)
-					// fit line
-					if n >= 2 {
+					// fit line (ONLY for linear/OLS models — never fake nonlinear curves with a straight line)
+					if isLinearModel && n >= 2 {
 						p.StrokePath((&ui.Path{}).MoveTo(toX(minX), toY(slope*minX+intercept)).LineTo(toX(maxX), toY(slope*maxX+intercept)), 1.8, mid)
 					}
 					// points
@@ -378,6 +379,13 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 						p.Text(ts, xx-float32(ts.Width)*0.5, r.Y+padT+ph+float32(tok.Spacing4), tok.TextMuted)
 					}
 				})
+
+				if !isLinearModel {
+					ui.Text("4PL / 加权拟合结果以顶部方程与 R² 为准，此处展示实测标准点").Style(
+						s.FontSize(float32(tok.TextMeta)),
+						s.TextColor(tok.TextMuted),
+					)
+				}
 
 				// Inline calibration chips integrated directly beneath the curve axis inside the same well.
 				if len(st.Points) > 0 {
@@ -469,46 +477,50 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 
 				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
 
-				// Residual strip inside the same instrument well
-				ui.Text("残差").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-				ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing24)+float32(tok.Spacing8))).Draw(func(p *ui.Painter, r ui.Rect) {
-					padL := float32(tok.Spacing48)
-					padR := float32(tok.Spacing16)
-					pw := r.W - padL - padR
-					if pw <= 20 || n < 2 {
+				// Residual strip inside the same instrument well (linear OLS residuals only)
+				if isLinearModel {
+					ui.Text("残差").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+					ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing24)+float32(tok.Spacing8))).Draw(func(p *ui.Painter, r ui.Rect) {
+						padL := float32(tok.Spacing48)
+						padR := float32(tok.Spacing16)
+						pw := r.W - padL - padR
+						if pw <= 20 || n < 2 {
+							midY := r.Y + r.H*0.5
+							p.StrokePath((&ui.Path{}).MoveTo(r.X+padL, midY).LineTo(r.X+padL+pw, midY), 1, tok.BorderStrong)
+							return
+						}
+						var maxRes float64
+						res := map[int]float64{}
+						for i, pt := range st.Points {
+							if !pt.isIncluded() {
+								continue
+							}
+							res[i] = pt.Y - (slope*pt.X + intercept)
+							if math.Abs(res[i]) > maxRes {
+								maxRes = math.Abs(res[i])
+							}
+						}
+						if maxRes == 0 {
+							maxRes = 1
+						}
 						midY := r.Y + r.H*0.5
 						p.StrokePath((&ui.Path{}).MoveTo(r.X+padL, midY).LineTo(r.X+padL+pw, midY), 1, tok.BorderStrong)
-						return
-					}
-					var maxRes float64
-					res := map[int]float64{}
-					for i, pt := range st.Points {
-						if !pt.isIncluded() {
-							continue
+						toX := func(x float64) float32 { return r.X + padL + float32((x-minX)/(maxX-minX))*pw }
+						for i, pt := range st.Points {
+							if !pt.isIncluded() {
+								continue
+							}
+							rv := res[i]
+							cx := toX(pt.X)
+							cy := midY - float32(rv/maxRes)*(r.H*0.5-float32(tok.Spacing4))
+							// stem
+							p.StrokePath((&ui.Path{}).MoveTo(cx, midY).LineTo(cx, cy), 1.2, mid)
+							p.Fill(ui.Rect{X: cx - float32(tok.Spacing4)*0.75, Y: cy - float32(tok.Spacing4)*0.75, W: float32(tok.Spacing4) * 1.5, H: float32(tok.Spacing4) * 1.5}, deep, float32(tok.Spacing4)*0.75)
 						}
-						res[i] = pt.Y - (slope*pt.X + intercept)
-						if math.Abs(res[i]) > maxRes {
-							maxRes = math.Abs(res[i])
-						}
-					}
-					if maxRes == 0 {
-						maxRes = 1
-					}
-					midY := r.Y + r.H*0.5
-					p.StrokePath((&ui.Path{}).MoveTo(r.X+padL, midY).LineTo(r.X+padL+pw, midY), 1, tok.BorderStrong)
-					toX := func(x float64) float32 { return r.X + padL + float32((x-minX)/(maxX-minX))*pw }
-					for i, pt := range st.Points {
-						if !pt.isIncluded() {
-							continue
-						}
-						rv := res[i]
-						cx := toX(pt.X)
-						cy := midY - float32(rv/maxRes)*(r.H*0.5-float32(tok.Spacing4))
-						// stem
-						p.StrokePath((&ui.Path{}).MoveTo(cx, midY).LineTo(cx, cy), 1.2, mid)
-						p.Fill(ui.Rect{X: cx - float32(tok.Spacing4)*0.75, Y: cy - float32(tok.Spacing4)*0.75, W: float32(tok.Spacing4) * 1.5, H: float32(tok.Spacing4) * 1.5}, deep, float32(tok.Spacing4)*0.75)
-					}
-				})
+					})
+				} else {
+					ui.Text("非 OLS 模型未提供采样残差数据，此处不绘制线性近似残差").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				}
 			})
 
 			// Unknowns table
