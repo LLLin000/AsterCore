@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -66,13 +67,64 @@ func RenderQCGateContent(tok tokens.Tokens, st *QCGateState, mobile bool) {
 				title = "实验质控决策树 (QC 门控)"
 			}
 			ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-			wave1StatusBadge(tok, fmt.Sprintf("通过 %d · 未通过 %d · 待判定 %d", eval.PassedCount, eval.FailedCount, eval.PendingCount), "neutral")
+			tally := fmt.Sprintf("%d/%d 通过", eval.PassedCount, eval.TotalGates)
+			if eval.FailedCount > 0 || eval.PendingCount > 0 {
+				tally = fmt.Sprintf("%d/%d · 失败 %d · 待判 %d", eval.PassedCount, eval.TotalGates, eval.FailedCount, eval.PendingCount)
+			}
+			ui.Text(tally).Style(
+				s.FontSize(float32(tok.TextMeta)),
+				s.FontFeatures("tnum"),
+				s.TextColor(tok.TextMuted),
+				s.SingleLine(true),
+			)
+			ui.Spacer()
 			if eval.HasAbortTriggered {
 				wave1StatusBadge(tok, "下游终止标志已触发 (ABORT)", "danger")
 			} else if eval.PassedCount == eval.TotalGates && eval.TotalGates > 0 {
-				wave1StatusBadge(tok, "全部 QC 放行 ✓", "success")
+				ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
+					geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("全部 QC 放行"))
+					ui.Text("全部 QC 放行 ✓").Style(
+						s.FontSize(float32(tok.TextMeta)),
+						s.FontWeight(s.Semibold),
+						s.TextColor(tok.Success),
+						s.SingleLine(true),
+					)
+				})
 			}
 		})
+
+		if len(st.Model.Gates) > 0 {
+			nodes := make([]geo.StepRailNode, 0, len(st.Model.Gates))
+			for _, g := range st.Model.Gates {
+				state := geo.StatusPlanned
+				switch strings.ToLower(strings.TrimSpace(g.Outcome)) {
+				case "pass":
+					state = geo.StatusDone
+				case "fail":
+					state = geo.StatusDanger
+				case "warn", "warning", "blocked":
+					state = geo.StatusBlocked
+				default:
+					state = geo.StatusPlanned
+				}
+				meta := g.ID
+				if g.AbortOnFail && state == geo.StatusDanger {
+					meta = "ABORT"
+				}
+				nodes = append(nodes, geo.StepRailNode{
+					Label: g.Label,
+					Meta:  meta,
+					State: state,
+				})
+			}
+			geo.StepRail(
+				tok,
+				nodes,
+				geo.WithStepAxis(geo.AxisHorizontal),
+				geo.WithSignalDoneNodes(),
+				geo.WithStepRailLabel("QC 门控决策链"),
+			)
+		}
 
 		if eval.HasAbortTriggered {
 			wave1StatusBadge(tok, "止损终止："+eval.AbortedSummary, "danger")

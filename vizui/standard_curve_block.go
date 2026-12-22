@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -94,6 +95,17 @@ func standardUnknownFlag(u UnknownReadoutSpec, lloq, uloq float64) string {
 		return ">ULOQ"
 	}
 	return ""
+}
+
+func standardUnknownGeoFlag(flag string) geo.RangeFlag {
+	switch flag {
+	case "<LLOQ":
+		return geo.RangeBelow
+	case ">ULOQ", "超出量程":
+		return geo.RangeAbove
+	default:
+		return geo.RangeIn
+	}
 }
 
 func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mobile bool) ui.Element {
@@ -440,6 +452,18 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 							ui.Text("—").Style(s.FontSize(float32(tok.TextData)), s.TextColor(tok.TextMuted))
 						}
 						ui.Spacer()
+						if accepted && st.ULOQ > st.LLOQ && uu.Conc != nil {
+							geo.RangeGauge(
+								tok,
+								float32(*uu.Conc),
+								float32(st.LLOQ),
+								float32(st.ULOQ),
+								geo.WithOutOfRangeState(standardUnknownGeoFlag(flag)),
+								geo.WithRangeWidth(float32(tok.Spacing48)*2),
+								geo.WithRangeHeight(float32(tok.Spacing16)),
+								geo.WithRangeLabel(lbl+" 定量区间"),
+							)
+						}
 						switch flag {
 						case "<LLOQ":
 							wave1StatusBadge(tok, "<LLOQ", "warning")
@@ -603,6 +627,22 @@ func renderStandardCurveCompact(tok tokens.Tokens, st *StandardCurveBlockState, 
 							ui.Text(firstNonEmpty(uu.Label, "未知样本")).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.Text))
 							ui.Text(valStr).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
 							ui.Spacer()
+							if accepted && st.ULOQ > st.LLOQ && uu.Conc != nil {
+								gw := float32(tok.Spacing48) * 1.5
+								if mobile {
+									gw = float32(tok.Spacing48)
+								}
+								geo.RangeGauge(
+									tok,
+									float32(*uu.Conc),
+									float32(st.LLOQ),
+									float32(st.ULOQ),
+									geo.WithOutOfRangeState(standardUnknownGeoFlag(flag)),
+									geo.WithRangeWidth(gw),
+									geo.WithRangeHeight(float32(tok.Spacing16)),
+									geo.WithRangeLabel(firstNonEmpty(uu.Label, "未知样本")+" 定量区间"),
+								)
+							}
 							if flag == "" {
 								wave1StatusBadge(tok, "量程内", "success")
 							} else if flag == "<LLOQ" {

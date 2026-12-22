@@ -8,6 +8,7 @@ import (
 
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterCore/scimath"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -373,6 +374,53 @@ func cellSeedingConcSource(st *CellSeedingBlockState, countRes scimath.CellCount
 	return 0, "", false
 }
 
+func cellSeedingGeoBar(tok tokens.Tokens, st *CellSeedingBlockState, sRes scimath.CellSeedingResult, height, width float32) ui.Element {
+	stockFrac := float32(0)
+	mediaFrac := float32(0)
+	if sRes.TotalSuspensionUL > 0 && sRes.StockSuspensionUL != nil && sRes.MediaVolumeUL != nil {
+		stockFrac = float32(*sRes.StockSuspensionUL / sRes.TotalSuspensionUL)
+		mediaFrac = float32(*sRes.MediaVolumeUL / sRes.TotalSuspensionUL)
+	}
+	opts := []geo.RatioOption{
+		geo.WithRatioHeight(height),
+		geo.WithRatioLabel("细胞悬液与培养基配比"),
+	}
+	if width > 0 {
+		opts = append(opts, geo.WithRatioWidth(width))
+	}
+	if st.SeedingInput.OveragePct > 0 {
+		opts = append(opts, geo.WithOverfill(float32(st.SeedingInput.OveragePct/100.0)))
+	}
+	return geo.RatioBar(tok, []geo.RatioSegment{
+		{Fraction: stockFrac, Color: tok.InfoText, Label: "细胞悬液"},
+		{Fraction: mediaFrac, Color: tok.TextMuted.Alpha(0.25), Label: "培养基"},
+	}, opts...)
+}
+
+func cellSeedingStatusLabel(tok tokens.Tokens, readiness scimath.OpReadiness, label string) {
+	state := geo.StatusDraft
+	fg := tok.TextMuted
+	switch readiness {
+	case scimath.OpReadinessReady:
+		state = geo.StatusDone
+		fg = tok.Success
+	case scimath.OpReadinessDraftWaitingCount:
+		state = geo.StatusDraft
+		fg = tok.TextMuted
+	default:
+		state = geo.StatusDanger
+		fg = tok.DangerText
+	}
+	ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
+		opts := []geo.StatusOption{geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel(label)}
+		if state == geo.StatusDone {
+			opts = append(opts, geo.WithSignalDone())
+		}
+		geo.StatusGlyph(tok, state, opts...)
+		ui.Text(label).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(fg), s.SingleLine(true))
+	})
+}
+
 func renderCellSeedingCompact(tok tokens.Tokens, st *CellSeedingBlockState, mobile bool) {
 	headerFn := func() compactZoomHeader {
 		title := strings.TrimSpace(st.Title)
@@ -463,7 +511,7 @@ func renderCellSeedingCompact(tok tokens.Tokens, st *CellSeedingBlockState, mobi
 						compactMetricItem{Label: "总需求细胞", Value: formatFloatComma(sRes.TotalCellsNeeded), Emphasize: false},
 						compactMetricItem{Label: "总混悬液", Value: formatVolumeSmart(sRes.TotalSuspensionUL), Emphasize: false},
 					)
-					renderCompactProportionalBar(tok, float32(tok.Spacing8)*0.75, compactBarSegment{Frac: 0})
+					geo.RatioBar(tok, nil, geo.WithRatioHeight(float32(tok.Spacing8)*0.75), geo.WithRatioLabel("等待细胞计数"))
 					ui.Text("等待活细胞浓度或血球计数结果").Style(
 						s.FontSize(float32(tok.TextMeta)),
 						s.TextColor(tok.TextMuted),
@@ -479,7 +527,10 @@ func renderCellSeedingCompact(tok tokens.Tokens, st *CellSeedingBlockState, mobi
 						s.FontFeatures("tnum"),
 						s.TextColor(tok.Text),
 					)
-					wave1StatusBadge(tok, srcTag, "neutral")
+					ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
+						geo.StatusGlyph(tok, geo.StatusPlanned, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel(srcTag))
+						ui.Text(srcTag).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
+					})
 					if cRes.ViabilityPct != nil && srcTag == "血球计数测算" {
 						ui.Text(fmt.Sprintf("活率 %.1f%%", *cRes.ViabilityPct)).Style(
 							s.FontSize(float32(tok.TextMeta)),
@@ -502,11 +553,7 @@ func renderCellSeedingCompact(tok tokens.Tokens, st *CellSeedingBlockState, mobi
 					return
 				}
 
-				frac := 0.0
-				if sRes.TotalSuspensionUL > 0 {
-					frac = *sRes.StockSuspensionUL / sRes.TotalSuspensionUL
-				}
-				renderCompactProportionalBar(tok, float32(tok.Spacing8)*0.75, compactBarSegment{Frac: frac, Color: tok.InfoText})
+				cellSeedingGeoBar(tok, st, sRes, float32(tok.Spacing8)*0.75, 0)
 				renderCompactMetricItems(tok, mobile,
 					compactMetricItem{Label: "原细胞悬液", Value: formatVolumeSmart(*sRes.StockSuspensionUL), Emphasize: true},
 					compactMetricItem{Label: "培养基", Value: formatVolumeSmart(*sRes.MediaVolumeUL), Emphasize: false},
@@ -675,21 +722,21 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 		title = "细胞计数与接种"
 	}
 
-	badgeLabel, badgeTone := "待实测计数", "draft"
+	badgeLabel := "待实测计数"
 	switch seedRes.Readiness {
 	case scimath.OpReadinessReady:
-		badgeLabel, badgeTone = "可执行", "ready"
+		badgeLabel = "可执行"
 	case scimath.OpReadinessInvalidTooDilute:
-		badgeLabel, badgeTone = "浓度不足", "danger"
+		badgeLabel = "浓度不足"
 	case scimath.OpReadinessInvalidInsufficientStock:
-		badgeLabel, badgeTone = "母液余量不足", "danger"
+		badgeLabel = "母液余量不足"
 	case scimath.OpReadinessInvalidInput:
-		badgeLabel, badgeTone = "参数有误", "danger"
+		badgeLabel = "参数有误"
 	}
 
 	if density == "micro" {
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-			wave1StatusBadge(tok, badgeLabel, badgeTone)
+			cellSeedingStatusLabel(tok, seedRes.Readiness, badgeLabel)
 			if targetErr != "" {
 				ui.Text(targetErr).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.DangerText))
 				return
@@ -718,16 +765,16 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 
 	wave1Show(st.Rev, func() {
 		_, seedResNow, targetWellsNow, targetErrNow := st.Evaluate()
-		badgeLbl, badgeTn := "待实测计数", "draft"
+		badgeLbl := "待实测计数"
 		switch seedResNow.Readiness {
 		case scimath.OpReadinessReady:
-			badgeLbl, badgeTn = "可执行", "ready"
+			badgeLbl = "可执行"
 		case scimath.OpReadinessInvalidTooDilute:
-			badgeLbl, badgeTn = "浓度不足", "danger"
+			badgeLbl = "浓度不足"
 		case scimath.OpReadinessInvalidInsufficientStock:
-			badgeLbl, badgeTn = "母液余量不足", "danger"
+			badgeLbl = "母液余量不足"
 		case scimath.OpReadinessInvalidInput:
-			badgeLbl, badgeTn = "参数有误", "danger"
+			badgeLbl = "参数有误"
 		}
 		curSrcMode := st.effectiveSourceMode()
 		metaStr := ""
@@ -749,7 +796,7 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 			if !st.Embedded {
 				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			}
-			wave1StatusBadge(tok, badgeLbl, badgeTn)
+			cellSeedingStatusLabel(tok, seedResNow.Readiness, badgeLbl)
 			ui.Spacer()
 			if metaStr != "" {
 				ui.Text(metaStr).Style(
@@ -998,7 +1045,10 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 								s.FontFeatures("tnum"),
 								s.TextColor(tok.Text),
 							)
-							wave1StatusBadge(tok, srcTag, "neutral")
+							ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
+						geo.StatusGlyph(tok, geo.StatusPlanned, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel(srcTag))
+						ui.Text(srcTag).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
+					})
 						})
 						if cRes.HasCount {
 							viabText := "活率：未测死细胞"
@@ -1101,6 +1151,7 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 					switch sRes.Readiness {
 					case scimath.OpReadinessReady:
 						if sRes.StockSuspensionUL != nil && sRes.MediaVolumeUL != nil {
+							cellSeedingGeoBar(tok, st, sRes, float32(tok.Spacing8), 0)
 							ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Baseline), s.Gap(float32(tok.Spacing4))).Children(func() {
 								ui.Text(formatVolumeSmart(*sRes.StockSuspensionUL)+" 细胞悬液").ContentTransition(motion.NumericRoll()).Style(
 									s.FontSize(float32(tok.TextBody)),

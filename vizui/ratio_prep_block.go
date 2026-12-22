@@ -7,6 +7,7 @@ import (
 
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterCore/scimath"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -206,6 +207,41 @@ func (st *RatioPrepBlockState) Evaluate() (scimath.RatioDilutionResult, int, str
 	return scimath.ComputeRatioDilution(in), in.TargetCount, ""
 }
 
+func ratioPrepGeoBar(tok tokens.Tokens, st *RatioPrepBlockState, rNow scimath.RatioDilutionResult, height, width float32) ui.Element {
+	stockFrac := float32(0)
+	dilFrac := float32(0)
+	if rNow.TotalVolumeUL > 0 {
+		stockFrac = float32(rNow.StockVolumeUL / rNow.TotalVolumeUL)
+		dilFrac = float32(rNow.DiluentVolumeUL / rNow.TotalVolumeUL)
+	}
+	opts := []geo.RatioOption{
+		geo.WithRatioHeight(height),
+		geo.WithRatioLabel(fmt.Sprintf("%s 与 %s 配比", st.StockLabel, st.DiluentLabel)),
+	}
+	if width > 0 {
+		opts = append(opts, geo.WithRatioWidth(width))
+	}
+	if st.Input.OveragePct > 0 {
+		opts = append(opts, geo.WithOverfill(float32(st.Input.OveragePct/100.0)))
+	}
+	return geo.RatioBar(tok, []geo.RatioSegment{
+		{Fraction: stockFrac, Color: tok.InfoText, Label: st.StockLabel},
+		{Fraction: dilFrac, Color: tok.TextMuted.Alpha(0.25), Label: st.DiluentLabel},
+	}, opts...)
+}
+
+func ratioPrepStatusLabel(tok tokens.Tokens, ratioText string, valid bool) {
+	ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
+		if valid {
+			geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("配比有效"))
+			ui.Text(ratioText).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.SingleLine(true))
+		} else {
+			geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("配比无效"))
+			ui.Text(ratioText).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(tok.DangerText), s.SingleLine(true))
+		}
+	})
+}
+
 // RenderRatioPrepContent renders the SC-11 RatioBar + fused math cleanly inside an existing card shell.
 func RenderRatioPrepContent(tok tokens.Tokens, st *RatioPrepBlockState, mobile bool) {
 	if st == nil {
@@ -311,11 +347,7 @@ func renderRatioPrepCompact(tok tokens.Tokens, st *RatioPrepBlockState, mobile b
 					})
 					return
 				}
-				frac := 0.0
-				if rNow.TotalVolumeUL > 0 {
-					frac = rNow.StockVolumeUL / rNow.TotalVolumeUL
-				}
-				renderCompactProportionalBar(tok, float32(tok.Spacing8), compactBarSegment{Frac: frac, Color: tok.InfoText})
+				ratioPrepGeoBar(tok, st, rNow, float32(tok.Spacing8), 0)
 				renderCompactMetricItems(tok, mobile,
 					compactMetricItem{Label: st.StockLabel, Value: formatVolumeSmart(rNow.StockVolumeUL), Emphasize: true},
 					compactMetricItem{Label: st.DiluentLabel, Value: formatVolumeSmart(rNow.DiluentVolumeUL), Emphasize: false},
@@ -433,23 +465,12 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 		res, _, _ := st.Evaluate()
 		ratioText := fmt.Sprintf("1:%s", formatFloatCleanZero(st.Input.RatioDenom))
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-			wave1StatusBadge(tok, ratioText, "accent")
+			ratioPrepStatusLabel(tok, ratioText, res.Valid)
 			if !res.Valid {
 				ui.Text("配液无效：" + res.ErrorMsg).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.DangerText))
 				return
 			}
-			mid, _, mist := editorialSteelColors(tok)
-			frac := 0.0
-			if res.TotalVolumeUL > 0 {
-				frac = res.StockVolumeUL / res.TotalVolumeUL
-			}
-			ui.Box().Style(s.Width(float32(tok.Spacing48)*2), s.Height(float32(tok.Spacing8))).Draw(func(p *ui.Painter, r ui.Rect) {
-				p.Fill(r, mist, 4)
-				if frac > 0 {
-					w := max(float32(3), min(r.W, float32(frac)*r.W))
-					p.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, mid, 4)
-				}
-			})
+			ratioPrepGeoBar(tok, st, res, float32(tok.Spacing8), float32(tok.Spacing48)*2)
 			ui.Text(fmt.Sprintf("%s + %s = %s",
 				formatVolumeSmart(res.StockVolumeUL),
 				formatVolumeSmart(res.DiluentVolumeUL),
@@ -505,7 +526,7 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 			if !st.Embedded {
 				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			}
-			wave1StatusBadge(tok, ratioStr, "accent")
+			ratioPrepStatusLabel(tok, ratioStr, resNow.Valid)
 			ui.Spacer()
 			if metaStr != "" {
 				ui.Text(metaStr).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
@@ -748,8 +769,8 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 			dilPct := 100 - stockPct
 			accentCol := tok.InfoText
 
-			// Proportional RatioBar track (borderless 8px pill with cobalt fill)
-			renderCompactProportionalBar(tok, float32(tok.Spacing8), compactBarSegment{Frac: frac, Color: accentCol})
+			// Proportional RatioBar track (with optional dashed +overage extension cap)
+			ratioPrepGeoBar(tok, st, rNow, float32(tok.Spacing8), 0)
 
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 				ui.Text(fmt.Sprintf("%.2f%% %s", stockPct, st.StockLabel)).Style(
