@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -334,18 +335,23 @@ func RenderImageCompareContent(tok tokens.Tokens, st *ImageCompareBlockState, mo
 		// Scientific validation banners
 		for _, d := range diags {
 			bg, fg, bd := tok.WarningBg, tok.WarningText, tok.Warning.Alpha(0.35)
+			gState := geo.StatusBlocked
 			if d.Severity == "error" {
 				bg, fg, bd = tok.DangerBg, tok.DangerText, tok.Danger.Alpha(0.35)
+				gState = geo.StatusDanger
 			}
 			ui.Row().Style(
 				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(float32(tok.Spacing8)),
 				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 				s.Radius(float32(tok.ControlRadius)),
 				s.Background(bg),
 				s.BorderWidth(1),
 				s.BorderColor(bd),
 			).Children(func() {
-				ui.Text(d.Message).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(fg))
+				geo.StatusGlyph(tok, gState, geo.WithStatusSize(12), geo.WithStatusLabel(d.Severity))
+				ui.Text(d.Message).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(fg), s.Grow(1), s.MinWidth(0))
 			})
 		}
 	})
@@ -444,6 +450,7 @@ func renderImageSlotPanel(tok tokens.Tokens, st *ImageCompareBlockState, sl aste
 			ui.Text(lbl).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(darkTok.Text))
 			ui.Spacer()
 			if sl.Confirmed {
+				geo.StatusGlyph(darkTok, geo.StatusLocked, geo.WithStatusSize(11), geo.WithStatusLabel("已锁定"))
 				wave1StatusBadge(tok, "已锁定", "success")
 			}
 		})
@@ -516,15 +523,21 @@ func renderImageSlotPanel(tok tokens.Tokens, st *ImageCompareBlockState, sl aste
 				s.Padding(float32(tok.Spacing8)),
 			).Children(func() {
 				if sl.Status == "missing" || sl.Status == "abnormal" {
-					ui.Text("视野缺失：" + firstNonEmptyStr(sl.MissingReason, "未记录原因")).Style(
-						s.FontSize(float32(tok.TextMeta)),
-						s.TextColor(darkTok.Warning),
-					)
+					ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
+						geo.StatusGlyph(darkTok, geo.StatusBlocked, geo.WithStatusSize(12), geo.WithStatusLabel("视野缺失"))
+						ui.Text("视野缺失：" + firstNonEmptyStr(sl.MissingReason, "未记录原因")).Style(
+							s.FontSize(float32(tok.TextMeta)),
+							s.TextColor(darkTok.Warning),
+						)
+					})
 				} else {
-					ui.Text("空图槽 · 待采集").Style(
-						s.FontSize(float32(tok.TextMeta)),
-						s.TextColor(darkTok.TextMuted),
-					)
+					ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
+						geo.StatusGlyph(darkTok, geo.StatusPlanned, geo.WithStatusSize(11), geo.WithStatusLabel("待采集"))
+						ui.Text("空图槽 · 待采集").Style(
+							s.FontSize(float32(tok.TextMeta)),
+							s.TextColor(darkTok.TextMuted),
+						)
+					})
 				}
 			})
 		}

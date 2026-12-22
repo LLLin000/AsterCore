@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -175,18 +176,31 @@ func wave1PillKey(tok tokens.Tokens, key, label string, active bool, onClick fun
 }
 
 func wave1StatusBadge(tok tokens.Tokens, label, tone string) {
-	bg, fg, dot := tok.TextMuted.Alpha(0.11), tok.TextMuted, tok.TextMuted
+	bg, fg := tok.TextMuted.Alpha(0.11), tok.TextMuted
+	glyphState := geo.StatusPlanned
+	glyphOpts := []geo.StatusOption{geo.WithStatusSize(10), geo.WithStatusLabel(label)}
 	switch tone {
-	case "ready", "success":
-		bg, fg, dot = tok.Success.Alpha(0.12), tok.SuccessText, tok.Success
-	case "warning", "draft":
-		bg, fg, dot = tok.Warning.Alpha(0.12), tok.WarningText, tok.Warning
+	case "ok", "ready", "success":
+		bg, fg = tok.Success.Alpha(0.12), tok.SuccessText
+		glyphState = geo.StatusDone
+		glyphOpts = append(glyphOpts, geo.WithSignalDone())
+	case "warn", "warning":
+		bg, fg = tok.Warning.Alpha(0.12), tok.WarningText
+		glyphState = geo.StatusBlocked
+	case "draft":
+		bg, fg = tok.Warning.Alpha(0.12), tok.WarningText
+		glyphState = geo.StatusDraft
 	case "danger", "error":
-		bg, fg, dot = tok.Danger.Alpha(0.12), tok.DangerText, tok.Danger
+		bg, fg = tok.Danger.Alpha(0.12), tok.DangerText
+		glyphState = geo.StatusDanger
 	case "info", "cobalt":
-		bg, fg, dot = tok.InfoBg, tok.InfoText, tok.InfoText
+		bg, fg = tok.InfoBg, tok.InfoText
+		glyphState = geo.StatusActive
+		glyphOpts = append(glyphOpts, geo.WithStatusColor(tok.InfoText), geo.WithStatusProgress(0.65))
 	case "accent":
-		bg, fg, dot = tok.Accent.Alpha(0.11), tok.Accent, tok.Accent
+		bg, fg = tok.Accent.Alpha(0.11), tok.Accent
+		glyphState = geo.StatusActive
+		glyphOpts = append(glyphOpts, geo.WithStatusColor(tok.Accent), geo.WithStatusProgress(0.65))
 	}
 	ui.Row().Style(
 		s.Padding(float32(tok.Spacing4)*0.5, float32(tok.Spacing8)),
@@ -198,13 +212,7 @@ func wave1StatusBadge(tok tokens.Tokens, label, tone string) {
 		s.Gap(float32(tok.Spacing4)),
 		s.NoShrink(true),
 	).Children(func() {
-		ui.Box().Style(
-			s.Width(6),
-			s.Height(6),
-			s.Radius(float32(tok.PillRadius)),
-			s.Background(dot),
-			s.NoShrink(true),
-		)
+		geo.StatusGlyph(tok, glyphState, glyphOpts...)
 		ui.Text(label).Style(
 			s.FontSize(float32(tok.TextMeta)),
 			s.FontWeight(s.Medium),

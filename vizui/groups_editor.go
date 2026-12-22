@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -238,9 +239,24 @@ func renderGroupsBody(tok tokens.Tokens, st *GroupsEditorState, compact bool) {
 						s.TextColor(tok.Text),
 						s.Grow(1),
 					)
-					// Paired-dot replicate glyph: BioN clusters of TechReplicates dots
+					// Paired-dot replicate glyph: BioN clusters × TechReplicates via geo.DotMatrix
 					if !strings.EqualFold(g.Role, "blank") {
-						RenderPairedReplicateDots(tok, bio, tech, col)
+						role := geo.DotTreatment
+						if strings.EqualFold(strings.TrimSpace(g.Role), "control") {
+							role = geo.DotControl
+						}
+						dotOpts := []geo.DotMatrixOption{
+							geo.WithRole(role),
+							geo.WithMaxClusters(6),
+							geo.WithMaxPerCluster(4),
+							geo.WithDotLabel(fmt.Sprintf("%d×%d", bio, tech)),
+						}
+						if bio == 1 && tech >= 4 {
+							dotOpts = append(dotOpts, geo.WithRole(geo.DotWarn))
+						} else {
+							dotOpts = append(dotOpts, geo.WithDotColor(col))
+						}
+						geo.DotMatrix(tok, bio, tech, dotOpts...)
 					}
 					ui.Text(fmt.Sprintf("%d 孔", wells)).Style(
 						s.FontSize(float32(tok.TextData)),

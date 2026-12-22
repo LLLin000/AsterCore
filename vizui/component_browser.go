@@ -6,6 +6,7 @@ import (
 
 	"github.com/LLLin000/AsterCore/asterviz/ir"
 	"github.com/LLLin000/AsterCore/asterviz/registry"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -370,7 +371,12 @@ func RenderComponentBrowser(tok tokens.Tokens, st *ComponentBrowserState, mobile
 					).Children(func() {
 						ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
 							renderComponentThumb(tok, it.Kind)
-							ui.Text(it.Title).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
+								if it.Origin == ir.OriginCustom || it.Origin == ir.OriginGenerated {
+									geo.StatusGlyph(tok, geo.StatusActive, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusProgress(1), geo.WithStatusColor(tok.InfoText), geo.WithStatusLabel("自定义组件"))
+								}
+								ui.Text(it.Title).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+							})
 							ui.Text(it.Subtitle).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 						})
 					})
@@ -389,9 +395,241 @@ func RenderComponentBrowser(tok tokens.Tokens, st *ComponentBrowserState, mobile
 func renderComponentThumb(tok tokens.Tokens, kind string) {
 	mid, _, mist := editorialSteelColors(tok)
 	pal := tokens.CategoricalPalette(tok.Dark)
+	thumbFrame := func(body func()) {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Height(float32(tok.Spacing32)+float32(tok.Spacing8)),
+			s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
+			s.Radius(float32(tok.ControlRadius)),
+			s.Background(tok.Elevated),
+			s.BorderWidth(1),
+			s.BorderColor(tok.BorderSubtle),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Gap(float32(tok.Spacing8)),
+		).Children(body)
+	}
+	barH := float32(tok.Spacing4) * 1.5
+	glyphSz := float32(tok.Spacing12)
+
+	switch kind {
+	case "group_table":
+		thumbFrame(func() {
+			geo.DotMatrix(tok, 2, 3, geo.WithRole(geo.DotTreatment), geo.WithDotLabel("实验组"))
+			geo.DotMatrix(tok, 1, 3, geo.WithRole(geo.DotControl), geo.WithDotLabel("对照组"))
+		})
+		return
+	case "seeding":
+		thumbFrame(func() {
+			geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(glyphSz), geo.WithStatusLabel("接种就绪"))
+			geo.RatioBar(tok, []geo.RatioSegment{
+				{Fraction: 0.34, Color: tok.Accent, Label: "细胞悬液"},
+				{Fraction: 0.66, Color: tok.Fill3, Label: "培养基"},
+			}, geo.WithRatioHeight(barH), geo.WithOverfill(0.18), geo.WithRatioLabel("细胞接种配比"))
+		})
+		return
+	case "ratio_dilution":
+		thumbFrame(func() {
+			geo.RatioBar(tok, []geo.RatioSegment{
+				{Fraction: 0.18, Color: tok.Accent, Label: "母液"},
+				{Fraction: 0.82, Color: tok.Fill3, Label: "稀释液"},
+			}, geo.WithRatioHeight(barH), geo.WithOverfill(0.15), geo.WithRatioLabel("比例工作液"))
+		})
+		return
+	case "serial_dilution":
+		thumbFrame(func() {
+			geo.RatioBar(tok, []geo.RatioSegment{
+				{Fraction: 0.34, Color: tok.Accent, Label: "高浓度"},
+				{Fraction: 0.26, Color: tok.Accent.Alpha(0.72), Label: "中浓度"},
+				{Fraction: 0.22, Color: tok.Accent.Alpha(0.45), Label: "低浓度"},
+				{Fraction: 0.18, Color: tok.Fill3, Label: "空白"},
+			}, geo.WithRatioHeight(barH), geo.WithRatioLabel("系列稀释梯度"))
+		})
+		return
+	case "standard_curve":
+		thumbFrame(func() {
+			geo.RangeGauge(tok, 0.56, 0.22, 0.80, geo.WithRangeBounds(0, 1), geo.WithRangeLabel("标准曲线定量区间"))
+		})
+		return
+	case "dose_response":
+		thumbFrame(func() {
+			geo.RangeGauge(tok, 0.44, 0.16, 0.84, geo.WithOutOfRangeState(geo.RangeIn), geo.WithRangeBounds(0, 1), geo.WithRangeLabel("IC50 响应区间"))
+		})
+		return
+	case "proportional_timeline":
+		thumbFrame(func() {
+			geo.RatioBar(tok, []geo.RatioSegment{
+				{Fraction: 0.18, Color: tok.Accent, Label: "操作"},
+				{Fraction: 0.62, Color: tok.Fill3, Label: "等待"},
+				{Fraction: 0.20, Color: tok.TextMuted.Alpha(0.65), Label: "收尾"},
+			}, geo.WithRatioHeight(barH), geo.WithRatioLabel("比例时间线"))
+		})
+		return
+	case "group_mastermix":
+		thumbFrame(func() {
+			geo.RatioBar(tok, []geo.RatioSegment{
+				{Fraction: 0.25, Color: tok.Accent, Label: "预混液"},
+				{Fraction: 0.30, Color: tok.TextMuted.Alpha(0.55), Label: "引物"},
+				{Fraction: 0.45, Color: tok.Fill3, Label: "补水"},
+			}, geo.WithRatioHeight(barH), geo.WithOverfill(0.10), geo.WithRatioLabel("Master Mix 配液"))
+		})
+		return
+	case "factorial_matrix":
+		thumbFrame(func() {
+			geo.DotMatrix(tok, 2, 2, geo.WithRole(geo.DotTreatment), geo.WithDotLabel("因素 A"))
+			geo.DotMatrix(tok, 2, 2, geo.WithRole(geo.DotControl), geo.WithDotLabel("因素 B"))
+		})
+		return
+	case "workflow_dag":
+		thumbFrame(func() {
+			geo.StepRail(tok, []geo.StepRailNode{
+				{State: geo.StatusDone},
+				{State: geo.StatusActive, Progress: 0.6},
+				{State: geo.StatusPlanned},
+			}, geo.WithStepAxis(geo.AxisHorizontal), geo.WithStepRailLabel("流程拓扑"))
+		})
+		return
+	case "aliquot_transfer":
+		thumbFrame(func() {
+			geo.DensityMeter(tok, 0.72, geo.WithDensityWidth(float32(tok.Spacing48)), geo.WithDensityHeight(barH), geo.WithDensityColor(tok.Accent), geo.WithDensityLabel("分装余量"))
+			geo.RatioBar(tok, []geo.RatioSegment{
+				{Fraction: 0.33, Color: tok.Accent, Label: "管 1"},
+				{Fraction: 0.33, Color: tok.Accent.Alpha(0.7), Label: "管 2"},
+				{Fraction: 0.34, Color: tok.Accent.Alpha(0.45), Label: "管 3"},
+			}, geo.WithRatioHeight(barH), geo.WithOverfill(0.12), geo.WithRatioLabel("1→N 分装"))
+		})
+		return
+	case "qc_gate":
+		thumbFrame(func() {
+			geo.StepRail(tok, []geo.StepRailNode{
+				{State: geo.StatusDone},
+				{State: geo.StatusActive, Progress: 0.65},
+				{State: geo.StatusBlocked},
+			}, geo.WithStepAxis(geo.AxisHorizontal), geo.WithSignalDoneNodes(), geo.WithStepRailLabel("QC 门控链"))
+		})
+		return
+	case "schedule_calendar":
+		thumbFrame(func() {
+			geo.StepRail(tok, []geo.StepRailNode{
+				{State: geo.StatusDone},
+				{State: geo.StatusDone},
+				{State: geo.StatusActive, Progress: 0.5},
+				{State: geo.StatusPlanned},
+			}, geo.WithStepAxis(geo.AxisHorizontal), geo.WithStepRailLabel("纵向日程"))
+		})
+		return
+	case "group_compare":
+		thumbFrame(func() {
+			geo.DotMatrix(tok, 2, 3, geo.WithRole(geo.DotControl), geo.WithDotLabel("独立样本"))
+			geo.RangeGauge(tok, 0.64, 0.25, 0.80, geo.WithRangeBounds(0, 1), geo.WithRangeLabel("统计区间"))
+		})
+		return
+	case "checklist":
+		thumbFrame(func() {
+			geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(glyphSz), geo.WithStatusLabel("已完成"))
+			geo.StatusGlyph(tok, geo.StatusActive, geo.WithStatusSize(glyphSz), geo.WithStatusProgress(0.6), geo.WithStatusLabel("进行中"))
+			geo.StatusGlyph(tok, geo.StatusPlanned, geo.WithStatusSize(glyphSz), geo.WithStatusLabel("待办"))
+			geo.StatusGlyph(tok, geo.StatusDraft, geo.WithStatusSize(glyphSz), geo.WithStatusLabel("草案"))
+		})
+		return
+	case "cryo_box":
+		thumbFrame(func() {
+			geo.ProgressRing(tok, 0.62, geo.WithProgressStyle(geo.StyleRing), geo.WithProgressSize(float32(tok.Spacing20)), geo.WithProgressLabel("冻存占用"))
+			geo.DotMatrix(tok, 2, 3, geo.WithRole(geo.DotTreatment), geo.WithDotLabel("冻存槽位"))
+		})
+		return
+	case "culture_dish":
+		c0, c1, c2 := tok.Accent, tok.Accent.Alpha(0.65), tok.TextMuted.Alpha(0.55)
+		if len(pal) >= 3 {
+			c0, c1, c2 = pal[0], pal[1], pal[2]
+		}
+		thumbFrame(func() {
+			geo.RatioBar(tok, []geo.RatioSegment{
+				{Fraction: 0.45, Color: c0, Label: "大皿"},
+				{Fraction: 0.35, Color: c1, Label: "小室"},
+				{Fraction: 0.20, Color: c2, Label: "孔板"},
+			}, geo.WithRatioHeight(barH), geo.WithRatioLabel("生长面积占比"))
+		})
+		return
+	case "animal_cage":
+		thumbFrame(func() {
+			geo.StatusGlyph(tok, geo.StatusBlocked, geo.WithStatusSize(glyphSz), geo.WithStatusLabel("笼容警示"))
+			geo.DensityMeter(tok, 0.80, geo.WithDensityStyle(geo.DensityDiscrete), geo.WithDensityBars(5), geo.WithDensityWidth(float32(tok.Spacing48)), geo.WithDensityHeight(barH+2), geo.WithDensityColor(tok.Warning), geo.WithDensityLabel("笼容密度"))
+		})
+		return
+	case "randomization_blinding":
+		thumbFrame(func() {
+			geo.StatusGlyph(tok, geo.StatusLocked, geo.WithStatusSize(glyphSz), geo.WithStatusLabel("盲态锁定"))
+			geo.DotMatrix(tok, 2, 3, geo.WithRole(geo.DotControl), geo.WithDotLabel("区组盲码"))
+		})
+		return
+	case "centrifuge_calc":
+		thumbFrame(func() {
+			geo.ProgressRing(tok, 0.78, geo.WithProgressStyle(geo.StyleRing), geo.WithProgressSize(float32(tok.Spacing20)), geo.WithProgressLabel("转子负荷"))
+			geo.DensityMeter(tok, 0.78, geo.WithDensityWidth(float32(tok.Spacing48)*1.5), geo.WithDensityHeight(barH), geo.WithDensityColor(tok.Accent), geo.WithDensityLabel("转速占比"))
+		})
+		return
+	case "molarity_calc":
+		thumbFrame(func() {
+			geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(glyphSz), geo.WithStatusLabel("配液就绪"))
+			geo.RatioBar(tok, []geo.RatioSegment{
+				{Fraction: 0.28, Color: tok.Accent, Label: "溶质"},
+				{Fraction: 0.72, Color: tok.Fill3, Label: "溶剂"},
+			}, geo.WithRatioHeight(barH), geo.WithRatioLabel("摩尔配液"))
+		})
+		return
+	case "reagent_budget":
+		thumbFrame(func() {
+			geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(glyphSz), geo.WithStatusLabel("库存缺口"))
+			geo.RatioBar(tok, []geo.RatioSegment{
+				{Fraction: 0.68, Color: tok.Accent, Label: "现有"},
+				{Fraction: 0.32, Color: tok.Danger, Label: "缺口"},
+			}, geo.WithRatioHeight(barH), geo.WithRatioLabel("库存与需求"))
+		})
+		return
+	case "multilayer_stack":
+		c0, c1 := tok.Accent, tok.Warning
+		if len(pal) >= 2 {
+			c0, c1 = pal[0], pal[1]
+		}
+		thumbFrame(func() {
+			geo.RatioBar(tok, []geo.RatioSegment{
+				{Fraction: 0.22, Color: c0, Label: "表层"},
+				{Fraction: 0.18, Color: c1, Label: "功能层"},
+				{Fraction: 0.60, Color: tok.TextMuted.Alpha(0.45), Label: "基底"},
+			}, geo.WithRatioHeight(float32(tok.Spacing8)), geo.WithRatioLabel("多层截面"))
+		})
+		return
+	case "quantitative_canvas":
+		thumbFrame(func() {
+			geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(glyphSz), geo.WithStatusLabel("已校定"))
+			geo.RangeGauge(tok, 0.50, 0.16, 0.84, geo.WithRangeBounds(0, 1), geo.WithRangeLabel("物理标尺"))
+		})
+		return
+	case "conceptual_schematic":
+		thumbFrame(func() {
+			geo.StatusGlyph(tok, geo.StatusDraft, geo.WithStatusSize(glyphSz), geo.WithStatusLabel("概念示意"))
+			geo.StepRail(tok, []geo.StepRailNode{
+				{State: geo.StatusDraft},
+				{State: geo.StatusDraft},
+			}, geo.WithStepAxis(geo.AxisHorizontal), geo.WithStepRailLabel("非定量示意"))
+		})
+		return
+	case "data_table":
+		thumbFrame(func() {
+			geo.StatusGlyph(tok, geo.StatusDone, geo.WithStatusSize(glyphSz), geo.WithStatusLabel("已录入"))
+			geo.RatioBar(tok, []geo.RatioSegment{
+				{Fraction: 0.40, Color: tok.Fill3, Label: "列 1"},
+				{Fraction: 0.30, Color: tok.Fill2, Label: "列 2"},
+				{Fraction: 0.30, Color: tok.Fill3, Label: "列 3"},
+			}, geo.WithRatioHeight(barH), geo.WithRatioLabel("数据表"))
+		})
+		return
+	}
+
 	ui.Box().Style(
 		s.Width(s.Fill),
-		s.Height(40),
+		s.Height(float32(tok.Spacing32)+float32(tok.Spacing8)),
 		s.Radius(float32(tok.ControlRadius)),
 		s.Background(tok.Elevated),
 		s.BorderWidth(1),
@@ -413,32 +651,10 @@ func renderComponentThumb(tok tokens.Tokens, kind string) {
 					}
 				}
 			}
-		case "group_table":
-			for g := 0; g < 3; g++ {
-				y := r.Y + 9 + float32(g)*10
-				col := mid
-				if len(pal) > 0 {
-					col = pal[g%len(pal)]
-				}
-				for d := 0; d < 4; d++ {
-					gap := float32(d*7 + (d/2)*4)
-					p.Fill(ui.Rect{X: r.X + 10 + gap, Y: y - 2.5, W: 5, H: 5}, col, 2.5)
-				}
-				p.Fill(ui.Rect{X: r.X + 52, Y: y - 2, W: r.W - 64, H: 4}, tok.BorderSubtle, 2)
-			}
-		case "seeding":
-			midX := r.X + r.W*0.5
-			p.Fill(ui.Rect{X: r.X + 8, Y: r.Y + 7, W: r.W*0.42 - 8, H: r.H - 14}, mist, 4)
-			p.Fill(ui.Rect{X: midX + 4, Y: r.Y + 7, W: r.W*0.42 - 8, H: r.H - 14}, tok.AccentSoftBg, 4)
-			p.Line(midX-2, r.Y+r.H*0.5, midX+4, r.Y+r.H*0.5, 1.5, tok.Accent)
 		case "plate_heatmap":
 			p.Fill(ui.Rect{X: r.X + 8, Y: r.Y + 7, W: r.W * 0.3, H: r.H - 14}, mist, 4)
 			p.Fill(ui.Rect{X: r.X + 8 + r.W*0.32, Y: r.Y + 7, W: r.W * 0.3, H: r.H - 14}, tok.AccentSoftBg, 4)
 			p.Fill(ui.Rect{X: r.X + 8 + r.W*0.64, Y: r.Y + 7, W: r.W * 0.3, H: r.H - 14}, mid, 4)
-		case "ratio_dilution":
-			track := ui.Rect{X: r.X + 10, Y: r.Y + 14, W: r.W - 20, H: 10}
-			p.Fill(track, mist, 4)
-			p.Fill(ui.Rect{X: track.X, Y: track.Y, W: 18, H: 10}, mid, 4)
 		case "step_heading":
 			ts := p.ShapeText(fmt.Sprintf("%02d", 1), s.FontSize(float32(tok.TextMeta)), 0)
 			p.Text(ts, r.X+10, r.Y+8, tok.Accent)
@@ -467,10 +683,6 @@ func renderComponentThumb(tok tokens.Tokens, kind string) {
 				}
 				p.Fill(ui.Rect{X: x + 6, Y: r.Y + 14, W: 12, H: 12}, col, 6)
 			}
-		case "proportional_timeline":
-			p.Fill(ui.Rect{X: r.X + 10, Y: r.Y + 14, W: (r.W - 20) * 0.14, H: 12}, tok.Accent, 2)
-			p.Fill(ui.Rect{X: r.X + 10 + (r.W-20)*0.16, Y: r.Y + 14, W: (r.W - 20) * 0.68, H: 12}, mist, 2)
-			p.Fill(ui.Rect{X: r.X + 10 + (r.W-20)*0.86, Y: r.Y + 14, W: (r.W - 20) * 0.14, H: 12}, mid, 2)
 		case "image_compare":
 			for cl := 0; cl < 3; cl++ {
 				x := r.X + 10 + float32(cl)*28
@@ -492,12 +704,6 @@ func renderComponentThumb(tok tokens.Tokens, kind string) {
 		case "thermocycler":
 			pt := (&ui.Path{}).MoveTo(r.X+10, r.Y+28).LineTo(r.X+28, r.Y+10).LineTo(r.X+46, r.Y+10).LineTo(r.X+60, r.Y+22).LineTo(r.X+82, r.Y+22).LineTo(r.X+96, r.Y+14)
 			p.StrokePath(pt, 1.8, tok.Accent)
-		case "group_mastermix":
-			for rw := 0; rw < 3; rw++ {
-				y := r.Y + 9 + float32(rw)*9
-				p.Fill(ui.Rect{X: r.X + 10, Y: y, W: 6, H: 5}, tok.Accent, 2)
-				p.Fill(ui.Rect{X: r.X + 20, Y: y + 1, W: r.W - 34, H: 3}, mid, 1.5)
-			}
 		default:
 			for row := 0; row < 2; row++ {
 				y := r.Y + 10 + float32(row)*14

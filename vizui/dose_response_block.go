@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -164,6 +165,7 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 
 			if st.HasNonConverged() {
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Warning.Alpha(0.10)), s.BorderWidth(0)).Children(func() {
+					geo.StatusGlyph(tok, geo.StatusBlocked, geo.WithStatusSize(12), geo.WithStatusLabel("拟合未收敛"))
 					ui.Text("拟合未收敛 · 暂不输出 IC50").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.WarningText))
 					for _, a := range st.Arms {
 						if !a.Converged && a.ConvergenceErr != "" {
@@ -411,7 +413,8 @@ func renderDoseResponseCompact(tok tokens.Tokens, st *DoseResponseBlockState, mo
 					return
 				}
 				if st.HasNonConverged() {
-					ui.Row().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Warning.Alpha(0.10)), s.BorderWidth(0)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Warning.Alpha(0.10)), s.BorderWidth(0)).Children(func() {
+						geo.StatusGlyph(tok, geo.StatusBlocked, geo.WithStatusSize(12), geo.WithStatusLabel("拟合未收敛"))
 						ui.Text("拟合未收敛 · 暂不输出 IC50").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.WarningText))
 					})
 				}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -489,17 +490,22 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 		// Diagnostics
 		for _, d := range diags {
 			bg, fg := tok.WarningBg, tok.WarningText
+			gState := geo.StatusBlocked
 			if d.Severity == "error" {
 				bg, fg = tok.DangerBg, tok.DangerText
+				gState = geo.StatusDanger
 			}
 			ui.Row().Style(
 				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(float32(tok.Spacing8)),
 				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 				s.Radius(float32(tok.ControlRadius)),
 				s.Background(bg),
 				s.BorderWidth(0),
 			).Children(func() {
-				ui.Text(d.Message).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(fg))
+				geo.StatusGlyph(tok, gState, geo.WithStatusSize(12), geo.WithStatusLabel(d.Severity))
+				ui.Text(d.Message).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(fg), s.Grow(1), s.MinWidth(0))
 			})
 		}
 	})

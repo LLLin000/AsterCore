@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -188,12 +189,24 @@ func RenderPlateHeatmap(tok tokens.Tokens, st *PlateHeatmapState, mobile bool) u
 					bumpRev(st.Rev)
 				})
 			})
-			// Counts strip
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				ui.Text(fmt.Sprintf("ok %d", ok)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.SuccessText), s.SingleLine(true))
-				ui.Text(fmt.Sprintf("missing %d", missing)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.NeutralText), s.SingleLine(true))
-				ui.Text(fmt.Sprintf("overflow %d", overflow)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.DangerText), s.SingleLine(true))
-				ui.Text(fmt.Sprintf("excluded %d", excluded)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.WarningText), s.SingleLine(true))
+			// Counts strip with semantic geo.StatusGlyph icons
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4)), s.NoShrink(true)).Children(func() {
+					geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(11), geo.WithStatusLabel("有效"))
+					ui.Text(fmt.Sprintf("ok %d", ok)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.SuccessText), s.SingleLine(true))
+				})
+				ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4)), s.NoShrink(true)).Children(func() {
+					geo.StatusGlyph(tok, geo.StatusPlanned, geo.WithStatusSize(11), geo.WithStatusLabel("缺失"))
+					ui.Text(fmt.Sprintf("missing %d", missing)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.NeutralText), s.SingleLine(true))
+				})
+				ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4)), s.NoShrink(true)).Children(func() {
+					geo.StatusGlyph(tok, geo.StatusBlocked, geo.WithStatusSize(11), geo.WithStatusLabel("溢出"))
+					ui.Text(fmt.Sprintf("overflow %d", overflow)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.DangerText), s.SingleLine(true))
+				})
+				ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4)), s.NoShrink(true)).Children(func() {
+					geo.StatusGlyph(tok, geo.StatusExcluded, geo.WithStatusSize(11), geo.WithStatusLabel("排除"))
+					ui.Text(fmt.Sprintf("excluded %d", excluded)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.WarningText), s.SingleLine(true))
+				})
 				ui.Spacer()
 				if hasRange {
 					ui.Text(fmt.Sprintf("min %s · max %s%s", formatFloatCleanZero(lo), formatFloatCleanZero(hi), unitSuffix(st.Unit))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
@@ -301,9 +314,22 @@ func RenderPlateHeatmap(tok tokens.Tokens, st *PlateHeatmapState, mobile bool) u
 					ui.Text("高").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 					ui.Text(fmt.Sprintf("%s .. %s%s", formatFloatCleanZero(lo), formatFloatCleanZero(hi), unitSuffix(st.Unit))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
 					ui.Spacer()
-					wave1StatusBadge(tok, "overflow", "danger")
-					wave1StatusBadge(tok, "missing", "draft")
-					wave1StatusBadge(tok, "excluded", "warning")
+					ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4)), s.NoShrink(true)).Children(func() {
+						geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(11), geo.WithStatusLabel("有效"))
+						ui.Text("有效").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.SuccessText), s.SingleLine(true))
+					})
+					ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4)), s.NoShrink(true)).Children(func() {
+						geo.StatusGlyph(tok, geo.StatusBlocked, geo.WithStatusSize(11), geo.WithStatusLabel("overflow"))
+						ui.Text("overflow").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.DangerText), s.SingleLine(true))
+					})
+					ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4)), s.NoShrink(true)).Children(func() {
+						geo.StatusGlyph(tok, geo.StatusPlanned, geo.WithStatusSize(11), geo.WithStatusLabel("missing"))
+						ui.Text("missing").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
+					})
+					ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4)), s.NoShrink(true)).Children(func() {
+						geo.StatusGlyph(tok, geo.StatusExcluded, geo.WithStatusSize(11), geo.WithStatusLabel("excluded"))
+						ui.Text("excluded").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.WarningText), s.SingleLine(true))
+					})
 				})
 			}
 

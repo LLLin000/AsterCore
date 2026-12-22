@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -119,6 +120,30 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 			).Children(func() {
 				ui.Text("阻断校验：" + blkIssue.Message).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.DangerText))
 			})
+		}
+
+		if len(st.Model.Stages) > 0 {
+			railNodes := make([]geo.StepRailNode, 0, len(st.Model.Stages))
+			for _, sg := range st.Model.Stages {
+				nodeState := geo.StatusPlanned
+				if isBlocked {
+					nodeState = geo.StatusDanger
+				} else if sg.Kind == "cycle" {
+					nodeState = geo.StatusActive
+				}
+				meta := fmt.Sprintf("×%d", sg.Cycles)
+				if len(sg.Steps) > 0 {
+					meta = fmt.Sprintf("×%d · %d 步", sg.Cycles, len(sg.Steps))
+				}
+				railNodes = append(railNodes, geo.StepRailNode{
+					Label:    sg.Name,
+					Meta:     meta,
+					State:    nodeState,
+					Progress: 0.65,
+					Active:   sg.Kind == "cycle",
+				})
+			}
+			geo.StepRail(tok, railNodes, geo.WithStepAxis(geo.AxisHorizontal), geo.WithSignalDoneNodes(), geo.WithStepRailLabel("热循环阶段"))
 		}
 
 		type tcCycleZone struct {

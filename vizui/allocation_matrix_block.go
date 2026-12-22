@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -323,17 +324,22 @@ func RenderAllocationMatrixContent(tok tokens.Tokens, st *AllocationMatrixBlockS
 		// Diagnostics
 		for _, d := range audit.Diagnostics {
 			bg, fg := tok.WarningBg, tok.WarningText
+			gState := geo.StatusBlocked
 			if d.Severity == "error" {
 				bg, fg = tok.DangerBg, tok.DangerText
+				gState = geo.StatusDanger
 			}
 			ui.Row().Style(
 				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(float32(tok.Spacing8)),
 				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 				s.Radius(float32(tok.ControlRadius)),
 				s.Background(bg),
 				s.BorderWidth(0),
 			).Children(func() {
-				ui.Text(d.Message).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(fg))
+				geo.StatusGlyph(tok, gState, geo.WithStatusSize(12), geo.WithStatusLabel(d.Severity))
+				ui.Text(d.Message).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(fg), s.Grow(1), s.MinWidth(0))
 			})
 		}
 	})

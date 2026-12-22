@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/LLLin000/AsterCore/asterviz"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -338,10 +339,13 @@ func renderAllocationMatrixCore(
 
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(colGap)).Children(func() {
 				ui.Box().Style(s.Width(labelColW)).Children(func() {
-					ui.Text("Control").Style(
-						s.FontSize(float32(tok.TextMeta)),
-						s.TextColor(tok.TextMuted),
-					)
+					ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
+						geo.StatusGlyph(tok, geo.StatusPlanned, geo.WithStatusSize(10), geo.WithStatusLabel("Control"))
+						ui.Text("Control").Style(
+							s.FontSize(float32(tok.TextMeta)),
+							s.TextColor(tok.TextMuted),
+						)
+					})
 				})
 				for i, ctrlLbl := range data.ControlLabels {
 					lbl := ctrlLbl

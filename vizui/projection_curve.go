@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/LLLin000/AsterCore/asterviz"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -258,6 +259,53 @@ func drawDashedSegment(p *ui.Painter, x0, y0, x1, y1 float32, col s.Color, strok
 	}
 }
 
+func renderCurveCalibrationGauge(tok tokens.Tokens, data asterviz.StandardCurveProjectionData) {
+	if !data.HasUnknown || len(data.Points) < 2 {
+		return
+	}
+	lloq := data.Points[0].Conc
+	uloq := data.Points[0].Conc
+	for _, pt := range data.Points[1:] {
+		if pt.Conc < lloq {
+			lloq = pt.Conc
+		}
+		if pt.Conc > uloq {
+			uloq = pt.Conc
+		}
+	}
+	if uloq <= lloq {
+		return
+	}
+	flag := geo.RangeIn
+	if data.OutOfRange {
+		if data.UnknownConc < lloq {
+			flag = geo.RangeBelow
+		} else {
+			flag = geo.RangeAbove
+		}
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+			ui.Text(fmt.Sprintf("LLOQ %s", formatAxisTick(lloq))).Style(
+				s.FontSize(float32(tok.TextMeta)),
+				s.FontFeatures("tnum"),
+				s.TextColor(tok.TextMuted),
+			)
+			ui.Box().Style(s.Grow(1), s.MinWidth(float32(tok.Spacing48))).Children(func() {
+				geo.RangeGauge(tok, float32(data.UnknownConc), float32(lloq), float32(uloq),
+					geo.WithOutOfRangeState(flag),
+					geo.WithRangeLabel("Calibration Range"),
+				)
+			})
+			ui.Text(fmt.Sprintf("ULOQ %s", formatAxisTick(uloq))).Style(
+				s.FontSize(float32(tok.TextMeta)),
+				s.FontFeatures("tnum"),
+				s.TextColor(tok.TextMuted),
+			)
+		})
+	})
+}
+
 func renderCurveBody(tok tokens.Tokens, data asterviz.StandardCurveProjectionData, mobile bool) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(mobile), s.Align(s.Center)).Children(func() {
@@ -274,6 +322,7 @@ func renderCurveBody(tok tokens.Tokens, data asterviz.StandardCurveProjectionDat
 			)
 		})
 		renderCurvePlotCanvas(tok, data, 152)
+		renderCurveCalibrationGauge(tok, data)
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(mobile), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			ui.Text(fmt.Sprintf("%s vs %s", data.YLabel, data.XLabel)).Style(
 				s.FontSize(float32(tok.TextMeta)),
@@ -340,6 +389,7 @@ func renderCurveOperate(tok tokens.Tokens, st *SceneCardState, data asterviz.Sta
 		})
 
 		renderCurvePlotCanvas(tok, data, 164)
+		renderCurveCalibrationGauge(tok, data)
 
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(mobile), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
 			ui.Column().Style(s.Gap(float32(tok.Spacing4))).Children(func() {

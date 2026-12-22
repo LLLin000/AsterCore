@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/LLLin000/AsterCore/asterviz"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -33,38 +34,6 @@ func multiToneColor(tok tokens.Tokens, toneIdx int) s.Color {
 	}
 }
 
-func drawMultiStackedBar(p *ui.Painter, r ui.Rect, tok tokens.Tokens, items []asterviz.MultiComponentItem, barH float32) float32 {
-	track := ui.Rect{X: r.X, Y: r.Y, W: r.W, H: barH}
-	rad := float32(4)
-	if barH <= 8 {
-		rad = 3
-	}
-	p.Fill(track, tok.Elevated, rad)
-
-	x := r.X
-	traceCenterX := float32(-1)
-	for i, it := range items {
-		w := float32(it.Fraction) * r.W
-		if it.Fraction > 0 && it.Fraction < 0.02 && w < 3 {
-			w = 3
-		}
-		if i == len(items)-1 {
-			w = (r.X + r.W) - x
-		}
-		if w <= 0 {
-			continue
-		}
-		col := multiToneColor(tok, it.ToneIndex)
-		p.Fill(ui.Rect{X: x, Y: r.Y, W: w, H: barH}, col, 0)
-		if it.IsTrace {
-			traceCenterX = x + w*0.5
-		}
-		x += w
-	}
-	p.Border(track, tok.BorderSubtle, 1, rad)
-	return traceCenterX
-}
-
 // RenderMultiComponentProjection renders a multi-reagent mix across all 4 semantic densities.
 func RenderMultiComponentProjection(
 	tok tokens.Tokens,
@@ -91,6 +60,18 @@ func RenderMultiComponentProjection(
 	})
 }
 
+func multiRatioSegments(tok tokens.Tokens, items []asterviz.MultiComponentItem) []geo.RatioSegment {
+	segs := make([]geo.RatioSegment, 0, len(items))
+	for _, it := range items {
+		segs = append(segs, geo.RatioSegment{
+			Fraction: float32(it.Fraction),
+			Color:    multiToneColor(tok, it.ToneIndex),
+			Label:    it.Name,
+		})
+	}
+	return segs
+}
+
 func renderMultiMicro(tok tokens.Tokens, data asterviz.MultiComponentProjectionData, mobile bool) {
 	items := data.Items
 	ui.Row().Style(
@@ -99,8 +80,8 @@ func renderMultiMicro(tok tokens.Tokens, data asterviz.MultiComponentProjectionD
 		s.Align(s.Center),
 		s.Gap(float32(tok.Spacing12)),
 	).Children(func() {
-		ui.Box().Style(s.Grow(1), s.MinWidth(48), s.Height(6)).Draw(func(p *ui.Painter, r ui.Rect) {
-			drawMultiStackedBar(p, r, tok, items, 6)
+		ui.Box().Style(s.Grow(1), s.MinWidth(48)).Children(func() {
+			geo.RatioBar(tok, multiRatioSegments(tok, items), geo.WithRatioHeight(6), geo.WithRatioLabel(data.Title))
 		})
 		lbl := fmt.Sprintf("%d components → %s", len(items), data.TotalVolText)
 		if mobile {
@@ -132,9 +113,7 @@ func renderMultiCompact(tok tokens.Tokens, data asterviz.MultiComponentProjectio
 				s.TextColor(tok.Text),
 			)
 		})
-		ui.Box().Style(s.Width(s.Fill), s.Height(10)).Draw(func(p *ui.Painter, r ui.Rect) {
-			drawMultiStackedBar(p, r, tok, items, 10)
-		})
+		geo.RatioBar(tok, multiRatioSegments(tok, items), geo.WithRatioHeight(10), geo.WithRatioLabel(data.Title))
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(float32(tok.Spacing12))).Children(func() {
 			for _, it := range items {
 				item := it
@@ -155,21 +134,30 @@ func renderMultiCompact(tok tokens.Tokens, data asterviz.MultiComponentProjectio
 func renderMultiBarWithTraceLeader(tok tokens.Tokens, items []asterviz.MultiComponentItem, barH float32) {
 	amber := toStyleColor(asterviz.EditorialWarmAmber)
 	var traceLabel string
+	traceFrac := float32(-1)
+	cum := float32(0)
 	for _, it := range items {
+		f := float32(it.Fraction)
 		if it.IsTrace {
 			traceLabel = fmt.Sprintf("%s %s (%s) · %s", it.Name, it.VolumeText, it.PctText, "hairline")
+			traceFrac = cum + f*0.5
 			break
 		}
+		cum += f
 	}
-	totalH := barH + 26
-	ui.Box().Style(s.Width(s.Fill), s.Height(totalH)).Draw(func(p *ui.Painter, r ui.Rect) {
-		cx := drawMultiStackedBar(p, r, tok, items, barH)
-		if cx >= 0 && traceLabel != "" {
-			barBottom := r.Y + barH
-			leaderY := barBottom + 13
-			leader := (&ui.Path{}).MoveTo(cx, barBottom).LineTo(cx, leaderY).LineTo(cx+18, leaderY)
-			p.StrokePath(leader, 1.2, amber.Alpha(0.85))
-			p.Text(p.ShapeText(traceLabel, s.FontSize(float32(tok.TextMeta)), 0), cx+22, barBottom+6, tok.TextMuted)
+	ui.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+		geo.RatioBar(tok, multiRatioSegments(tok, items), geo.WithRatioHeight(barH), geo.WithRatioLabel("多组分比例"))
+		if traceFrac >= 0 && traceLabel != "" {
+			ui.Box().Style(s.Width(s.Fill), s.Height(26)).Draw(func(p *ui.Painter, r ui.Rect) {
+				cx := r.X + traceFrac*r.W
+				if cx < r.X+2 {
+					cx = r.X + 2
+				}
+				leaderY := r.Y + 13
+				leader := (&ui.Path{}).MoveTo(cx, r.Y).LineTo(cx, leaderY).LineTo(cx+18, leaderY)
+				p.StrokePath(leader, 1.2, amber.Alpha(0.85))
+				p.Text(p.ShapeText(traceLabel, s.FontSize(float32(tok.TextMeta)), 0), cx+22, r.Y+6, tok.TextMuted)
+			})
 		}
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -82,6 +83,31 @@ func RenderAliquotTransferContent(tok tokens.Tokens, st *AliquotTransferState, m
 			}
 		})
 
+		if eval.TotalStockUL > 0 {
+			dispFrac := float32(eval.TotalDispensedUL / eval.TotalStockUL)
+			deadFrac := float32(eval.TotalDeadUL / eval.TotalStockUL)
+			remFrac := float32(eval.TotalRemainingUL / eval.TotalStockUL)
+			dispCol := tok.InfoText
+			if eval.TotalRemainingUL < 0 {
+				dispCol = tok.Danger
+			}
+			var segs []geo.RatioSegment
+			if dispFrac > 0 {
+				segs = append(segs, geo.RatioSegment{Fraction: dispFrac, Color: dispCol, Label: "分装"})
+			}
+			if remFrac > 0 {
+				segs = append(segs, geo.RatioSegment{Fraction: remFrac, Color: tok.Success.Alpha(0.28), Label: "余量"})
+			}
+			barOpts := []geo.RatioOption{
+				geo.WithRatioHeight(float32(tok.Spacing8)),
+				geo.WithRatioLabel("分装体积预算"),
+			}
+			if deadFrac > 0 {
+				barOpts = append(barOpts, geo.WithOverfill(deadFrac))
+			}
+			geo.RatioBar(tok, segs, barOpts...)
+		}
+
 		ui.Column().Style(
 			s.Width(s.Fill),
 			s.Radius(float32(tok.ControlRadius)),
@@ -102,10 +128,28 @@ func RenderAliquotTransferContent(tok tokens.Tokens, st *AliquotTransferState, m
 					ui.Text(r.SourceID).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 					wave1StatusBadge(tok, fmt.Sprintf("%.0f µL → %d×%.0f µL (+%.0f死)", r.StockVolUL, len(r.DestIDs), r.AliquotVolUL, r.DeadVolUL), "neutral")
 					remTone := "success"
+					dispCol := tok.InfoText
 					if rem < 0 {
 						remTone = "danger"
+						dispCol = tok.Danger
 					} else if rem < 10 {
 						remTone = "warning"
+						dispCol = tok.Warning
+					}
+					if r.StockVolUL > 0 {
+						rDispFrac := float32((float64(len(r.DestIDs)) * r.AliquotVolUL) / r.StockVolUL)
+						rDeadFrac := float32(r.DeadVolUL / r.StockVolUL)
+						rOpts := []geo.RatioOption{
+							geo.WithRatioWidth(float32(tok.Spacing48) + float32(tok.Spacing24)),
+							geo.WithRatioHeight(float32(tok.Spacing8) * 0.75),
+							geo.WithRatioLabel(r.SourceID + " 分装占比"),
+						}
+						if rDeadFrac > 0 {
+							rOpts = append(rOpts, geo.WithOverfill(rDeadFrac))
+						}
+						geo.RatioBar(tok, []geo.RatioSegment{
+							{Fraction: rDispFrac, Color: dispCol, Label: "分装"},
+						}, rOpts...)
 					}
 					wave1StatusBadge(tok, fmt.Sprintf("余 %.0f µL", rem), remTone)
 					ui.Text("→ " + strings.Join(r.DestIDs, ", ")).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))

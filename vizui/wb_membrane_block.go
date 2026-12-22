@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -115,19 +116,24 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 
 		for _, iss := range issues {
 			bg, fg := tok.Warning.Alpha(0.08), tok.WarningText
+			gState := geo.StatusBlocked
 			prefix := "提醒："
 			if iss.Severity == "error" || iss.Blocking {
 				bg, fg = tok.Danger.Alpha(0.10), tok.DangerText
+				gState = geo.StatusDanger
 				prefix = "阻断警告："
 			}
 			ui.Row().Style(
 				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(float32(tok.Spacing8)),
 				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 				s.Radius(float32(tok.ControlRadius)),
 				s.Background(bg),
 				s.BorderWidth(0),
 			).Children(func() {
-				ui.Text(prefix + iss.Message).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(fg))
+				geo.StatusGlyph(tok, gState, geo.WithStatusSize(12), geo.WithStatusLabel(prefix))
+				ui.Text(prefix + iss.Message).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(fg), s.Grow(1), s.MinWidth(0))
 			})
 		}
 
@@ -410,16 +416,22 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 								if len(shaShort) > 8 {
 									shaShort = shaShort[:8]
 								}
-								ui.Text(fmt.Sprintf("ECL · %.2f MiB · %s · %d ROI", float64(sSpec.ECLSlot.SizeBytes)/(1024*1024), shaShort, len(sSpec.ECLSlot.ROIs))).Style(
-									s.FontSize(float32(tok.TextMeta)),
-									s.FontFeatures("tnum"),
-									s.TextColor(tok.SuccessText),
-								)
+								ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
+									geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(11), geo.WithStatusLabel("ECL 已采图"))
+									ui.Text(fmt.Sprintf("ECL · %.2f MiB · %s · %d ROI", float64(sSpec.ECLSlot.SizeBytes)/(1024*1024), shaShort, len(sSpec.ECLSlot.ROIs))).Style(
+										s.FontSize(float32(tok.TextMeta)),
+										s.FontFeatures("tnum"),
+										s.TextColor(tok.SuccessText),
+									)
+								})
 							} else {
-								ui.Text("ECL 待采图").Style(
-									s.FontSize(float32(tok.TextMeta)),
-									s.TextColor(tok.TextMuted),
-								)
+								ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
+									geo.StatusGlyph(tok, geo.StatusPlanned, geo.WithStatusSize(11), geo.WithStatusLabel("ECL 待采图"))
+									ui.Text("ECL 待采图").Style(
+										s.FontSize(float32(tok.TextMeta)),
+										s.TextColor(tok.TextMuted),
+									)
+								})
 							}
 							ui.Spacer()
 							if !st.ReadOnly {

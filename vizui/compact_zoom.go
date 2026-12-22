@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -32,48 +33,30 @@ type compactBarSegment struct {
 	Color s.Color
 }
 
-// renderCompactProportionalBar draws a sleek borderless proportional bar.
+// renderCompactProportionalBar draws a sleek borderless proportional bar via AsterUI/geo.RatioBar.
 func renderCompactProportionalBar(tok tokens.Tokens, height float32, segs ...compactBarSegment) {
 	if height <= 0 {
 		height = float32(tok.Spacing8) * 0.75
 	}
-	ui.Box().Style(
-		s.Width(s.Fill),
-		s.Height(height),
-		s.Radius(float32(tok.PillRadius)),
-		s.Background(tok.RecessedWell),
-		s.BorderWidth(0),
-	).Draw(func(p *ui.Painter, r ui.Rect) {
-		if r.W <= 2 || r.H <= 2 {
-			return
+	ratioSegs := make([]geo.RatioSegment, 0, len(segs))
+	for _, seg := range segs {
+		if seg.Frac <= 0 {
+			continue
 		}
-		rad := r.H * 0.5
-		x := r.X
-		remain := r.W
-		for _, seg := range segs {
-			if seg.Frac <= 0 || remain <= 0 {
-				continue
-			}
-			f := seg.Frac
-			if f > 1 {
-				f = 1
-			}
-			w := float32(f) * r.W
-			if w < 4 {
-				w = 4
-			}
-			if w > remain {
-				w = remain
-			}
-			col := seg.Color
-			if !col.IsSet() {
-				col = tok.Accent
-			}
-			p.Fill(ui.Rect{X: x, Y: r.Y, W: w, H: r.H}, col, rad)
-			x += w
-			remain -= w
+		f := seg.Frac
+		if f > 1 {
+			f = 1
 		}
-	})
+		col := seg.Color
+		if !col.IsSet() {
+			col = tok.Accent
+		}
+		ratioSegs = append(ratioSegs, geo.RatioSegment{
+			Fraction: float32(f),
+			Color:    col,
+		})
+	}
+	geo.RatioBar(tok, ratioSegs, geo.WithRatioHeight(height))
 }
 
 type compactZoomHeader struct {

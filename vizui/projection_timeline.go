@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -245,7 +246,19 @@ func RenderProportionalTimelineContent(tok tokens.Tokens, st *ProportionalTimeli
 			return
 		}
 
-		// Proportional multi-lane canvas
+		// Proportional multi-lane canvas + hands-on/wait RatioBar summary
+		if m.HandsOnMin+m.WaitMin > 0 {
+			totalHW := m.HandsOnMin + m.WaitMin
+			mid, _, mist := editorialSteelColors(tok)
+			waitCol := mist
+			if tok.Dark {
+				waitCol = tok.BorderStrong
+			}
+			geo.RatioBar(tok, []geo.RatioSegment{
+				{Fraction: float32(m.HandsOnMin / totalHW), Color: mid, Label: "手操作"},
+				{Fraction: float32(m.WaitMin / totalHW), Color: waitCol, Label: "等待/孵育"},
+			}, geo.WithRatioHeight(float32(tok.Spacing8)*0.75), geo.WithRatioLabel("手操作与等待占比"))
+		}
 		renderProportionalTimelineCanvas(tok, st, mobile)
 
 		if density == "small" {
@@ -294,6 +307,18 @@ func RenderProportionalTimelineContent(tok tokens.Tokens, st *ProportionalTimeli
 					s.BorderWidth(1),
 					s.BorderColor(rowBd),
 				).Children(func() {
+					ivGlyph := geo.StatusPlanned
+					ivGlyphOpts := []geo.StatusOption{geo.WithStatusSize(11), geo.WithStatusLabel(interval.Label)}
+					if interval.WindowStatus == "overtime" {
+						ivGlyph = geo.StatusDanger
+					} else if interval.Status == "running" {
+						ivGlyph = geo.StatusActive
+						ivGlyphOpts = append(ivGlyphOpts, geo.WithStatusProgress(0.65))
+					} else if interval.Status == "completed" {
+						ivGlyph = geo.StatusDone
+						ivGlyphOpts = append(ivGlyphOpts, geo.WithSignalDone())
+					}
+					geo.StatusGlyph(tok, ivGlyph, ivGlyphOpts...)
 					ui.Text(interval.Label).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 					wave1StatusBadge(tok, akText, akTone)
 					if len(m.Lanes) > 1 {

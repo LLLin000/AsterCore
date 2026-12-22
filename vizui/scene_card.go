@@ -10,6 +10,7 @@ import (
 	"github.com/LLLin000/AsterCore/asterviz"
 	"github.com/LLLin000/AsterCore/vizui/labsticker"
 	"github.com/LLLin000/AsterUI/components"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/icons/lucide"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -323,9 +324,9 @@ func renderInlinePill(tok tokens.Tokens, st *SceneCardState, sc *asterviz.Intera
 			}
 			if len(sc.Constraints) > 0 {
 				if allPassed {
-					components.IconBoxSized(lucide.CircleCheck(), tok.IconSm, tok.Success)
+					geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(12), geo.WithStatusBoxSize(float32(tok.IconSm)), geo.WithStatusLabel("Constraints passed"))
 				} else {
-					components.IconBoxSized(lucide.TriangleAlert(), tok.IconSm, tok.Danger)
+					geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(12), geo.WithStatusBoxSize(float32(tok.IconSm)), geo.WithStatusLabel("Constraint failed"))
 				}
 			}
 		})
@@ -455,7 +456,7 @@ func renderErrorBanner(tok tokens.Tokens, msg string) {
 		s.Align(s.Center),
 		s.Gap(float32(tok.Spacing8)),
 	).Children(func() {
-		components.IconBoxSized(lucide.CircleAlert(), tok.IconSm, tok.DangerText)
+		geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(12), geo.WithStatusBoxSize(float32(tok.IconSm)), geo.WithStatusLabel("Error"))
 		ui.Text(msg).Style(
 			s.FontSize(float32(tok.TextMeta)),
 			s.TextColor(tok.DangerText),
@@ -722,14 +723,16 @@ func renderConstraints(tok tokens.Tokens, constraints []asterviz.ConstraintResul
 			if onlyFailed && c.Passed {
 				continue
 			}
-			icon := lucide.CircleCheck()
+			state := geo.StatusDone
 			col := tok.Success
+			opts := []geo.StatusOption{geo.WithSignalDone(), geo.WithStatusSize(12), geo.WithStatusBoxSize(float32(tok.IconSm)), geo.WithStatusLabel(c.Label)}
 			if !c.Passed {
-				icon = lucide.TriangleAlert()
+				state = geo.StatusDanger
 				col = tok.Danger
+				opts = []geo.StatusOption{geo.WithStatusSize(12), geo.WithStatusBoxSize(float32(tok.IconSm)), geo.WithStatusLabel(c.Label)}
 			}
 			ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
-				components.IconBoxSized(icon, tok.IconSm, col)
+				geo.StatusGlyph(tok, state, opts...)
 				ui.Text(c.Label).Style(
 					s.FontSize(float32(tok.TextMeta)),
 					s.TextColor(col),

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -133,6 +134,20 @@ func RenderFactorialMatrixContent(tok tokens.Tokens, st *FactorialMatrixState, m
 						roleTone = "accent"
 					}
 					wave1StatusBadge(tok, c.Role, roleTone)
+					if c.IndependentN > 0 {
+						dotRole := geo.DotTreatment
+						if c.Role == "control" {
+							dotRole = geo.DotControl
+						} else if c.IndependentN == 1 && c.TechReplicates >= 4 {
+							dotRole = geo.DotWarn
+						}
+						geo.DotMatrix(tok, c.IndependentN, max(1, c.TechReplicates),
+							geo.WithRole(dotRole),
+							geo.WithMaxClusters(6),
+							geo.WithMaxPerCluster(4),
+							geo.WithDotLabel(fmt.Sprintf("%d×%d", c.IndependentN, max(1, c.TechReplicates))),
+						)
+					}
 					wave1StatusBadge(tok, fmt.Sprintf("n=%d · rep×%d (%d 孔)", c.IndependentN, c.TechReplicates, c.IndependentN*c.TechReplicates), "neutral")
 					if c.BlockID != "" {
 						ui.Text(c.BlockID).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))

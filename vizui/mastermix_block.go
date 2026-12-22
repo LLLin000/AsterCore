@@ -6,6 +6,7 @@ import (
 
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterCore/scimath"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -123,6 +124,33 @@ func RenderMasterMixContent(tok tokens.Tokens, st *MasterMixState, mobile bool) 
 			).Children(func() {
 				ui.Text("微体积警示：部分组分总加样量 < 2.0 µL，建议先预稀释工作液或提高反应数/余量比例").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.WarningText))
 			})
+		}
+
+		if len(plan.Rows) > 0 && plan.ReactionVolUL > 0 {
+			pal := tokens.CategoricalPalette(tok.Dark)
+			segs := make([]geo.RatioSegment, 0, len(plan.Rows))
+			for idx, r := range plan.Rows {
+				if r.PerRxnUL <= 0 {
+					continue
+				}
+				col := tok.BorderStrong
+				if !r.ExcludeFromMasterMix && len(pal) > 0 {
+					col = pal[idx%len(pal)]
+				} else if !r.ExcludeFromMasterMix {
+					col = tok.InfoText
+				}
+				segs = append(segs, geo.RatioSegment{
+					Fraction: float32(r.PerRxnUL / plan.ReactionVolUL),
+					Color:    col,
+					Label:    r.Name,
+				})
+			}
+			var barOpts []geo.RatioOption
+			barOpts = append(barOpts, geo.WithRatioHeight(float32(tok.Spacing8)), geo.WithRatioLabel("Master Mix 组分比例"))
+			if plan.OveragePct > 0 {
+				barOpts = append(barOpts, geo.WithOverfill(float32(plan.OveragePct/100.0)))
+			}
+			geo.RatioBar(tok, segs, barOpts...)
 		}
 
 		// Preserved user StepOrder table with balanced 3-column alignment

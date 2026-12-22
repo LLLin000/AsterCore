@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/scimath"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -319,18 +320,20 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 							wave1StatusBadge(tok, "< 2 µL", "warning")
 						}
 					})
-					// cool-cobalt concentration-decay bar
-					ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing8)), s.Radius(float32(tok.PillRadius)), s.Background(tok.RecessedWell), s.BorderWidth(0)).Draw(func(p *ui.Painter, r ui.Rect) {
-						w := r.W * float32(barFrac)
-						if w < float32(tok.Spacing4) && barFrac > 0 {
-							w = float32(tok.Spacing4)
-						}
-						col := tok.InfoText.Alpha(stepCobaltAlpha)
-						if stp.Label == "Blank" {
-							col = tok.TextMuted.Alpha(0.28)
-						}
-						p.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, col, float32(tok.PillRadius))
-					})
+					// cool-cobalt concentration-decay tonal meter via geo.DensityMeter
+					meterCol := tok.InfoText.Alpha(stepCobaltAlpha)
+					if stp.Label == "Blank" {
+						meterCol = tok.TextMuted.Alpha(0.28)
+					} else if stp.MicroPipetteWarn {
+						meterCol = tok.Warning
+					}
+					geo.DensityMeter(tok, float32(barFrac),
+						geo.WithDensityStyle(geo.DensityFluid),
+						geo.WithDensityWidth(float32(tok.Spacing48)*3),
+						geo.WithDensityHeight(float32(tok.Spacing8)),
+						geo.WithDensityColor(meterCol),
+						geo.WithDensityLabel(stp.Label+" 浓度比例"),
+					)
 					if idx < len(st.Steps)-1 {
 						ui.Text(fmt.Sprintf("↓ 转入 %s µL 至下一梯度", formatFloatCleanZero(stp.TransferUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
 					}
@@ -422,35 +425,35 @@ func renderSerialDilutionCompact(tok tokens.Tokens, st *SerialDilutionBlockState
 					compactMetricPair(tok, "单级移入", transferTxt, false)
 					compactMetricPair(tok, "单级稀释液", dilTxt, false)
 				})
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
-					nonBlankCount := 0
-					for _, stp := range st.Steps {
-						if stp.Label != "Blank" {
-							nonBlankCount++
-						}
+				nonBlankCount := 0
+				for _, stp := range st.Steps {
+					if stp.Label != "Blank" {
+						nonBlankCount++
 					}
-					nonBlankIdx := 0
-					for _, stp := range st.Steps {
-						alpha := float32(0.90)
-						if stp.Label != "Blank" {
-							if nonBlankCount > 1 {
-								t := float32(nonBlankIdx) / float32(nonBlankCount-1)
-								alpha = 0.90 - t*(0.90-0.24)
-							}
-							nonBlankIdx++
+				}
+				nonBlankIdx := 0
+				ratioSegs := make([]geo.RatioSegment, 0, len(st.Steps))
+				segFrac := float32(1) / float32(len(st.Steps))
+				for _, stp := range st.Steps {
+					alpha := float32(0.90)
+					if stp.Label != "Blank" {
+						if nonBlankCount > 1 {
+							t := float32(nonBlankIdx) / float32(nonBlankCount-1)
+							alpha = 0.90 - t*(0.90-0.24)
 						}
-						col := tok.InfoText.Alpha(alpha)
-						if stp.Label == "Blank" {
-							col = tok.RecessedWell
-						}
-						ui.Box().Style(
-							s.Grow(1),
-							s.Height(float32(tok.Spacing8)*0.75),
-							s.Radius(float32(tok.PillRadius)),
-							s.Background(col),
-						)
+						nonBlankIdx++
 					}
-				})
+					col := tok.InfoText.Alpha(alpha)
+					if stp.Label == "Blank" {
+						col = tok.RecessedWell
+					}
+					ratioSegs = append(ratioSegs, geo.RatioSegment{
+						Fraction: segFrac,
+						Color:    col,
+						Label:    stp.Label,
+					})
+				}
+				geo.RatioBar(tok, ratioSegs, geo.WithRatioHeight(float32(tok.Spacing8)*0.75), geo.WithRatioLabel("稀释梯度比例"))
 				if st.HasMicroWarn() {
 					ui.Row().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Warning.Alpha(0.08)), s.BorderWidth(0)).Children(func() {
 						ui.Text("微体积警报 (< 2 µL)：移液体积过小，建议增加中间稀释或增大每步体积").Style(

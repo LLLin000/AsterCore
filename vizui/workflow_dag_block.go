@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -77,6 +78,43 @@ func RenderWorkflowDAGContent(tok tokens.Tokens, st *WorkflowDAGState, mobile bo
 
 		if !eval.HasCycle && len(eval.TopoOrder) > 0 {
 			ui.Text("拓扑序：" + strings.Join(eval.TopoOrder, " → ")).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+		}
+
+		if len(st.Model.Nodes) > 0 {
+			nodeByID := map[string]asterdoc.DAGNode{}
+			for _, n := range st.Model.Nodes {
+				nodeByID[n.ID] = n
+			}
+			orderedIDs := eval.TopoOrder
+			if eval.HasCycle || len(orderedIDs) == 0 {
+				orderedIDs = make([]string, 0, len(st.Model.Nodes))
+				for _, n := range st.Model.Nodes {
+					orderedIDs = append(orderedIDs, n.ID)
+				}
+			}
+			railNodes := make([]geo.StepRailNode, 0, len(orderedIDs))
+			for _, nid := range orderedIDs {
+				n, ok := nodeByID[nid]
+				if !ok {
+					continue
+				}
+				nodeState := geo.StatusPlanned
+				if eval.HasCycle {
+					nodeState = geo.StatusDanger
+				} else if n.Status == "done" {
+					nodeState = geo.StatusDone
+				} else if n.Status == "running" || n.Status == "in_progress" {
+					nodeState = geo.StatusActive
+				}
+				railNodes = append(railNodes, geo.StepRailNode{
+					Label:    n.Title,
+					Meta:     fmt.Sprintf("%.0f min", n.DurationMin),
+					State:    nodeState,
+					Progress: 0.65,
+					Active:   n.Status == "running" || n.Status == "in_progress",
+				})
+			}
+			geo.StepRail(tok, railNodes, geo.WithStepAxis(geo.AxisHorizontal), geo.WithSignalDoneNodes(), geo.WithStepRailLabel("流程拓扑进度"))
 		}
 
 		ui.Column().Style(

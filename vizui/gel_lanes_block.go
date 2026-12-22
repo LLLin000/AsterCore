@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -368,8 +369,26 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 							ui.Spacer()
 							volTxt := fmt.Sprintf("%.1f / %.0f µL", lane.LoadVolUL, st.Model.MaxWellVolUL)
 							volTone := "neutral"
+							loadCol := tok.InfoText
 							if overflow {
 								volTone = "danger"
+								loadCol = tok.Danger
+							}
+							if st.Model.MaxWellVolUL > 0 {
+								loadFrac := float32(lane.LoadVolUL / st.Model.MaxWellVolUL)
+								if loadFrac < 0 {
+									loadFrac = 0
+								}
+								if loadFrac > 1 {
+									loadFrac = 1
+								}
+								geo.DensityMeter(tok, loadFrac,
+									geo.WithDensityStyle(geo.DensityFluid),
+									geo.WithDensityWidth(float32(tok.Spacing32)+float32(tok.Spacing8)),
+									geo.WithDensityHeight(float32(tok.Spacing8)*0.75),
+									geo.WithDensityColor(loadCol),
+									geo.WithDensityLabel(fmt.Sprintf("L%d 上样负荷", lane.LaneNo)),
+								)
 							}
 							wave1StatusBadge(tok, volTxt, volTone)
 						})

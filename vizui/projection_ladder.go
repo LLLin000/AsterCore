@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterviz"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -53,14 +54,30 @@ func RenderDilutionLadderProjection(
 	})
 }
 
+func ladderRatioSegments(tok tokens.Tokens, steps []asterviz.LadderStepData) []geo.RatioSegment {
+	if len(steps) == 0 {
+		return nil
+	}
+	segs := make([]geo.RatioSegment, 0, len(steps))
+	frac := float32(1) / float32(len(steps))
+	for _, step := range steps {
+		fill, _ := ladderToneColor(tok, step.IntensityNorm)
+		segs = append(segs, geo.RatioSegment{
+			Fraction: frac,
+			Color:    fill,
+			Label:    step.Label,
+		})
+	}
+	return segs
+}
+
 func renderLadderMicro(tok tokens.Tokens, data asterviz.DilutionLadderProjectionData) {
 	ui.Row().Style(s.Width(s.Fill), s.MinHeight(28), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
-			for _, step := range data.Steps {
-				fill, _ := ladderToneColor(tok, step.IntensityNorm)
-				ui.Box().Style(s.Width(8), s.Height(8), s.Radius(float32(tok.PillRadius)), s.Background(fill))
-			}
-		})
+		geo.RatioBar(tok, ladderRatioSegments(tok, data.Steps),
+			geo.WithRatioWidth(float32(tok.Spacing48)+float32(tok.Spacing16)),
+			geo.WithRatioHeight(float32(tok.Spacing8)*0.75),
+			geo.WithRatioLabel(data.Title),
+		)
 		ui.Spacer()
 		ui.Text(data.RangeSummary).Style(
 			s.FontSize(float32(tok.TextData)),
@@ -87,20 +104,10 @@ func renderLadderCompact(tok tokens.Tokens, data asterviz.DilutionLadderProjecti
 				s.TextColor(tok.TextMuted),
 			)
 		})
-		ui.Box().Style(s.Width(s.Fill), s.Height(14)).Draw(func(p *ui.Painter, r ui.Rect) {
-			n := len(steps)
-			if n == 0 || r.W <= 0 {
-				return
-			}
-			gap := float32(4)
-			w := (r.W - gap*float32(n-1)) / float32(n)
-			x := r.X
-			for _, st := range steps {
-				fill, _ := ladderToneColor(tok, st.IntensityNorm)
-				p.Fill(ui.Rect{X: x, Y: r.Y, W: w, H: r.H}, fill, 3)
-				x += w + gap
-			}
-		})
+		geo.RatioBar(tok, ladderRatioSegments(tok, steps),
+			geo.WithRatioHeight(float32(tok.Spacing12)),
+			geo.WithRatioLabel(data.Title+" 梯度"),
+		)
 		if len(steps) >= 2 {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 				ui.Text(fmt.Sprintf("%s: %s", steps[0].Label, steps[0].ConcText)).Style(
@@ -180,6 +187,13 @@ func renderLadderStepsGrid(tok tokens.Tokens, data asterviz.DilutionLadderProjec
 							s.FontWeight(s.Semibold),
 							s.FontFeatures("tnum"),
 							s.TextColor(tok.Text),
+						)
+						geo.DensityMeter(tok, float32(stItem.IntensityNorm),
+							geo.WithDensityStyle(geo.DensityFluid),
+							geo.WithDensityWidth(float32(tok.Spacing48)),
+							geo.WithDensityHeight(float32(tok.Spacing4)),
+							geo.WithDensityColor(fill),
+							geo.WithDensityLabel(stItem.Label+" 相对浓度"),
 						)
 						ui.Text(stItem.TotalVolText).Style(
 							s.FontSize(float32(tok.TextMeta)),

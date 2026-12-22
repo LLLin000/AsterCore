@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/LLLin000/AsterCore/asterviz"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -88,7 +89,7 @@ func renderPlateCompact(tok tokens.Tokens, data asterviz.PlateProjectionData, mo
 
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(mobile), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
 			wells := data.Wells
-			ui.Box().Style(s.Width(104), s.Height(64), s.Radius(tok.InnerControlRadius(2)), s.Background(tok.Elevated), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle)).Draw(func(p *ui.Painter, r ui.Rect) {
+			ui.Box().Style(s.Width(104), s.Height(64), s.Radius(tok.InnerControlRadius(tok.Spacing4)), s.Background(tok.Elevated), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle)).Draw(func(p *ui.Painter, r ui.Rect) {
 				pad := float32(6)
 				cellW := (r.W - pad*2) / 12
 				cellH := (r.H - pad*2) / 8
@@ -245,6 +246,12 @@ func renderPlateGridCore(
 				)
 			})
 		}
+		ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4)), s.NoShrink(true)).Children(func() {
+			geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(11), geo.WithStatusLabel("有效"))
+			ui.Text("有效").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
+			geo.StatusGlyph(tok, geo.StatusPlanned, geo.WithStatusSize(11), geo.WithStatusLabel("空孔"))
+			ui.Text("空孔").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
+		})
 		ui.Spacer()
 		ui.Text(fmt.Sprintf("%d / %d wells", data.OccupiedWells, data.TotalWells)).Style(
 			s.FontSize(float32(tok.TextData)),

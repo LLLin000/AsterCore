@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -70,6 +71,32 @@ func RenderScheduleCalendarContent(tok tokens.Tokens, st *ScheduleCalendarState,
 				wave1StatusBadge(tok, fmt.Sprintf("联动顺延 %d 项", eval.ShiftedCount), "warning")
 			}
 		})
+
+		if len(st.Model.Events) > 0 {
+			railNodes := make([]geo.StepRailNode, 0, len(st.Model.Events))
+			for _, ev := range st.Model.Events {
+				nodeState := geo.StatusPlanned
+				switch ev.Status {
+				case "done":
+					nodeState = geo.StatusDone
+				case "shifted":
+					nodeState = geo.StatusBlocked
+				case "active", "running":
+					nodeState = geo.StatusActive
+				}
+				meta := ev.Name
+				if ev.TimeOfDay != "" {
+					meta = ev.TimeOfDay
+				}
+				railNodes = append(railNodes, geo.StepRailNode{
+					Label:  fmt.Sprintf("D%d", ev.DayOffset),
+					Meta:   meta,
+					State:  nodeState,
+					Active: ev.DayOffset == 0 || ev.Status == "active" || ev.Status == "running",
+				})
+			}
+			geo.StepRail(tok, railNodes, geo.WithStepAxis(geo.AxisHorizontal), geo.WithSignalDoneNodes(), geo.WithStepRailLabel("锚点日程"))
+		}
 
 		ui.Column().Style(
 			s.Width(s.Fill),

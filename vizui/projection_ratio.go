@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterviz"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -69,27 +70,17 @@ func RenderRatioProjection(
 	})
 }
 
-func drawProportionalRatioTrack(p *ui.Painter, r ui.Rect, tok tokens.Tokens, frac float64, barH float32) {
-	mid, _, mist := editorialSteelColors(tok)
-	track := ui.Rect{X: r.X, Y: r.Y, W: r.W, H: barH}
-	rad := float32(4)
-	if barH <= 8 {
-		rad = 3
+func renderEditorialRatioBar(tok tokens.Tokens, frac float64, barH float32, label string) {
+	mid, _, _ := editorialSteelColors(tok)
+	var segs []geo.RatioSegment
+	if frac > 0 {
+		segs = append(segs, geo.RatioSegment{
+			Fraction: float32(frac),
+			Color:    mid,
+			Label:    label,
+		})
 	}
-	p.Fill(track, mist, rad)
-	p.Border(track, tok.BorderSubtle, 1, rad)
-
-	if frac <= 0 {
-		return
-	}
-	w := float32(frac) * r.W
-	if w < 3 {
-		w = 3
-	}
-	if w > r.W {
-		w = r.W
-	}
-	p.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: barH}, mid, rad)
+	geo.RatioBar(tok, segs, geo.WithRatioHeight(barH), geo.WithRatioLabel(label))
 }
 
 // Micro · Inline (24–36 pt): [1:200] [====ratio bar====] [9.6 μL → 1.92 mL]
@@ -109,8 +100,8 @@ func renderRatioMicro(tok tokens.Tokens, data asterviz.RatioProjectionData) {
 			s.FontFeatures("tnum"),
 			s.TextColor(tok.TextMuted),
 		)
-		ui.Box().Style(s.Grow(1), s.MinWidth(48), s.Height(6)).Draw(func(p *ui.Painter, r ui.Rect) {
-			drawProportionalRatioTrack(p, r, tok, frac, 6)
+		ui.Box().Style(s.Grow(1), s.MinWidth(48)).Children(func() {
+			renderEditorialRatioBar(tok, frac, 6, data.RatioLabel)
 		})
 		ui.Text(fmt.Sprintf("%s → %s", data.StockVolText, data.TargetVolText)).Style(
 			s.FontSize(float32(tok.TextData)),
@@ -144,9 +135,7 @@ func renderRatioCompact(tok tokens.Tokens, data asterviz.RatioProjectionData, mo
 			)
 		})
 
-		ui.Box().Style(s.Width(s.Fill), s.Height(10)).Draw(func(p *ui.Painter, r ui.Rect) {
-			drawProportionalRatioTrack(p, r, tok, frac, 10)
-		})
+		renderEditorialRatioBar(tok, frac, 10, data.Title)
 
 		ui.Row().Style(
 			s.Width(s.Fill),
@@ -201,32 +190,32 @@ func renderRatioBarWithIntegratedLeader(tok tokens.Tokens, data asterviz.RatioPr
 	}
 	rightLabel := fmt.Sprintf("%s Diluent", diluentPctText)
 
-	totalH := barH + 28
-	ui.Box().Style(s.Width(s.Fill), s.Height(totalH)).Draw(func(p *ui.Painter, r ui.Rect) {
-		drawProportionalRatioTrack(p, r, tok, frac, barH)
+	ui.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+		renderEditorialRatioBar(tok, frac, barH, data.RatioLabel)
 
 		// Integrated L-shaped hairline leader directly from the trace segment
-		anchorX := r.X + 1.5
-		barBottom := r.Y + barH
-		leaderY := barBottom + 14
-		leader := (&ui.Path{}).
-			MoveTo(anchorX, barBottom).
-			LineTo(anchorX, leaderY).
-			LineTo(anchorX+20, leaderY)
-		p.StrokePath(leader, 1.2, mid.Alpha(0.75))
+		ui.Box().Style(s.Width(s.Fill), s.Height(28)).Draw(func(p *ui.Painter, r ui.Rect) {
+			anchorX := r.X + 1.5
+			leaderY := r.Y + 14
+			leader := (&ui.Path{}).
+				MoveTo(anchorX, r.Y).
+				LineTo(anchorX, leaderY).
+				LineTo(anchorX+20, leaderY)
+			p.StrokePath(leader, 1.2, mid.Alpha(0.75))
 
-		p.Text(
-			p.ShapeText(leftLabel, s.FontSize(float32(tok.TextMeta)), 0),
-			anchorX+24,
-			barBottom+7,
-			deep,
-		)
+			p.Text(
+				p.ShapeText(leftLabel, s.FontSize(float32(tok.TextMeta)), 0),
+				anchorX+24,
+				r.Y+7,
+				deep,
+			)
 
-		rightShape := p.ShapeText(rightLabel, s.FontSize(float32(tok.TextMeta)), 0)
-		rw := float32(rightShape.Width)
-		if r.X+r.W-rw > anchorX+160 {
-			p.Text(rightShape, r.X+r.W-rw, barBottom+7, tok.TextMuted)
-		}
+			rightShape := p.ShapeText(rightLabel, s.FontSize(float32(tok.TextMeta)), 0)
+			rw := float32(rightShape.Width)
+			if r.X+r.W-rw > anchorX+160 {
+				p.Text(rightShape, r.X+r.W-rw, r.Y+7, tok.TextMuted)
+			}
+		})
 	})
 }
 

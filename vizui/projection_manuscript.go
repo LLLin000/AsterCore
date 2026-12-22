@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/LLLin000/AsterCore/asterviz"
+	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -26,7 +27,7 @@ func RenderTimelineStrip(
 	return ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
 		if density == asterviz.DensityMicro {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(float32(tok.PillRadius)), s.Background(mid))
+				geo.StatusGlyph(tok, geo.StatusActive, geo.WithStatusSize(10), geo.WithStatusColor(mid), geo.WithStatusLabel(data.Title))
 				ui.Text(data.Title).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 				ui.Spacer()
 				ui.Text(data.TotalDurationText).Style(
@@ -141,90 +142,23 @@ func RenderTimelineStrip(
 			return
 		}
 
-		// Clean horizontal timeline with milestone dots on a hairline track (order mode)
-		trackH := float32(54)
-		if mobile {
-			trackH = 58
+		// Clean horizontal timeline with geo.StepRail (order mode)
+		_ = deep
+		railNodes := make([]geo.StepRailNode, 0, len(data.Milestones))
+		for _, m := range data.Milestones {
+			st := geo.StatusPlanned
+			if m.Active {
+				st = geo.StatusActive
+			}
+			railNodes = append(railNodes, geo.StepRailNode{
+				Label:    m.Label,
+				Meta:     m.DurationText,
+				State:    st,
+				Progress: 0.65,
+				Active:   m.Active,
+			})
 		}
-		milestones := data.Milestones
-		ui.Box().Style(s.Width(s.Fill), s.Height(trackH)).Draw(func(p *ui.Painter, r ui.Rect) {
-			n := len(milestones)
-			if n == 0 || r.W <= 20 {
-				return
-			}
-			padX := float32(32)
-			if mobile {
-				padX = 24
-			}
-			if r.W <= padX*2 {
-				padX = 12
-			}
-			yLine := r.Y + 26
-			xStart := r.X + padX
-			xEnd := r.X + r.W - padX
-
-			p.StrokePath((&ui.Path{}).MoveTo(xStart, yLine).LineTo(xEnd, yLine), 1.5, tok.BorderSubtle)
-
-			lastDurRight := r.X - 10
-			lastLblRight := r.X - 10
-			for i, m := range milestones {
-				t := float32(0)
-				if n > 1 {
-					if data.ScaleMode == "proportional" {
-						t = float32(m.CumulativeFrac)
-					} else {
-						t = float32(i) / float32(n-1)
-					}
-				}
-				cx := xStart + t*(xEnd-xStart)
-
-				// Active segment up to current milestone
-				if i > 0 && m.Active {
-					prevT := float32(i-1) / float32(n-1)
-					if data.ScaleMode == "proportional" {
-						prevT = float32(milestones[i-1].CumulativeFrac)
-					}
-					px := xStart + prevT*(xEnd-xStart)
-					p.StrokePath((&ui.Path{}).MoveTo(px, yLine).LineTo(cx, yLine), 2.0, mid.Alpha(0.75))
-				}
-
-				dotR := float32(5.5)
-				dotCol := mid
-				if !m.Active {
-					dotCol = tok.BorderStrong
-				}
-				p.Fill(ui.Rect{X: cx - dotR, Y: yLine - dotR, W: dotR * 2, H: dotR * 2}, dotCol, dotR)
-				p.Border(ui.Rect{X: cx - dotR, Y: yLine - dotR, W: dotR * 2, H: dotR * 2}, tok.Surface, 1.5, dotR)
-
-				// Duration above dot (collision-free)
-				durShape := p.ShapeText(m.DurationText, s.FontSize(float32(tok.TextMeta)), 0)
-				dx := cx - float32(durShape.Width)*0.5
-				if dx < lastDurRight+6 {
-					dx = lastDurRight + 6
-				}
-				if dx+float32(durShape.Width) > r.X+r.W {
-					dx = r.X + r.W - float32(durShape.Width)
-				}
-				durCol := deep
-				if !m.Active {
-					durCol = tok.TextMuted
-				}
-				p.Text(durShape, dx, r.Y+4, durCol)
-				lastDurRight = dx + float32(durShape.Width)
-
-				// Milestone label below dot (collision-free)
-				lblShape := p.ShapeText(m.Label, s.FontSize(float32(tok.TextMeta)), 0)
-				lx := cx - float32(lblShape.Width)*0.5
-				if lx < lastLblRight+6 {
-					lx = lastLblRight + 6
-				}
-				if lx+float32(lblShape.Width) > r.X+r.W {
-					lx = r.X + r.W - float32(lblShape.Width)
-				}
-				p.Text(lblShape, lx, yLine+11, tok.TextMuted)
-				lastLblRight = lx + float32(lblShape.Width)
-			}
-		})
+		geo.StepRail(tok, railNodes, geo.WithStepAxis(geo.AxisHorizontal), geo.WithSignalDoneNodes(), geo.WithStepRailLabel(data.Title))
 
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(mobile), s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
 			scaleLbl := "Step order"
