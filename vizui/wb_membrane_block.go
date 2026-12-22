@@ -8,6 +8,7 @@ import (
 
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterUI/geo"
+	"github.com/LLLin000/AsterUI/geo/interact"
 	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -24,13 +25,38 @@ type WBMembraneState struct {
 	Rev           *ui.Signal[uint64]
 	OnChange      func()
 	OnAttachECL   func(stripID string)
+
+	interactCtrl *interact.SessionController
+	cutListRev   *ui.Signal[uint64]
+	cutSigs      map[string]*ui.Signal[float64]
 }
 
 func (st *WBMembraneState) ensureRev() *ui.Signal[uint64] {
 	if st.Rev == nil {
 		st.Rev = ui.NewSignal(uint64(1))
 	}
+	if st.cutListRev == nil {
+		st.cutListRev = ui.NewSignal(uint64(1))
+	}
+	ensureInteractCtrl(&st.interactCtrl)
+	if st.cutSigs == nil {
+		st.cutSigs = map[string]*ui.Signal[float64]{}
+	}
 	return st.Rev
+}
+
+func (st *WBMembraneState) ensureCutSig(idx int, cut asterdoc.WBCutLine) *ui.Signal[float64] {
+	st.ensureRev()
+	key := strings.TrimSpace(cut.ID)
+	if key == "" {
+		key = fmt.Sprintf("cut-idx-%d", idx)
+	}
+	sig, ok := st.cutSigs[key]
+	if !ok || sig == nil {
+		sig = ui.NewSignal(cut.CutKDa)
+		st.cutSigs[key] = sig
+	}
+	return sig
 }
 
 func (st *WBMembraneState) touch(emit bool) {
@@ -103,12 +129,15 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 						Label:  "50 kDa 裁膜线",
 					})
 					asterdoc.AssignTargetsToStrips(&st.Model)
+					bumpRev(st.cutListRev)
 					st.touch(true)
 				})
 				wave1PillKey(tok, "wb-reset-cuts:"+st.ID, "重置默认裁切", false, func() {
 					def := asterdoc.DefaultWBMembraneModel()
 					st.Model.CutLines = def.CutLines
 					asterdoc.AssignTargetsToStrips(&st.Model)
+					st.cutSigs = map[string]*ui.Signal[float64]{}
+					bumpRev(st.cutListRev)
 					st.touch(true)
 				})
 			})
@@ -472,6 +501,73 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 			})
 		}
 	})
+
+	if !st.ReadOnly {
+		wave1Show(st.cutListRev, func() {
+			if len(st.Model.CutLines) == 0 {
+				return
+			}
+			minCal := st.Model.CalibratedMinKDa
+			maxCal := st.Model.CalibratedMaxKDa
+			if minCal <= 0 || maxCal <= minCal {
+				minCal, maxCal = 10, 250
+			}
+			refs := WBCutReferences(st.Model.Targets, tok)
+			axisW := float32(280)
+			if mobile {
+				axisW = 240
+			}
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Wrap(true),
+				s.Align(s.Start),
+				s.Gap(float32(tok.Spacing12)),
+			).Children(func() {
+				for idx := range st.Model.CutLines {
+					i := idx
+					cut := st.Model.CutLines[i]
+					sig := st.ensureCutSig(i, cut)
+					c := WBCutConstraint(i, cut.CutKDa, st.Model.Targets, minCal, maxCal, st.ReadOnly)
+					applyCut := func(kda float64, commit bool) {
+						if i < 0 || i >= len(st.Model.CutLines) {
+							return
+						}
+						st.Model.CutLines[i].CutKDa = kda
+						st.Model.CutLines[i].Label = fmt.Sprintf("%.0f kDa 裁膜线", kda)
+						asterdoc.AssignTargetsToStrips(&st.Model)
+						if commit {
+							st.touch(true)
+						} else {
+							bumpRev(rev)
+						}
+					}
+					interact.AxisHandle(
+						tok,
+						sig,
+						interact.WithAxisLabel(fmt.Sprintf("裁膜线 %d", i+1)),
+						interact.WithAxisOrientation(interact.AxisHorizontal),
+						interact.WithAxisSize(axisW, 76),
+						interact.WithAxisConstraint(c),
+						interact.WithAxisReferences(refs...),
+						interact.WithAxisController(ensureInteractCtrl(&st.interactCtrl)),
+						interact.WithAxisValueLabel(true),
+						interact.WithAxisHooks(interact.DragHooks[float64]{
+							OnPreview: func(cur float64) {
+								applyCut(cur, false)
+							},
+							OnCommit: func(_, final float64) {
+								applyCut(final, true)
+							},
+							OnCancel: func(start float64) {
+								sig.Set(start)
+								applyCut(start, false)
+							},
+						}),
+					)
+				}
+			})
+		})
+	}
 }
 
 func absDiffString(a, b string) bool {

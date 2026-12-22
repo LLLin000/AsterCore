@@ -3,6 +3,7 @@ package asterdoc
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -790,6 +791,17 @@ func RemoveStepInSource(source, stepID string) (string, error) {
 	return working, nil
 }
 
+func stripModuleMetaKeys(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if k == "kind" || k == "id" || k == "schema" {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
 func cloneAnyMap(src map[string]any) map[string]any {
 	if src == nil {
 		return nil
@@ -872,7 +884,110 @@ func ApplyTimerActionInSource(source, stepID, timerID, action string, now time.T
 	curStatus := strings.ToLower(strings.TrimSpace(textValue(curData, "status")))
 	patch := map[string]any{}
 
-	switch strings.ToLower(strings.TrimSpace(action)) {
+	rawAction := strings.ToLower(strings.TrimSpace(action))
+	if verb, rest, hasColon := strings.Cut(rawAction, ":"); hasColon && IsProportionalTimelineTimer(curData) {
+		intervalID := strings.TrimSpace(rest)
+		var manualActualMin *float64
+		if idPart, valPart, hasVal := strings.Cut(rest, ":"); hasVal {
+			intervalID = strings.TrimSpace(idPart)
+			if f, fErr := strconv.ParseFloat(strings.TrimSpace(valPart), 64); fErr == nil && f >= 0 {
+				manualActualMin = &f
+			}
+		}
+		model := ParseProportionalTimelineFromTimer(curData, now)
+		foundIdx := -1
+		for i := range model.Intervals {
+			if strings.EqualFold(model.Intervals[i].ID, intervalID) {
+				foundIdx = i
+				break
+			}
+		}
+		if foundIdx < 0 {
+			return "", fmt.Errorf("timer %q interval %q not found", timerID, intervalID)
+		}
+		iv := &model.Intervals[foundIdx]
+		switch verb {
+		case "start":
+			iv.Status = "running"
+			iv.StartedAt = nowRFC
+			iv.CompletedAt = ""
+		case "pause":
+			if iv.Status == "running" {
+				iv.AccumulatedSec = RecoverLiveElapsedSec(iv.Status, iv.StartedAt, iv.AccumulatedSec, now)
+				iv.StartedAt = ""
+				iv.Status = "paused"
+			}
+		case "complete":
+			iv.AccumulatedSec = RecoverLiveElapsedSec(iv.Status, iv.StartedAt, iv.AccumulatedSec, now)
+			iv.StartedAt = ""
+			iv.CompletedAt = nowRFC
+			iv.Status = "completed"
+			if manualActualMin != nil {
+				v := *manualActualMin
+				iv.ActualMin = &v
+			} else if iv.ActualMin == nil {
+				v := float64(iv.AccumulatedSec) / 60.0
+				if v <= 0 {
+					v = iv.DurationMin
+				}
+				iv.ActualMin = &v
+			}
+		case "record_actual":
+			if manualActualMin != nil {
+				v := *manualActualMin
+				iv.ActualMin = &v
+				iv.Status = "completed"
+				iv.CompletedAt = nowRFC
+			}
+		case "reset":
+			iv.Status = "idle"
+			iv.StartedAt = ""
+			iv.CompletedAt = ""
+			iv.AccumulatedSec = 0
+			iv.ActualMin = nil
+		default:
+			return source, nil
+		}
+		serialized := SerializeProportionalTimelineToTimer(timerID, model.Title, model)
+		patch = stripModuleMetaKeys(serialized)
+		anyRunning, anyPaused, allCompleted := false, false, len(model.Intervals) > 0
+		for _, item := range model.Intervals {
+			switch item.Status {
+			case "running":
+				anyRunning = true
+				allCompleted = false
+			case "paused":
+				anyPaused = true
+				allCompleted = false
+			case "completed":
+			default:
+				allCompleted = false
+			}
+		}
+		switch {
+		case anyRunning:
+			patch["status"] = "running"
+			patch["started_at"] = nowRFC
+			patch["completed_at"] = nil
+		case anyPaused:
+			patch["status"] = "paused"
+			patch["started_at"] = nil
+		case allCompleted:
+			patch["status"] = "completed"
+			patch["completed_at"] = nowRFC
+			patch["started_at"] = nil
+		default:
+			patch["status"] = "idle"
+			patch["started_at"] = nil
+			patch["completed_at"] = nil
+		}
+		if topLevelModID != "" {
+			return doc.UpdateModule(topLevelModID, patch)
+		}
+		return UpdateStepBlockInSource(source, stepID, timerID, patch)
+	}
+
+	switch rawAction {
 	case "start":
 		if curStatus == "" || curStatus == "idle" {
 			handsOn, span, _, pRef, _ := resolveTimerBudget(doc, curData)
@@ -914,6 +1029,11 @@ func ApplyTimerActionInSource(source, stepID, timerID, action string, now time.T
 		}
 		patch["status"] = "completed"
 		patch["completed_at"] = nowRFC
+	case "reset":
+		patch["status"] = "idle"
+		patch["started_at"] = nil
+		patch["completed_at"] = nil
+		patch["elapsed_sec"] = 0
 	default:
 		return source, nil
 	}

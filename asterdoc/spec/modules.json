@@ -67,7 +67,10 @@
         {"name": "layers", "type": "object", "description": "统一多维属性图层映射（图层名 -> 孔位 -> 标注值），与 groups/factors 兼容共生"},
         {"name": "excluded_wells", "type": "string[]", "description": "可选异常或排空孔位坐标列表"},
         {"name": "pinned_wells", "type": "string[]", "description": "可选手工锁定保护孔位坐标列表"},
-        {"name": "exclude_reasons", "type": "object", "description": "可选异常孔位排除原因映射（孔位 -> 原因）"}
+        {"name": "exclude_reasons", "type": "object", "description": "可选异常孔位排除原因映射（孔位 -> 原因）"},
+        {"name": "fill_ops", "type": "object-list", "description": "Stratum-1 参数化规则列表（CAD 式有序特征树，驱动确定性物化）"},
+        {"name": "overrides", "type": "object-list", "description": "Stratum-2 孔位显式覆盖与锁定列表（优先级高于 fill_ops）"},
+        {"name": "cache_meta", "type": "object", "description": "Stratum-2 物化缓存元信息（engine_version / solver_digest / dirty）"}
       ],
       "outputs": [
         {"name": "rows", "type": "int", "origin": "view"},

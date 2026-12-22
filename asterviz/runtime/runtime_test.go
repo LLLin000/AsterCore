@@ -10,6 +10,7 @@ import (
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterCore/asterviz/ir"
 	"github.com/LLLin000/AsterCore/asterviz/registry"
+	"github.com/LLLin000/AsterCore/docengine"
 )
 
 func floatPtr(v float64) *float64 { return &v }
@@ -606,5 +607,95 @@ checks:
 	}
 	if err := ValidateActionPermission(ir.ActionDecl{ID: "a4", CmdName: "doc.append_note", Permission: "read_only"}); err == nil {
 		t.Fatalf("expected mutating command rejected under read_only")
+	}
+}
+
+func TestLiveDocAdapterReadWriteAndUndo(t *testing.T) {
+	src := `---
+asterml: "2.1"
+title: Live Adapter Test
+---
+
+` + "```asterlab" + `
+kind: param_table
+id: drug_params
+schema: 1
+rows:
+  - key: top_conc
+    value: 100
+    unit: uM
+` + "```" + `
+
+` + "```asterlab" + `
+kind: group_table
+id: gt_live
+schema: 1
+rows:
+  - id: tx_low
+    name: Low
+    role: treatment
+  - id: tx_high
+    name: High
+    role: treatment
+` + "```" + `
+
+` + "```asterlab" + `
+kind: plate
+id: p_dose
+schema: 1
+format: 12
+groups:
+  tx_low: [A1, A2]
+  tx_high: [A3, A4]
+roles:
+  A4: blank
+fill_ops:
+  - id: op1
+    kind: serial_dilution
+    wells: [A1, A2, A3]
+    layer: concentration
+    top_ref: $param.top_conc
+    factor: 2
+    unit: uM
+` + "```" + `
+`
+	eng, err := docengine.New(src)
+	if err != nil {
+		t.Fatalf("docengine.New: %v", err)
+	}
+	adapter := NewLiveDocAdapter(eng)
+
+	// Live scope_count(<g1,g2>) excludes blank A4.
+	if cnt, ok := adapter.ResolveDoc("p_dose", "scope_count(tx_low,tx_high)"); !ok || cnt != 3 {
+		t.Fatalf("scope_count = (%v, %v), want (3, true)", cnt, ok)
+	}
+	// Live param read.
+	if v, ok := adapter.ResolveDoc("param", "top_conc"); !ok || v != float64(100) {
+		t.Fatalf("param top_conc = (%v, %v), want (100, true)", v, ok)
+	}
+	// Live provenance read.
+	if p, ok := adapter.ResolveDoc("p_dose", "provenance.A2.concentration"); !ok || p.(asterdoc.CellProvenance).EffectiveVal != "50 uM" {
+		t.Fatalf("provenance.A2.concentration = (%+v, %v), want 50 uM", p, ok)
+	}
+	// Live WriteDoc routes through DocEngine.ApplyTx!
+	if err := adapter.WriteDoc("param", "top_conc", 50); err != nil {
+		t.Fatalf("live WriteDoc param failed: %v", err)
+	}
+	if v, ok := adapter.ResolveDoc("param", "top_conc"); !ok || v != float64(50) {
+		t.Fatalf("after WriteDoc param top_conc = (%v, %v), want (50, true)", v, ok)
+	}
+	if p, ok := adapter.ResolveDoc("p_dose", "provenance.A2.concentration"); !ok || p.(asterdoc.CellProvenance).EffectiveVal != "25 uM" {
+		t.Fatalf("after WriteDoc provenance.A2.concentration = (%+v, %v), want 25 uM", p, ok)
+	}
+	// Undo reverts live adapter view cleanly!
+	if _, err := eng.Undo(); err != nil {
+		t.Fatalf("eng.Undo: %v", err)
+	}
+	if v, ok := adapter.ResolveDoc("param", "top_conc"); !ok || v != float64(100) {
+		t.Fatalf("after Undo param top_conc = (%v, %v), want (100, true)", v, ok)
+	}
+	// Ledger remains immutable even with live DocEngine.
+	if err := adapter.WriteDoc("ledger", "status", "hacked"); !errors.Is(err, ErrDocReadOnly) {
+		t.Fatalf("expected ErrDocReadOnly for ledger, got %v", err)
 	}
 }

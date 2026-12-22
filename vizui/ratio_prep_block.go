@@ -8,6 +8,7 @@ import (
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterCore/scimath"
 	"github.com/LLLin000/AsterUI/geo"
+	"github.com/LLLin000/AsterUI/geo/interact"
 	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -54,6 +55,8 @@ type RatioPrepBlockState struct {
 	paramParseErr      string
 	manualParseErr     string
 	explicitParseErr   string
+	interactCtrl       *interact.SessionController
+	overfillSig        *ui.Signal[float64]
 }
 
 func NewRatioPrepBlockState(title, stockLabel, diluentLabel string, in scimath.RatioDilutionInput) *RatioPrepBlockState {
@@ -109,6 +112,10 @@ func (st *RatioPrepBlockState) ensureDrafts() {
 	if st.explicitWellsDraft == nil {
 		st.explicitWellsDraft = ui.NewSignal(formatWellCSV(st.TargetRef.ExplicitWells))
 	}
+	ensureInteractCtrl(&st.interactCtrl)
+	if st.overfillSig == nil {
+		st.overfillSig = ui.NewSignal(st.Input.OveragePct)
+	}
 }
 
 // SyncFromExternal updates drafts when external edits (Undo/Redo, YAML edits) occur.
@@ -125,6 +132,7 @@ func (st *RatioPrepBlockState) SyncFromExternal(in scimath.RatioDilutionInput) {
 	st.ratioDenomDraft.Set(formatFloatCleanZero(in.RatioDenom))
 	st.volTargetDraft.Set(formatFloatCleanZero(in.VolumePerTargetUL))
 	st.overageDraft.Set(formatFloatCleanZero(in.OveragePct))
+	st.overfillSig.Set(in.OveragePct)
 	if in.TargetCount > 0 {
 		st.manualCountDraft.Set(strconv.Itoa(in.TargetCount))
 	}
@@ -404,6 +412,7 @@ func renderRatioPrepCompact(tok tokens.Tokens, st *RatioPrepBlockState, mobile b
 					}
 					st.paramParseErr = ""
 					st.Input.OveragePct = val
+					st.overfillSig.Set(val)
 					bumpRev(st.Rev)
 					if st.OnChange != nil {
 						st.OnChange()
@@ -731,11 +740,61 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 				}
 				st.paramParseErr = ""
 				st.Input.OveragePct = val
+				st.overfillSig.Set(val)
 				bumpRev(st.Rev)
 				if st.OnChange != nil {
 					st.OnChange()
 				}
 			})
+		})
+	}
+
+	if density != "small" && !st.ReadOnly {
+		applyOverfill := func(pct float64, commit bool) {
+			if pct < 0 {
+				return
+			}
+			st.paramParseErr = ""
+			st.Input.OveragePct = pct
+			st.overageDraft.Set(formatFloatCleanZero(pct))
+			bumpRev(st.Rev)
+			if commit && st.OnChange != nil {
+				st.OnChange()
+			}
+		}
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(float32(tok.Spacing8)),
+		).Children(func() {
+			ui.Text("余量").Style(
+				s.FontSize(float32(tok.TextMeta)),
+				s.TextColor(tok.TextMuted),
+				s.SingleLine(true),
+				s.NoShrink(true),
+			)
+			interact.ScrubTrack(
+				tok,
+				st.overfillSig,
+				interact.WithScrubTrackLabel("配制余量"),
+				interact.WithScrubTrackMode(interact.ScrubTrackOverfill),
+				interact.WithScrubTrackSize(0, float32(tok.Spacing16)),
+				interact.WithScrubTrackConstraint(OverfillScrubConstraintFor(st.Input.OveragePct, st.ReadOnly)),
+				interact.WithScrubTrackController(ensureInteractCtrl(&st.interactCtrl)),
+				interact.WithScrubTrackValueLabel(true),
+				interact.WithScrubTrackHooks(interact.DragHooks[float64]{
+					OnPreview: func(cur float64) {
+						applyOverfill(cur, false)
+					},
+					OnCommit: func(_, final float64) {
+						applyOverfill(final, true)
+					},
+					OnCancel: func(start float64) {
+						st.overfillSig.Set(start)
+						applyOverfill(start, false)
+					},
+				}),
+			)
 		})
 	}
 

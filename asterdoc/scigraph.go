@@ -170,6 +170,9 @@ type SciGraph struct {
 	Reagents                     []SciReagent
 	Anchors                      []SciAnchor
 	CalcOutputs                  []SciCalcOutput
+	CalcCycleErrors              []string
+	ParamVars                    map[string]float64
+	ParamUnits                   map[string]string
 	Allocations                  []SciAllocationMatrix
 	Modules                      []SciModuleNode
 	Outline                      []*OutlineNode
@@ -1239,23 +1242,25 @@ func harvestProseReagents(src string, g *SciGraph) {
 	}
 }
 
-func populateCalcOutputsDAG(doc *Document, g *SciGraph) {
-	if doc == nil || g == nil {
+// populatePlateVarsFromSciGraph populates canonical plate and group well-count variables
+// from compiled SciGraph containers. Both blank-role wells and excluded_wells are excluded
+// consistently for plate_sample_wells and group_*_wells; plate_wells reflects TotalWells.
+func populatePlateVarsFromSciGraph(g *SciGraph, vars map[string]float64, varUnits map[string]string) {
+	if g == nil {
 		return
 	}
-	baseVars := map[string]float64{}
-	baseUnits := map[string]string{}
 	if pl := g.PrimaryPlate(); pl != nil && pl.Assigned {
 		if pl.SampleWells > 0 {
-			baseVars["plate_sample_wells"] = float64(pl.SampleWells)
-			baseUnits["plate_sample_wells"] = "孔"
+			vars["plate_sample_wells"] = float64(pl.SampleWells)
+			varUnits["plate_sample_wells"] = "孔"
 		}
-		baseVars["plate_blank_wells"] = float64(pl.BlankWells)
-		baseUnits["plate_blank_wells"] = "孔"
-		if pl.TotalWells > 0 {
-			baseVars["plate_wells"] = float64(pl.TotalWells)
-			baseVars["n_wells"] = float64(pl.TotalWells)
-			baseUnits["plate_wells"] = "孔"
+		vars["plate_blank_wells"] = float64(pl.BlankWells)
+		varUnits["plate_blank_wells"] = "孔"
+		if activeTotal := pl.SampleWells + pl.BlankWells; activeTotal > 0 {
+			vars["plate_wells"] = float64(activeTotal)
+			vars["n_wells"] = float64(activeTotal)
+			varUnits["plate_wells"] = "孔"
+			varUnits["n_wells"] = "孔"
 		}
 		for gk, ws := range pl.GroupWells {
 			active := 0
@@ -1264,25 +1269,260 @@ func populateCalcOutputsDAG(doc *Document, g *SciGraph) {
 					active++
 				}
 			}
-			baseVars["group_"+sanitizeCalcVar(gk)+"_wells"] = float64(active)
-			baseUnits["group_"+sanitizeCalcVar(gk)+"_wells"] = "孔"
+			vars["group_"+sanitizeCalcVar(gk)+"_wells"] = float64(active)
+			varUnits["group_"+sanitizeCalcVar(gk)+"_wells"] = "孔"
 		}
 	}
 	if allSW := g.AllSampleWells(); allSW > 0 {
-		baseVars["plate_all_sample_wells"] = float64(allSW)
-		baseUnits["plate_all_sample_wells"] = "孔"
+		vars["plate_all_sample_wells"] = float64(allSW)
+		varUnits["plate_all_sample_wells"] = "孔"
 	}
 	for _, c := range g.Containers {
 		if !c.Assigned {
 			continue
 		}
 		cid := sanitizeCalcVar(c.ID)
-		baseVars["plate_"+cid+"_sample_wells"] = float64(c.SampleWells)
-		baseVars["plate_"+cid+"_wells"] = float64(c.TotalWells)
-		baseVars["plate_"+cid+"_blank_wells"] = float64(c.BlankWells)
-		baseUnits["plate_"+cid+"_sample_wells"] = "孔"
+		vars["plate_"+cid+"_sample_wells"] = float64(c.SampleWells)
+		vars["plate_"+cid+"_wells"] = float64(c.TotalWells)
+		vars["plate_"+cid+"_blank_wells"] = float64(c.BlankWells)
+		varUnits["plate_"+cid+"_sample_wells"] = "孔"
+		varUnits["plate_"+cid+"_wells"] = "孔"
+		varUnits["plate_"+cid+"_blank_wells"] = "孔"
+		for gk, ws := range c.GroupWells {
+			active := 0
+			for _, w := range ws {
+				if !c.BlankSet[w] && !c.ExcludedSet[w] {
+					active++
+				}
+			}
+			key := "plate_" + cid + "_group_" + sanitizeCalcVar(gk) + "_wells"
+			vars[key] = float64(active)
+			varUnits[key] = "孔"
+		}
 	}
-	for _, m := range doc.Modules {
+}
+
+var rePlateGroupWellsRef = regexp.MustCompile(`@plate\.([A-Za-z0-9_-]+)\.group_wells\(([^)]*)\)`)
+
+// ResolvePlateGroupWellsCount returns the live count of unique non-blank, non-excluded
+// wells on plateID belonging to any group in groupIDs.
+func (g *SciGraph) ResolvePlateGroupWellsCount(plateID string, groupIDs []string) (int, bool) {
+	if g == nil || strings.TrimSpace(plateID) == "" || len(groupIDs) == 0 {
+		return 0, false
+	}
+	var cont *SciContainer
+	wantPlate := strings.TrimSpace(plateID)
+	for i := range g.Containers {
+		if g.Containers[i].ID == wantPlate || sanitizeCalcVar(g.Containers[i].ID) == sanitizeCalcVar(wantPlate) {
+			cont = &g.Containers[i]
+			break
+		}
+	}
+	if cont == nil {
+		return 0, false
+	}
+	seen := make(map[string]bool)
+	for _, gid := range groupIDs {
+		tg := strings.TrimSpace(gid)
+		if tg == "" {
+			continue
+		}
+		for _, w := range cont.GroupWells[tg] {
+			uw := strings.ToUpper(strings.TrimSpace(w))
+			if uw == "" || cont.BlankSet[uw] || cont.ExcludedSet[uw] {
+				continue
+			}
+			seen[uw] = true
+		}
+	}
+	return len(seen), true
+}
+
+func plateGroupWellsVarKey(plateID string, groupIDs []string) string {
+	clean := make([]string, 0, len(groupIDs))
+	seen := make(map[string]bool, len(groupIDs))
+	for _, g := range groupIDs {
+		sg := sanitizeCalcVar(g)
+		if sg != "" && !seen[sg] {
+			seen[sg] = true
+			clean = append(clean, sg)
+		}
+	}
+	sort.Strings(clean)
+	return "plate_" + sanitizeCalcVar(plateID) + "_group_wells_" + strings.Join(clean, "_")
+}
+
+func resolveDynamicPlateGroupRefs(g *SciGraph, expr string, vars map[string]float64, varUnits map[string]string) {
+	if g == nil || !strings.Contains(expr, ".group_wells(") {
+		return
+	}
+	matches := rePlateGroupWellsRef.FindAllStringSubmatch(expr, -1)
+	for _, m := range matches {
+		if len(m) < 3 {
+			continue
+		}
+		pid := m[1]
+		parts := strings.Split(m[2], ",")
+		var groups []string
+		for _, p := range parts {
+			if tg := strings.TrimSpace(p); tg != "" {
+				groups = append(groups, tg)
+			}
+		}
+		if len(groups) == 0 {
+			continue
+		}
+		if cnt, ok := g.ResolvePlateGroupWellsCount(pid, groups); ok {
+			key := plateGroupWellsVarKey(pid, groups)
+			vars[key] = float64(cnt)
+			if varUnits != nil {
+				varUnits[key] = "孔"
+			}
+		}
+	}
+}
+
+var reCalcRefModule = regexp.MustCompile(`@calc\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_]+)`)
+
+func extractCalcRefModuleIDs(raw string) []string {
+	matches := reCalcRefModule.FindAllStringSubmatch(raw, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		if len(m) >= 2 && m[1] != "" {
+			out = append(out, m[1])
+		}
+	}
+	return out
+}
+
+// topologicalOrderCalculators orders calculator module IDs via deterministic Kahn's algorithm.
+// Any calculators participating in or blocked by a cycle are omitted from order and the exact
+// closed cycle paths are returned in cycles (e.g. "calc_b -> calc_a -> calc_b").
+func topologicalOrderCalculators(ids []string, deps map[string]map[string]bool) (order []string, cycles []string) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	sortedIDs := append([]string(nil), ids...)
+	sort.Strings(sortedIDs)
+
+	inDegree := make(map[string]int, len(sortedIDs))
+	adj := make(map[string][]string, len(sortedIDs))
+	for _, u := range sortedIDs {
+		inDegree[u] = len(deps[u])
+		for v := range deps[u] {
+			adj[v] = append(adj[v], u)
+		}
+	}
+	for _, v := range sortedIDs {
+		sort.Strings(adj[v])
+	}
+
+	var queue []string
+	for _, id := range sortedIDs {
+		if inDegree[id] == 0 {
+			queue = append(queue, id)
+		}
+	}
+	sort.Strings(queue)
+
+	order = make([]string, 0, len(sortedIDs))
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		order = append(order, cur)
+		inserted := false
+		for _, next := range adj[cur] {
+			inDegree[next]--
+			if inDegree[next] == 0 {
+				queue = append(queue, next)
+				inserted = true
+			}
+		}
+		if inserted {
+			sort.Strings(queue)
+		}
+	}
+
+	if len(order) != len(sortedIDs) {
+		cyc := findCalcCycle(sortedIDs, deps, inDegree)
+		if len(cyc) > 0 {
+			cycles = append(cycles, fmt.Sprintf("calculator dependency cycle detected: %s", strings.Join(cyc, " -> ")))
+		}
+	}
+	return order, cycles
+}
+
+// findCalcCycle runs deterministic 3-color DFS over remaining Kahn nodes to extract an exact cycle path.
+func findCalcCycle(sortedIDs []string, deps map[string]map[string]bool, inDegree map[string]int) []string {
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
+	color := make(map[string]int, len(sortedIDs))
+	var stack []string
+	posInStack := make(map[string]int, len(sortedIDs))
+
+	var dfs func(u string) []string
+	dfs = func(u string) []string {
+		color[u] = visiting
+		posInStack[u] = len(stack)
+		stack = append(stack, u)
+
+		targets := make([]string, 0, len(deps[u]))
+		for dep := range deps[u] {
+			if inDegree[dep] > 0 {
+				targets = append(targets, dep)
+			}
+		}
+		sort.Strings(targets)
+
+		for _, v := range targets {
+			switch color[v] {
+			case visiting:
+				start := posInStack[v]
+				cyc := make([]string, 0, len(stack)-start+1)
+				cyc = append(cyc, stack[start:]...)
+				cyc = append(cyc, v)
+				return cyc
+			case unvisited:
+				if cyc := dfs(v); len(cyc) > 0 {
+					return cyc
+				}
+			}
+		}
+		stack = stack[:len(stack)-1]
+		delete(posInStack, u)
+		color[u] = visited
+		return nil
+	}
+
+	for _, id := range sortedIDs {
+		if inDegree[id] > 0 && color[id] == unvisited {
+			if cyc := dfs(id); len(cyc) > 0 {
+				return cyc
+			}
+		}
+	}
+	return nil
+}
+
+func populateCalcOutputsDAG(doc *Document, g *SciGraph) {
+	if doc == nil || g == nil {
+		return
+	}
+	baseVars := map[string]float64{}
+	baseUnits := map[string]string{}
+	populatePlateVarsFromSciGraph(g, baseVars, baseUnits)
+
+	// Flatten ALL modules including nested step@1.blocks[] so inline params & calculators participate in the DAG.
+	flat, _ := flattenModules(doc.Modules)
+	paramVars := map[string]float64{}
+	paramUnits := map[string]string{}
+	for _, m := range flat {
 		if m.Kind == "param_table" {
 			for _, rm := range mapSlice(m.Data["rows"]) {
 				k := strings.TrimSpace(textValue(rm, "key"))
@@ -1293,26 +1533,80 @@ func populateCalcOutputsDAG(doc *Document, g *SciGraph) {
 				if n, ok := numericValue(rm["value"]); ok {
 					baseVars[k] = n
 					baseVars["param_"+k] = n
+					paramVars[k] = n
+					paramVars["param_"+k] = n
 					if u != "" {
 						baseUnits[k] = u
 						baseUnits["param_"+k] = u
+						paramUnits[k] = u
+						paramUnits["param_"+k] = u
 					}
 				}
 				if act, ok := numericValue(rm["actual"]); ok {
 					baseVars[k] = act
 					baseVars["param_"+k] = act
+					paramVars[k] = act
+					paramVars["param_"+k] = act
 					if u != "" {
 						baseUnits[k] = u
 						baseUnits["param_"+k] = u
+						paramUnits[k] = u
+						paramUnits["param_"+k] = u
 					}
 				}
 			}
 		}
 	}
-	for _, m := range doc.Modules {
-		if m.Kind != "calculator" {
+	g.ParamVars = paramVars
+	g.ParamUnits = paramUnits
+
+	calcByID := map[string]Module{}
+	idBySafe := map[string]string{}
+	var calcIDs []string
+	for _, m := range flat {
+		if m.Kind != "calculator" || strings.TrimSpace(m.ID) == "" {
 			continue
 		}
+		if len(mapSlice(m.Data["rows"])) == 0 {
+			continue
+		}
+		if _, exists := calcByID[m.ID]; exists {
+			continue
+		}
+		calcByID[m.ID] = m
+		idBySafe[sanitizeCalcVar(m.ID)] = m.ID
+		calcIDs = append(calcIDs, m.ID)
+	}
+	if len(calcIDs) == 0 {
+		return
+	}
+
+	// Build exact dependency graph over @calc.<id>.<key> references.
+	deps := make(map[string]map[string]bool, len(calcIDs))
+	for _, id := range calcIDs {
+		m := calcByID[id]
+		set := map[string]bool{}
+		for _, rm := range mapSlice(m.Data["rows"]) {
+			for _, field := range []string{textValue(rm, "formula"), fmt.Sprintf("%v", rm["value"])} {
+				for _, refID := range extractCalcRefModuleIDs(field) {
+					if _, ok := calcByID[refID]; ok {
+						set[refID] = true
+					} else if canon, ok := idBySafe[sanitizeCalcVar(refID)]; ok {
+						set[canon] = true
+					}
+				}
+			}
+		}
+		deps[id] = set
+	}
+
+	order, cycles := topologicalOrderCalculators(calcIDs, deps)
+	if len(cycles) > 0 {
+		g.CalcCycleErrors = append(g.CalcCycleErrors, cycles...)
+	}
+
+	for _, id := range order {
+		m := calcByID[id]
 		rows := mapSlice(m.Data["rows"])
 		if len(rows) == 0 {
 			continue
@@ -1333,6 +1627,7 @@ func populateCalcOutputsDAG(doc *Document, g *SciGraph) {
 			if formula == "" {
 				valStr := strings.TrimSpace(fmt.Sprintf("%v", rm["value"]))
 				if strings.HasPrefix(valStr, "@") {
+					resolveDynamicPlateGroupRefs(g, valStr, localVars, baseUnits)
 					exp := expandCalcFormulaRefs(valStr)
 					if v, exists := localVars[exp]; exists {
 						if fromU := baseUnits[exp]; fromU != "" && unit != "" {
@@ -1348,6 +1643,7 @@ func populateCalcOutputsDAG(doc *Document, g *SciGraph) {
 					val, ok = numericValue(rm["value"])
 				}
 			} else {
+				resolveDynamicPlateGroupRefs(g, formula, localVars, baseUnits)
 				if v, err := EvalFormula(expandCalcFormulaRefs(formula), localVars); err == nil {
 					val, ok = v, true
 				}

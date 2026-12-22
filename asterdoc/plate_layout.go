@@ -1,6 +1,8 @@
 package asterdoc
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -329,9 +331,124 @@ func PlateHasRecordedData(doc *Document, p *Plate) (bool, string) {
 	return false, ""
 }
 
+// PlateToCoreWellStates converts a Plate into PlateWellState slices
+// preserving each well's group, role, and pinned lock state (including Stratum-2 pinned overrides).
+func PlateToCoreWellStates(p *Plate) []PlateWellState {
+	if p == nil {
+		return nil
+	}
+	pinned := p.EffectivePinnedWellSet()
+	byWell := map[string]PlateWellState{}
+	for w, gid := range p.WellGroups() {
+		uw := strings.ToUpper(strings.TrimSpace(w))
+		if uw == "" {
+			continue
+		}
+		roleVal := strings.ToLower(strings.TrimSpace(p.Roles[uw]))
+		switch roleVal {
+		case "", "sample":
+			roleVal = "treatment"
+		case "vehicle":
+			roleVal = "control"
+		}
+		byWell[uw] = PlateWellState{
+			Well:    uw,
+			GroupID: gid,
+			Role:    roleVal,
+			Pinned:  pinned[uw],
+		}
+	}
+	for w, rv := range p.Roles {
+		uw := strings.ToUpper(strings.TrimSpace(w))
+		if uw == "" {
+			continue
+		}
+		cur := byWell[uw]
+		cur.Well = uw
+		if cur.Role == "" {
+			cur.Role = rv
+		}
+		cur.Pinned = cur.Pinned || pinned[uw]
+		byWell[uw] = cur
+	}
+	for uw := range pinned {
+		cur, ok := byWell[uw]
+		if !ok {
+			cur = PlateWellState{Well: uw, Pinned: true}
+		} else {
+			cur.Pinned = true
+		}
+		byWell[uw] = cur
+	}
+	attachLayerMap := func(src map[string]map[string]string) {
+		for layerName, lm := range src {
+			for w, val := range lm {
+				uw := strings.ToUpper(strings.TrimSpace(w))
+				if uw == "" {
+					continue
+				}
+				cur, exists := byWell[uw]
+				if !exists {
+					continue
+				}
+				if cur.Layers == nil {
+					cur.Layers = map[string]string{}
+				}
+				if _, has := cur.Layers[layerName]; !has {
+					cur.Layers[layerName] = val
+				}
+				byWell[uw] = cur
+			}
+		}
+	}
+	attachLayerMap(p.Layers)
+	attachLayerMap(p.Factors)
+	keys := make([]string, 0, len(byWell))
+	for k := range byWell {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]PlateWellState, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, byWell[k])
+	}
+	return out
+}
+
+// CoreRolesToLocalPlateRoles maps protected layout role names back to plate@1 role enums,
+// preserving existing custom role assignments on untouched wells.
+func CoreRolesToLocalPlateRoles(coreRoles, prevRoles map[string]string) map[string]string {
+	out := map[string]string{}
+	for w, r := range coreRoles {
+		uw := strings.ToUpper(strings.TrimSpace(w))
+		if uw == "" {
+			continue
+		}
+		if prev := strings.TrimSpace(prevRoles[uw]); prev != "" {
+			out[uw] = prev
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(r)) {
+		case "blank", "edge_pbs":
+			out[uw] = "blank"
+		case "control", "vehicle":
+			out[uw] = "vehicle"
+		case "positive_control", "negative_control", "standard", "ntc", "sample":
+			out[uw] = strings.ToLower(strings.TrimSpace(r))
+		case "treatment":
+			out[uw] = "sample"
+		}
+	}
+	return out
+}
+
+func coreRolesToLocalPlateRoles(coreRoles, prevRoles map[string]string) map[string]string {
+	return CoreRolesToLocalPlateRoles(coreRoles, prevRoles)
+}
+
 // RelayoutExistingPlate deterministically re-arranges an existing plate@1's groups in row-major
-// or col-major order with optional edge-blank protection. It NEVER silently drops wells or
-// mutates a plate that already holds recorded experimental observations/photos.
+// or col-major order with optional edge-blank protection while strictly keeping pinned wells untouched
+// and avoiding double-allocation of already pinned group wells.
 func RelayoutExistingPlate(doc *Document, p *Plate, dir PlateLayoutDirection, edgeBlank bool) (groups map[string][]string, roles map[string]string, overflow int, err error) {
 	if p == nil {
 		return nil, nil, 0, fmt.Errorf("未找到孔板")
@@ -399,6 +516,31 @@ func RelayoutExistingPlate(doc *Document, p *Plate, dir PlateLayoutDirection, ed
 		}
 	}
 
+	if len(p.EffectivePinnedWellSet()) > 0 {
+		var pins []PlateWellState
+		for _, ws := range PlateToCoreWellStates(p) {
+			if ws.Pinned {
+				pins = append(pins, ws)
+			}
+		}
+		cRes, diff := ComputeProtectedPlateLayout(ProtectedPlateSpec{
+			Format:        p.Format,
+			Groups:        specs,
+			Direction:     dir,
+			EdgeBlank:     edgeBlank,
+			PinnedWells:   pins,
+			PreviousWells: PlateToCoreWellStates(p),
+		})
+		if diff.HasConflict && len(diff.UnplacedByGroup) > 0 {
+			unplaced := 0
+			for _, n := range diff.UnplacedByGroup {
+				unplaced += n
+			}
+			return nil, nil, unplaced, fmt.Errorf("锁定孔位保护排版冲突：%s", diff.Summary)
+		}
+		return cRes.Groups, coreRolesToLocalPlateRoles(cRes.Roles, p.Roles), 0, nil
+	}
+
 	plan := ComputePlateLayout(PlateLayoutSpec{
 		Format:       p.Format,
 		Groups:       specs,
@@ -410,4 +552,234 @@ func RelayoutExistingPlate(doc *Document, p *Plate, dir PlateLayoutDirection, ed
 		return nil, nil, 0, fmt.Errorf("排版结果为空")
 	}
 	return plan.Plates[0].Groups, plan.Plates[0].Roles, 0, nil
+}
+
+// PreservePinnedAndAssignSampleIDs preserves custom samples/replicates on pinned wells
+// untouched while assigning non-colliding sample & replicate numbers to remaining wells.
+func PreservePinnedAndAssignSampleIDs(p *Plate, docGroups []GroupInfo, resGroups map[string][]string) (map[string]string, map[string]int) {
+	samples := map[string]string{}
+	replicates := map[string]int{}
+	if p == nil {
+		return samples, replicates
+	}
+	pinnedSet := p.EffectivePinnedWellSet()
+	techByGroup := map[string]int{}
+	for _, g := range docGroups {
+		t := g.TechnicalRepeats
+		if t <= 0 {
+			t = 3
+		}
+		techByGroup[g.ID] = t
+	}
+	pinnedCounts := map[string]map[string]int{}
+	usedReps := map[string]map[string]map[int]bool{}
+	pinnedUnitOrder := map[string][]string{}
+	for gid, ws := range resGroups {
+		pinnedCounts[gid] = map[string]int{}
+		usedReps[gid] = map[string]map[int]bool{}
+		for _, rawW := range ws {
+			w := strings.ToUpper(strings.TrimSpace(rawW))
+			if !pinnedSet[w] {
+				continue
+			}
+			sid := strings.TrimSpace(p.Samples[w])
+			if sid != "" {
+				samples[w] = sid
+			}
+			rep := p.Replicates[w]
+			if rep > 0 {
+				replicates[w] = rep
+				if sid != "" && sid != gid {
+					if usedReps[gid][sid] == nil {
+						usedReps[gid][sid] = map[int]bool{}
+					}
+					usedReps[gid][sid][rep] = true
+				}
+			}
+			if sid != "" && sid != gid {
+				if pinnedCounts[gid][sid] == 0 {
+					pinnedUnitOrder[gid] = append(pinnedUnitOrder[gid], sid)
+				}
+				pinnedCounts[gid][sid]++
+			}
+		}
+	}
+	lowestUnusedRep := func(gid, sid string) int {
+		for r := 1; ; r++ {
+			if !usedReps[gid][sid][r] {
+				return r
+			}
+		}
+	}
+	for gid, ws := range resGroups {
+		tech := techByGroup[gid]
+		if tech <= 0 {
+			tech = 3
+		}
+		var queue []string
+		for _, rawW := range ws {
+			w := strings.ToUpper(strings.TrimSpace(rawW))
+			if w == "" || pinnedSet[w] {
+				continue
+			}
+			queue = append(queue, w)
+		}
+		claimed := map[string]bool{}
+		for _, sid := range pinnedUnitOrder[gid] {
+			claimed[sid] = true
+		}
+		for _, sid := range pinnedUnitOrder[gid] {
+			for pinnedCounts[gid][sid] < tech && len(queue) > 0 {
+				w := queue[0]
+				queue = queue[1:]
+				rep := lowestUnusedRep(gid, sid)
+				if usedReps[gid][sid] == nil {
+					usedReps[gid][sid] = map[int]bool{}
+				}
+				usedReps[gid][sid][rep] = true
+				samples[w] = sid
+				replicates[w] = rep
+				pinnedCounts[gid][sid]++
+			}
+		}
+		for len(queue) > 0 {
+			bioIdx := 1
+			var cand string
+			for {
+				cand = fmt.Sprintf("%s-%d", gid, bioIdx)
+				if !claimed[cand] {
+					break
+				}
+				bioIdx++
+			}
+			claimed[cand] = true
+			for k := 0; k < tech && len(queue) > 0; k++ {
+				w := queue[0]
+				queue = queue[1:]
+				rep := lowestUnusedRep(gid, cand)
+				if usedReps[gid][cand] == nil {
+					usedReps[gid][cand] = map[int]bool{}
+				}
+				usedReps[gid][cand][rep] = true
+				samples[w] = cand
+				replicates[w] = rep
+				pinnedCounts[gid][cand]++
+			}
+		}
+	}
+	return samples, replicates
+}
+
+// RelayoutExistingPlateWithDiff computes a protected relayout patch together with an
+// authoritative LayoutDiffPreview while strictly preserving pinned wells' samples, replicates, and roles.
+func RelayoutExistingPlateWithDiff(doc *Document, p *Plate, dir PlateLayoutDirection, edgeBlank bool) (map[string]any, *LayoutDiffPreview, error) {
+	if p == nil {
+		return nil, nil, fmt.Errorf("未找到孔板")
+	}
+	if hasRec, reason := PlateHasRecordedData(doc, p); hasRec {
+		return nil, nil, fmt.Errorf("无法自动重排：%s，为避免历史数据归组错乱已锁定孔位；请先清空记录或新建孔板", reason)
+	}
+	geom, ok := geometryForPlate(p.Format, p.Topology, p.Rows, p.Columns)
+	if !ok {
+		return nil, nil, fmt.Errorf("不支持的孔板规格 %d", p.Format)
+	}
+	var groupOrder []string
+	seen := map[string]bool{}
+	if doc != nil {
+		for _, g := range doc.GroupList() {
+			if len(p.Groups[g.ID]) > 0 && !seen[g.ID] {
+				groupOrder = append(groupOrder, g.ID)
+				seen[g.ID] = true
+			}
+		}
+	}
+	var rest []string
+	for gid := range p.Groups {
+		if !seen[gid] {
+			rest = append(rest, gid)
+		}
+	}
+	sort.Strings(rest)
+	groupOrder = append(groupOrder, rest...)
+
+	var coreGroups []PlateLayoutGroupSpec
+	totalSample := 0
+	for _, gid := range groupOrder {
+		ws := p.Groups[gid]
+		if len(ws) == 0 {
+			continue
+		}
+		allBlank := true
+		for _, w := range ws {
+			if !strings.EqualFold(p.Roles[strings.ToUpper(w)], "blank") {
+				allBlank = false
+				break
+			}
+		}
+		role := "treatment"
+		if allBlank {
+			role = "blank"
+		} else {
+			totalSample += len(ws)
+		}
+		coreGroups = append(coreGroups, PlateLayoutGroupSpec{
+			ID: gid, Name: gid, Role: role, Replicates: len(ws),
+		})
+	}
+	if edgeBlank {
+		edgeSet := edgeBlankWellSet(geom)
+		usable := geom.Rows*geom.Columns - len(edgeSet)
+		if len(edgeSet) == 0 {
+			return nil, nil, fmt.Errorf("%d 孔板规格不支持外周留空", p.Format)
+		}
+		if totalSample > usable {
+			return nil, nil, fmt.Errorf("外周留空后仅剩 %d 可用孔，当前实验组需 %d 孔（超出 %d 孔）", usable, totalSample, totalSample-usable)
+		}
+	}
+	var pins []PlateWellState
+	for _, ws := range PlateToCoreWellStates(p) {
+		if ws.Pinned {
+			pins = append(pins, ws)
+		}
+	}
+	cRes, diff := ComputeProtectedPlateLayout(ProtectedPlateSpec{
+		Format:        p.Format,
+		Groups:        coreGroups,
+		Direction:     dir,
+		EdgeBlank:     edgeBlank,
+		PinnedWells:   pins,
+		PreviousWells: PlateToCoreWellStates(p),
+	})
+	var docGroups []GroupInfo
+	if doc != nil {
+		docGroups = doc.GroupList()
+	}
+	samples, replicates := PreservePinnedAndAssignSampleIDs(p, docGroups, cRes.Groups)
+	pinnedList := normalizeWellList(p.PinnedWells)
+	patch := map[string]any{
+		"groups":       cRes.Groups,
+		"roles":        coreRolesToLocalPlateRoles(cRes.Roles, p.Roles),
+		"pinned_wells": pinnedList,
+		"samples":      samples,
+		"replicates":   replicates,
+	}
+	return patch, &diff, nil
+}
+
+// SourceSHA256Hex returns the canonical SHA-256 hex digest of an AsterML document source string.
+func SourceSHA256Hex(src string) string {
+	sum := sha256.Sum256([]byte(src))
+	return hex.EncodeToString(sum[:])
+}
+
+// ApplyStagedPlateLayoutPatch verifies that doc has not diverged since the LayoutDiffPreview
+// was computed and applies patch to plateID; returns an explicit error on stale previews.
+func ApplyStagedPlateLayoutPatch(doc *Document, plateID, expectedSourceHash string, patch map[string]any) (string, error) {
+	if doc == nil {
+		return "", fmt.Errorf("文档不可用，无法应用排布")
+	}
+	if strings.TrimSpace(expectedSourceHash) != "" && SourceSHA256Hex(doc.Source) != expectedSourceHash {
+		return "", fmt.Errorf("文档已变更，原排布预览已过期，请重新预览后确认")
+	}
+	return doc.UpdateModule(plateID, patch)
 }

@@ -2,6 +2,7 @@ package scimath
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"reflect"
 	"strings"
@@ -304,5 +305,91 @@ func TestReactiveExprBudgets(t *testing.T) {
 	tooManyNodes := strings.Repeat("1+", 64) + "1"
 	if _, err := EvalReactive(tooManyNodes, nil); err == nil || !strings.Contains(err.Error(), "MaxReactiveExprNodes") {
 		t.Fatalf("expected MaxReactiveExprNodes error, got %v", err)
+	}
+}
+
+func TestEvalReactiveWhitelistedFunctionsAndSolvers(t *testing.T) {
+	tests := []struct {
+		expr string
+		env  map[string]any
+		want float64
+	}{
+		{"min(5, 2, 9, 3)", nil, 2},
+		{"max(5, 2, 9, 3)", nil, 9},
+		{"clamp(15, 0, 10)", nil, 10},
+		{"clamp(-3, 0, 10)", nil, 0},
+		{"abs(-4.5)", nil, 4.5},
+		{"round(2.6)", nil, 3},
+		{"floor(2.9)", nil, 2},
+		{"ceil(2.1)", nil, 3},
+		{"sqrt(16)", nil, 4},
+		{"log10(1000)", nil, 3},
+		{"pow(2, 5)", nil, 32},
+		{"scimath.dilution_v1($c1, $c2, $v2)", map[string]any{"$c1": 1000, "$c2": 50, "$v2": 200}, 10},
+		{"scimath.dilution_c2(100, 20, 200)", nil, 10},
+		{"scimath.molarity_mm(58.44, 58.44, 100)", nil, 10},
+		{"scimath.mass_mg(10, 58.44, 100)", nil, 58.44},
+		{"scimath.serial_top_stock(100, 200, 2, 4, 100, 1, 20)", nil, ComputeSerialDilution(SerialDilutionInput{
+			TopConc: 100, DilutionFactor: 2, Steps: 4, TargetStepVolumeUL: 100, DeadVolumeUL: 20, Replicates: 1, Mode: "minimal_waste",
+		}).InitialStockNeededUL},
+		{"scimath.seeding_stock_ul(10000, 12, 10, 1000000)", nil, 132},
+	}
+	for _, tc := range tests {
+		got, err := EvalReactive(tc.expr, tc.env)
+		if err != nil {
+			t.Fatalf("EvalReactive(%q) failed: %v", tc.expr, err)
+		}
+		f, ok := got.(float64)
+		if !ok || math.Abs(f-tc.want) > 1e-6 {
+			t.Fatalf("EvalReactive(%q) = %#v, want %v", tc.expr, got, tc.want)
+		}
+	}
+
+	// Custom stock_conc != top_conc * df scales accurately via solute conservation.
+	gotStock, err := EvalReactive("scimath.serial_top_stock(100, 1000, 2, 4, 100, 1, 20)", nil)
+	if err != nil {
+		t.Fatalf("serial_top_stock scaled failed: %v", err)
+	}
+	sd := ComputeSerialDilution(SerialDilutionInput{
+		TopConc: 100, DilutionFactor: 2, Steps: 4, TargetStepVolumeUL: 100, DeadVolumeUL: 20, Replicates: 1, Mode: "minimal_waste",
+	})
+	wantScaled := (100.0 * sd.Steps[0].TotalMixUL) / 1000.0
+	if math.Abs(gotStock.(float64)-wantScaled) > 1e-6 {
+		t.Fatalf("serial_top_stock scaled = %v, want %v", gotStock, wantScaled)
+	}
+
+	// ExtractReactiveRefs walks into function arguments.
+	refs, err := ExtractReactiveRefs("scimath.dilution_v1($param.c1, $param.c2, max($state.v2, 100))")
+	if err != nil {
+		t.Fatalf("ExtractReactiveRefs call failed: %v", err)
+	}
+	wantRefs := []string{"$param.c1", "$param.c2", "$state.v2"}
+	if !reflect.DeepEqual(refs, wantRefs) {
+		t.Fatalf("ExtractReactiveRefs = %v, want %v", refs, wantRefs)
+	}
+
+	// Unknown / disallowed functions MUST return ErrUnknownReactiveFunc.
+	for _, bad := range []string{"eval('1+1')", "os.exit(1)", "scimath.hack(1)", "unknown_fn(1, 2)"} {
+		_, err := EvalReactive(bad, nil)
+		if !errors.Is(err, ErrUnknownReactiveFunc) {
+			t.Fatalf("EvalReactive(%q) err = %v, want ErrUnknownReactiveFunc", bad, err)
+		}
+	}
+
+	// Domain validation errors.
+	for _, bad := range []string{
+		"scimath.dilution_v1(0, 10, 100)",
+		"scimath.dilution_v1(10, 20, 100)",
+		"scimath.dilution_c2(10, 200, 100)",
+		"scimath.molarity_mm(10, 0, 100)",
+		"sqrt(-1)",
+		"log10(0)",
+		"min()",
+		"clamp(1, 5, 2)",
+		"scimath.seeding_stock_ul(10000, 12.5, 10, 1000000)",
+	} {
+		if _, err := EvalReactive(bad, nil); err == nil {
+			t.Fatalf("expected error for %q, got nil", bad)
+		}
 	}
 }

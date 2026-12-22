@@ -47,6 +47,10 @@ type Plate struct {
 	Layers        map[string]map[string]string `yaml:"layers,omitempty" json:"layers,omitempty"`
 	ExcludedWells []string                     `yaml:"excluded_wells,omitempty" json:"excluded_wells,omitempty"`
 	PinnedWells   []string                     `yaml:"pinned_wells,omitempty" json:"pinned_wells,omitempty"`
+	// Stratum-1 parametric intent rules and Stratum-2 explicit overrides/cache metadata.
+	FillOps   []FillOp         `yaml:"fill_ops,omitempty" json:"fill_ops,omitempty"`
+	Overrides []CellOverride   `yaml:"overrides,omitempty" json:"overrides,omitempty"`
+	CacheMeta *MaterializeMeta `yaml:"cache_meta,omitempty" json:"cache_meta,omitempty"`
 }
 
 // Document is a parsed AsterML source. Source is always the canonical text;
@@ -472,6 +476,9 @@ func parseModuleWith(body string, start, end int, registry *Registry) (Module, e
 		plate.Factors = normalizeFactors(plate.Factors)
 		plate.Layers = normalizeFactors(plate.Layers)
 		plate.ExcludedWells = normalizeWellList(plate.ExcludedWells)
+		plate.PinnedWells = normalizeWellList(plate.PinnedWells)
+		plate.FillOps = normalizeFillOps(plate.FillOps)
+		plate.Overrides = normalizeCellOverrides(plate.Overrides)
 		if plate.Format == 0 {
 			plate.Format = 96
 		}
@@ -724,30 +731,36 @@ func (d *Document) UpdatePlate(id string, groups map[string][]string) (string, e
 	previous := module.End
 	plate := *module.Plate
 	plate.Groups = normalizeGroups(groups)
+	plate.ExcludedWells = normalizeWellList(plate.ExcludedWells)
+	plate.PinnedWells = normalizeWellList(plate.PinnedWells)
+	plate.FillOps = normalizeFillOps(plate.FillOps)
+	plate.Overrides = normalizeCellOverrides(plate.Overrides)
+	plate.CacheMeta = cloneMaterializeMeta(plate.CacheMeta)
 	assigned := map[string]bool{}
 	for _, ws := range plate.Groups {
 		for _, w := range ws {
 			assigned[w] = true
 		}
 	}
+	pinnedSet := plate.EffectivePinnedWellSet()
 	for w := range plate.Samples {
-		if !assigned[w] {
+		if !assigned[w] && !pinnedSet[w] {
 			delete(plate.Samples, w)
 		}
 	}
 	for w := range plate.Replicates {
-		if !assigned[w] {
+		if !assigned[w] && !pinnedSet[w] {
 			delete(plate.Replicates, w)
 		}
 	}
 	for w := range plate.Roles {
-		if !assigned[w] {
+		if !assigned[w] && !pinnedSet[w] {
 			delete(plate.Roles, w)
 		}
 	}
 	for dim, m := range plate.Factors {
 		for w := range m {
-			if !assigned[w] {
+			if !assigned[w] && !pinnedSet[w] {
 				delete(m, w)
 			}
 		}
@@ -826,6 +839,10 @@ func (d *Document) UpdateModuleWithDirective(id, dirKey, dirVal string, properti
 		data = map[string]any{}
 	}
 	for key, value := range properties {
+		if value == nil {
+			delete(data, key)
+			continue
+		}
 		data[key] = value
 	}
 	raw, err := yaml.Marshal(data)
@@ -985,6 +1002,9 @@ func (d *Document) GroupList() []GroupInfo {
 				seen[gid] = true
 				indN, _ := numericValue(rm["independent_n"])
 				techR, _ := numericValue(rm["technical_repeats"])
+				if techR == 0 {
+					techR, _ = numericValue(rm["replicate_count"])
+				}
 				out = append(out, GroupInfo{
 					ID: gid, Name: textValue(rm, "name"), Role: textValue(rm, "role"),
 					Condition: textValue(rm, "condition"), IndependentN: int(indN), TechnicalRepeats: int(techR),

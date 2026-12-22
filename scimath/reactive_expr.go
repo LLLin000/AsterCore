@@ -2,12 +2,17 @@ package scimath
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
 	"strconv"
 	"strings"
 )
+
+// ErrUnknownReactiveFunc is returned when a reactive expression calls a function
+// that is not in the explicit pure-math / scimath.* whitelist.
+var ErrUnknownReactiveFunc = errors.New("unknown reactive function")
 
 const (
 	// MaxReactiveExprNodes caps total AST nodes parsed from a reactive expression.
@@ -43,6 +48,7 @@ const (
 	rxColon
 	rxLParen
 	rxRParen
+	rxComma
 )
 
 type rxTok struct {
@@ -152,6 +158,10 @@ func tokenizeReactive(src string) ([]rxTok, error) {
 			continue
 		case ')':
 			out = append(out, rxTok{kind: rxRParen, text: ")"})
+			i++
+			continue
+		case ',':
+			out = append(out, rxTok{kind: rxComma, text: ","})
 			i++
 			continue
 		case '\'', '"':
@@ -293,6 +303,7 @@ const (
 	rxNodeUnary
 	rxNodeBinary
 	rxNodeTernary
+	rxNodeCall
 )
 
 type rxNode struct {
@@ -305,6 +316,7 @@ type rxNode struct {
 	cond  *rxNode
 	thenN *rxNode
 	elseN *rxNode
+	args  []*rxNode
 }
 
 type rxParser struct {
@@ -479,6 +491,35 @@ func (p *rxParser) parsePrimary() (*rxNode, error) {
 		return p.allocNode(rxNode{kind: rxNodeLit, val: t.bval})
 	case rxIdent:
 		p.next()
+		if p.peek().kind == rxLParen {
+			p.next() // '('
+			if err := p.enterDepth(); err != nil {
+				return nil, err
+			}
+			var args []*rxNode
+			if p.peek().kind != rxRParen {
+				for {
+					arg, err := p.parseTernary()
+					if err != nil {
+						p.leaveDepth()
+						return nil, err
+					}
+					args = append(args, arg)
+					if p.peek().kind == rxComma {
+						p.next()
+						continue
+					}
+					break
+				}
+			}
+			if p.peek().kind != rxRParen {
+				p.leaveDepth()
+				return nil, fmt.Errorf("missing closing parenthesis ')' in call to %q", t.text)
+			}
+			p.next() // ')'
+			p.leaveDepth()
+			return p.allocNode(rxNode{kind: rxNodeCall, ref: t.text, args: args})
+		}
 		return p.allocNode(rxNode{kind: rxNodeRef, ref: t.text})
 	case rxLParen:
 		p.next()
@@ -529,6 +570,10 @@ func ExtractReactiveRefs(expr string) ([]string, error) {
 			walk(n.cond)
 			walk(n.thenN)
 			walk(n.elseN)
+		case rxNodeCall:
+			for _, arg := range n.args {
+				walk(arg)
+			}
 		}
 	}
 	walk(root)
@@ -732,6 +777,9 @@ func evalRxNode(n *rxNode, env map[string]any, steps *int) (any, error) {
 		}
 		return evalRxNode(n.elseN, env, steps)
 
+	case rxNodeCall:
+		return evalRxCall(n.ref, n.args, env, steps)
+
 	case rxNodeBinary:
 		// Short-circuit logical operators.
 		if n.op == rxAnd || n.op == rxOr {
@@ -875,5 +923,242 @@ func evalRxNode(n *rxNode, env map[string]any, steps *int) (any, error) {
 		return nil, fmt.Errorf("unsupported binary operator %q", rxOpName(n.op))
 	default:
 		return nil, fmt.Errorf("invalid reactive AST node")
+	}
+}
+
+func evalRxCall(name string, argNodes []*rxNode, env map[string]any, steps *int) (any, error) {
+	if !isWhitelistedReactiveFunc(name) {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownReactiveFunc, name)
+	}
+	nums := make([]float64, len(argNodes))
+	for i, an := range argNodes {
+		v, err := evalRxNode(an, env, steps)
+		if err != nil {
+			return nil, err
+		}
+		f, ok := v.(float64)
+		if !ok {
+			return nil, fmt.Errorf("type mismatch: function %q argument %d expects number, got %T", name, i+1, v)
+		}
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil, fmt.Errorf("non-finite argument %d for function %q", i+1, name)
+		}
+		nums[i] = f
+	}
+	requireArgs := func(want int) error {
+		if len(nums) != want {
+			return fmt.Errorf("function %q expects %d arguments, got %d", name, want, len(nums))
+		}
+		return nil
+	}
+
+	var out float64
+	switch name {
+	case "min":
+		if len(nums) == 0 {
+			return nil, fmt.Errorf("function %q expects at least 1 argument", name)
+		}
+		out = nums[0]
+		for _, v := range nums[1:] {
+			if v < out {
+				out = v
+			}
+		}
+	case "max":
+		if len(nums) == 0 {
+			return nil, fmt.Errorf("function %q expects at least 1 argument", name)
+		}
+		out = nums[0]
+		for _, v := range nums[1:] {
+			if v > out {
+				out = v
+			}
+		}
+	case "clamp":
+		if err := requireArgs(3); err != nil {
+			return nil, err
+		}
+		if nums[1] > nums[2] {
+			return nil, fmt.Errorf("function %q requires min <= max (got %v > %v)", name, nums[1], nums[2])
+		}
+		out = nums[0]
+		if out < nums[1] {
+			out = nums[1]
+		} else if out > nums[2] {
+			out = nums[2]
+		}
+	case "abs":
+		if err := requireArgs(1); err != nil {
+			return nil, err
+		}
+		out = math.Abs(nums[0])
+	case "round":
+		if err := requireArgs(1); err != nil {
+			return nil, err
+		}
+		out = math.Round(nums[0])
+	case "floor":
+		if err := requireArgs(1); err != nil {
+			return nil, err
+		}
+		out = math.Floor(nums[0])
+	case "ceil":
+		if err := requireArgs(1); err != nil {
+			return nil, err
+		}
+		out = math.Ceil(nums[0])
+	case "sqrt":
+		if err := requireArgs(1); err != nil {
+			return nil, err
+		}
+		if nums[0] < 0 {
+			return nil, fmt.Errorf("function %q expects non-negative argument, got %v", name, nums[0])
+		}
+		out = math.Sqrt(nums[0])
+	case "log10":
+		if err := requireArgs(1); err != nil {
+			return nil, err
+		}
+		if nums[0] <= 0 {
+			return nil, fmt.Errorf("function %q expects positive argument, got %v", name, nums[0])
+		}
+		out = math.Log10(nums[0])
+	case "pow":
+		if err := requireArgs(2); err != nil {
+			return nil, err
+		}
+		out = math.Pow(nums[0], nums[1])
+
+	case "scimath.dilution_v1":
+		if err := requireArgs(3); err != nil {
+			return nil, err
+		}
+		c1, c2, v2 := nums[0], nums[1], nums[2]
+		if c1 <= 0 {
+			return nil, fmt.Errorf("scimath.dilution_v1: c1 must be > 0, got %v", c1)
+		}
+		if c2 < 0 || v2 < 0 {
+			return nil, fmt.Errorf("scimath.dilution_v1: c2 and v2 must be >= 0")
+		}
+		if c2 > c1 {
+			return nil, fmt.Errorf("scimath.dilution_v1: target c2 (%v) exceeds stock c1 (%v)", c2, c1)
+		}
+		out = (c2 * v2) / c1
+
+	case "scimath.dilution_c2":
+		if err := requireArgs(3); err != nil {
+			return nil, err
+		}
+		c1, v1, v2 := nums[0], nums[1], nums[2]
+		if v2 <= 0 {
+			return nil, fmt.Errorf("scimath.dilution_c2: v2 must be > 0, got %v", v2)
+		}
+		if c1 < 0 || v1 < 0 {
+			return nil, fmt.Errorf("scimath.dilution_c2: c1 and v1 must be >= 0")
+		}
+		if v1 > v2 {
+			return nil, fmt.Errorf("scimath.dilution_c2: stock volume v1 (%v) exceeds final volume v2 (%v)", v1, v2)
+		}
+		out = (c1 * v1) / v2
+
+	case "scimath.molarity_mm":
+		if err := requireArgs(3); err != nil {
+			return nil, err
+		}
+		massMG, mw, volML := nums[0], nums[1], nums[2]
+		if massMG < 0 {
+			return nil, fmt.Errorf("scimath.molarity_mm: mass_mg must be >= 0, got %v", massMG)
+		}
+		if mw <= 0 || volML <= 0 {
+			return nil, fmt.Errorf("scimath.molarity_mm: mw_g_mol and vol_ml must be > 0")
+		}
+		out = (massMG / mw) / volML * 1000.0
+
+	case "scimath.mass_mg":
+		if err := requireArgs(3); err != nil {
+			return nil, err
+		}
+		molarityMM, mw, volML := nums[0], nums[1], nums[2]
+		if molarityMM < 0 || volML < 0 {
+			return nil, fmt.Errorf("scimath.mass_mg: molarity_mm and vol_ml must be >= 0")
+		}
+		if mw <= 0 {
+			return nil, fmt.Errorf("scimath.mass_mg: mw_g_mol must be > 0, got %v", mw)
+		}
+		out = (molarityMM / 1000.0) * mw * volML
+
+	case "scimath.serial_top_stock":
+		if err := requireArgs(7); err != nil {
+			return nil, err
+		}
+		topConc, stockConc, df, stepsF, wellVolUL, repsF, deadVolUL := nums[0], nums[1], nums[2], nums[3], nums[4], nums[5], nums[6]
+		if stockConc <= 0 {
+			return nil, fmt.Errorf("scimath.serial_top_stock: stock_conc must be > 0, got %v", stockConc)
+		}
+		if topConc > stockConc {
+			return nil, fmt.Errorf("scimath.serial_top_stock: top_conc (%v) exceeds stock_conc (%v)", topConc, stockConc)
+		}
+		if math.Trunc(stepsF) != stepsF || math.Trunc(repsF) != repsF {
+			return nil, fmt.Errorf("scimath.serial_top_stock: steps and reps must be integers")
+		}
+		res := ComputeSerialDilution(SerialDilutionInput{
+			TopConc:            topConc,
+			DilutionFactor:     df,
+			Steps:              int(stepsF),
+			TargetStepVolumeUL: wellVolUL,
+			DeadVolumeUL:       deadVolUL,
+			Replicates:         int(repsF),
+			Mode:               "minimal_waste",
+		})
+		if !res.Valid {
+			return nil, fmt.Errorf("scimath.serial_top_stock: %s", res.ErrorMsg)
+		}
+		if len(res.Steps) > 0 && math.Abs(stockConc-topConc*df) > 1e-12*math.Max(1, stockConc) {
+			out = (topConc * res.Steps[0].TotalMixUL) / stockConc
+		} else {
+			out = res.InitialStockNeededUL
+		}
+
+	case "scimath.seeding_stock_ul":
+		if err := requireArgs(4); err != nil {
+			return nil, err
+		}
+		cellsPerWell, wellsF, overfillPct, viablePerML := nums[0], nums[1], nums[2], nums[3]
+		if math.Trunc(wellsF) != wellsF {
+			return nil, fmt.Errorf("scimath.seeding_stock_ul: wells must be an integer")
+		}
+		if viablePerML <= 0 {
+			return nil, fmt.Errorf("scimath.seeding_stock_ul: viable_cells_per_ml must be > 0, got %v", viablePerML)
+		}
+		stock := viablePerML
+		needPerWellUL := (cellsPerWell * (1.0 + overfillPct/100.0)) / viablePerML * 1000.0
+		volPerWell := math.Max(100.0, needPerWellUL*2.0)
+		res := ComputeCellSeeding(CellSeedingInput{
+			TargetCellsPerWell:    cellsPerWell,
+			VolumePerWellUL:       volPerWell,
+			TargetWellCount:       int(wellsF),
+			OveragePct:            overfillPct,
+			ActualStockCellsPerML: &stock,
+		})
+		if res.Readiness != OpReadinessReady || res.StockSuspensionUL == nil {
+			return nil, fmt.Errorf("scimath.seeding_stock_ul: %s", res.ErrorMsg)
+		}
+		out = *res.StockSuspensionUL
+
+	default:
+		return nil, fmt.Errorf("%w: %q", ErrUnknownReactiveFunc, name)
+	}
+	return checkFinite("function result "+name, out)
+}
+
+func isWhitelistedReactiveFunc(name string) bool {
+	switch name {
+	case "min", "max", "clamp", "abs", "round", "floor", "ceil", "sqrt", "log10", "pow",
+		"scimath.dilution_v1", "scimath.dilution_c2",
+		"scimath.molarity_mm", "scimath.mass_mg",
+		"scimath.serial_top_stock", "scimath.seeding_stock_ul":
+		return true
+	default:
+		return false
 	}
 }

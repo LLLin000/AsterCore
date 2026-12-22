@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/LLLin000/AsterCore/analysis"
 	"github.com/LLLin000/AsterCore/scimath"
 )
 
@@ -141,90 +142,14 @@ func collectCalcContextVarsWithUnits(doc *Document, actuals *CalcActualContext) 
 	varUnits := map[string]string{}
 	var usedActuals []string
 	if doc != nil {
-		flat, _ := flattenModules(doc.Modules)
-		totalWells := 0
-		groupWells := map[string]int{}
-		for _, m := range flat {
-			switch m.Kind {
-			case "param_table":
-				for _, rm := range mapSlice(m.Data["rows"]) {
-					k := strings.TrimSpace(textValue(rm, "key"))
-					if k == "" {
-						continue
-					}
-					u := strings.TrimSpace(textValue(rm, "unit"))
-					if n, ok := numericValue(rm["value"]); ok {
-						vars[k] = n
-						vars["param_"+k] = n
-						if u != "" {
-							varUnits[k] = u
-							varUnits["param_"+k] = u
-						}
-					}
-					if act, ok := numericValue(rm["actual"]); ok {
-						vars[k] = act
-						vars["param_"+k] = act
-						if u != "" {
-							varUnits[k] = u
-							varUnits["param_"+k] = u
-						}
-					}
-				}
-			case "plate":
-				excluded := map[string]bool{}
-				for _, w := range calcStringSlice(m.Data["excluded_wells"]) {
-					excluded[strings.ToUpper(strings.TrimSpace(w))] = true
-				}
-				if gm, ok := m.Data["groups"].(map[string]any); ok {
-					for gKey, raw := range gm {
-						wells := calcStringSlice(raw)
-						cnt := 0
-						for _, w := range wells {
-							if !excluded[strings.ToUpper(strings.TrimSpace(w))] {
-								cnt++
-							}
-						}
-						totalWells += cnt
-						groupWells[gKey] += cnt
-					}
-				}
-			}
-		}
-		if totalWells > 0 {
-			vars["plate_wells"] = float64(totalWells)
-			vars["n_wells"] = float64(totalWells)
-			varUnits["plate_wells"] = "孔"
-			varUnits["n_wells"] = "孔"
-		}
 		if g := BuildSciGraph(doc); g != nil {
-			if pl := g.PrimaryPlate(); pl != nil && pl.Assigned {
-				if pl.SampleWells > 0 {
-					vars["plate_sample_wells"] = float64(pl.SampleWells)
-					varUnits["plate_sample_wells"] = "孔"
-				}
-				vars["plate_blank_wells"] = float64(pl.BlankWells)
-				varUnits["plate_blank_wells"] = "孔"
-				if totalWells == 0 && pl.TotalWells > 0 {
-					vars["plate_wells"] = float64(pl.TotalWells)
-					vars["n_wells"] = float64(pl.TotalWells)
-				}
+			for k, v := range g.ParamVars {
+				vars[k] = v
 			}
-			if allSW := g.AllSampleWells(); allSW > 0 {
-				vars["plate_all_sample_wells"] = float64(allSW)
-				varUnits["plate_all_sample_wells"] = "孔"
+			for k, u := range g.ParamUnits {
+				varUnits[k] = u
 			}
-			for _, c := range g.Containers {
-				if !c.Assigned {
-					continue
-				}
-				cid := sanitizeCalcVar(c.ID)
-				vars["plate_"+cid+"_sample_wells"] = float64(c.SampleWells)
-				vars["plate_"+cid+"_wells"] = float64(c.TotalWells)
-				vars["plate_"+cid+"_blank_wells"] = float64(c.BlankWells)
-				varUnits["plate_"+cid+"_sample_wells"] = "孔"
-				varUnits["plate_"+cid+"_wells"] = "孔"
-				varUnits["plate_"+cid+"_blank_wells"] = "孔"
-			}
+			populatePlateVarsFromSciGraph(g, vars, varUnits)
 			// Inject upstream single-document calculator outputs (`@calc.<id>.<key>`) WITH their physical units!
 			for _, co := range g.CalcOutputs {
 				varKey := "calc_" + sanitizeCalcVar(co.ModuleID) + "_" + sanitizeCalcVar(co.Key)
@@ -233,10 +158,6 @@ func collectCalcContextVarsWithUnits(doc *Document, actuals *CalcActualContext) 
 					varUnits[varKey] = co.Unit
 				}
 			}
-		}
-		for gk, cnt := range groupWells {
-			vars["group_"+sanitizeCalcVar(gk)+"_wells"] = float64(cnt)
-			varUnits["group_"+sanitizeCalcVar(gk)+"_wells"] = "孔"
 		}
 	}
 	if actuals != nil {
@@ -282,6 +203,26 @@ func expandCalcFormulaRefs(expr string) string {
 	out = strings.ReplaceAll(out, "@plate.sample_wells", "plate_sample_wells")
 	out = strings.ReplaceAll(out, "@plate.blank_wells", "plate_blank_wells")
 	out = strings.ReplaceAll(out, "@plate.wells", "plate_wells")
+	// Scoped multi-group references: @plate.<id>.group_wells(g1,g2)
+	if strings.Contains(out, ".group_wells(") {
+		out = rePlateGroupWellsRef.ReplaceAllStringFunc(out, func(match string) string {
+			sub := rePlateGroupWellsRef.FindStringSubmatch(match)
+			if len(sub) < 3 {
+				return match
+			}
+			parts := strings.Split(sub[2], ",")
+			var groups []string
+			for _, p := range parts {
+				if tg := strings.TrimSpace(p); tg != "" {
+					groups = append(groups, tg)
+				}
+			}
+			if len(groups) == 0 {
+				return match
+			}
+			return plateGroupWellsVarKey(sub[1], groups)
+		})
+	}
 	// Scoped multi-plate references: @plate.<id>.sample_wells / @plate.<id>.wells / @plate.<id>.blank_wells
 	for {
 		idx := strings.Index(out, "@plate.")
@@ -382,6 +323,9 @@ func evalCalculatorRows(doc *Document, data map[string]any, actuals *CalcActualC
 			var ok bool
 			rowNote := firstNonEmpty(note, "参数")
 			if strings.HasPrefix(valStr, "@") {
+				if doc != nil {
+					resolveDynamicPlateGroupRefs(BuildSciGraph(doc), valStr, vars, varUnits)
+				}
 				expanded := expandCalcFormulaRefs(valStr)
 				if v, exists := vars[expanded]; exists {
 					fromU := varUnits[expanded]
@@ -418,6 +362,9 @@ func evalCalculatorRows(doc *Document, data map[string]any, actuals *CalcActualC
 				})
 			}
 			continue
+		}
+		if doc != nil {
+			resolveDynamicPlateGroupRefs(BuildSciGraph(doc), formula, vars, varUnits)
 		}
 		expanded := expandCalcFormulaRefs(formula)
 		val, err := EvalFormula(expanded, vars)
@@ -623,26 +570,232 @@ func EvalCalculatorWithActuals(doc *Document, data map[string]any, actuals *Calc
 	case "serial_dilution":
 		df, ok1 := numericValue(data["dilution_factor"])
 		steps, ok2 := numericValue(data["steps_count"])
+		inMapSD := calcInputsMap(data)
+		if !ok1 {
+			df, ok1 = numericValue(inMapSD["dilution_factor"])
+		}
+		if !ok2 {
+			steps, ok2 = numericValue(inMapSD["steps_count"])
+			if !ok2 {
+				steps, ok2 = numericValue(inMapSD["step_count"])
+			}
+		}
 		if !ok1 || df <= 1 || !ok2 || steps < 1 {
 			res.Err = fmt.Errorf("serial_dilution needs dilution_factor > 1 and steps_count >= 1")
 			return res
 		}
+		sdMode := strings.TrimSpace(textValue(data, "serial_mode"))
+		if rawIn, hasNested := data["inputs"].(map[string]any); hasNested && rawIn != nil {
+			sdMode = strings.TrimSpace(firstNonEmpty(textValue(rawIn, "mode"), sdMode))
+		}
+		if topConc, hasTop := numericValue(inMapSD["top_conc"]); hasTop {
+			stepVolUL := numOrDefault(inMapSD["target_step_volume_ul"], numOrDefault(inMapSD["step_volume_ul"], 200))
+			deadVolUL := numOrDefault(inMapSD["dead_volume_ul"], 0)
+			reps := int(numOrDefault(inMapSD["replicates"], 1))
+			if reps < 1 {
+				reps = 1
+			}
+			if int(steps) == 1 {
+				ratRes := scimath.ComputeRatioDilution(scimath.RatioDilutionInput{
+					RatioDenom:        df,
+					VolumePerTargetUL: stepVolUL + deadVolUL,
+					TargetCount:       reps,
+					OveragePct:        0,
+					Mode:              "simple_dilution",
+				})
+				if !ratRes.Valid {
+					res.Err = fmt.Errorf("%s", ratRes.ErrorMsg)
+					return res
+				}
+				res.Rows = append(res.Rows, CalcRow{
+					Label:  fmt.Sprintf("S1 %s %s", formatNumber(round4(topConc)), textValue(inMapSD, "conc_unit")),
+					Amount: round4(ratRes.StockVolumeUL),
+					Unit:   "uL",
+					Note:   fmt.Sprintf("转移 %s uL + 稀释液 %s uL", formatNumber(round4(ratRes.StockVolumeUL)), formatNumber(round4(ratRes.DiluentVolumeUL))),
+				})
+				res.Summary = fmt.Sprintf("1 级系列稀释 · 顶浓度 %s %s", formatNumber(topConc), textValue(inMapSD, "conc_unit"))
+				return res
+			}
+			sdRes := scimath.ComputeSerialDilution(scimath.SerialDilutionInput{
+				TopConc:            topConc,
+				ConcUnit:           textValue(inMapSD, "conc_unit"),
+				DilutionFactor:     df,
+				Steps:              int(steps),
+				IncludeZero:        boolValue(inMapSD, "include_zero"),
+				TargetStepVolumeUL: stepVolUL,
+				DeadVolumeUL:       deadVolUL,
+				Replicates:         reps,
+				Mode:               sdMode,
+			})
+			if !sdRes.Valid {
+				res.Err = fmt.Errorf("%s", sdRes.ErrorMsg)
+				return res
+			}
+			for _, st := range sdRes.Steps {
+				note := fmt.Sprintf("转移 %s uL + 稀释液 %s uL", formatNumber(round4(st.TransferInUL)), formatNumber(round4(st.DiluentUL)))
+				if st.MicroPipetteWarn {
+					note += " · 微体积警报(小于2uL)"
+				}
+				res.Rows = append(res.Rows, CalcRow{
+					Label:  fmt.Sprintf("%s %s %s", st.Label, formatNumber(round4(st.Concentration)), st.Unit),
+					Amount: round4(st.TransferInUL),
+					Unit:   "uL",
+					Note:   note,
+				})
+			}
+			res.Summary = fmt.Sprintf("%d 级系列稀释 · 顶浓度 %s %s", len(sdRes.Steps), formatNumber(topConc), textValue(inMapSD, "conc_unit"))
+			return res
+		}
+		// Legacy ratio-ladder mode (volume_per_unit without explicit top_conc):
+		// still evaluated strictly through scimath.ComputeSerialDilution (zero duplicate math).
 		transferVal, transferUnit, qerr := quantityParts(data["volume_per_unit"])
 		if qerr != nil || transferVal <= 0 {
 			transferVal, transferUnit = 100, "uL"
 		}
-		diluentVal := transferVal * (df - 1)
-		factor := 1.0
-		for step := 1; step <= int(steps); step++ {
-			factor *= df
+		transferUL := transferVal
+		if conv, okConv, sameDim := ConvertScientificUnit(transferVal, transferUnit, "uL"); okConv && sameDim {
+			transferUL = conv
+		}
+		if sdMode == "" {
+			sdMode = "equal_volume_discard"
+		}
+		targetStepUL := transferUL * (df - 1)
+		if int(steps) == 1 {
+			ratRes := scimath.ComputeRatioDilution(scimath.RatioDilutionInput{
+				RatioDenom:        df,
+				VolumePerTargetUL: transferUL * df,
+				TargetCount:       1,
+				OveragePct:        0,
+				Mode:              "simple_dilution",
+			})
+			if !ratRes.Valid {
+				res.Err = fmt.Errorf("%s", ratRes.ErrorMsg)
+				return res
+			}
+			txOut, dilOut := ratRes.StockVolumeUL, ratRes.DiluentVolumeUL
+			if conv, okConv, sameDim := ConvertScientificUnit(txOut, "uL", transferUnit); okConv && sameDim {
+				txOut = conv
+			}
+			if conv, okConv, sameDim := ConvertScientificUnit(dilOut, "uL", transferUnit); okConv && sameDim {
+				dilOut = conv
+			}
 			res.Rows = append(res.Rows, CalcRow{
-				Label:  fmt.Sprintf("第 %d 级 (1:%s)", step, formatSciCompactText(factor)),
-				Amount: round4(transferVal),
+				Label:  fmt.Sprintf("第 1 级 (1:%s)", formatSciCompactText(df)),
+				Amount: round4(txOut),
 				Unit:   transferUnit,
-				Note:   fmt.Sprintf("吸取 %s %s + 稀释液 %s %s", formatSciCompactText(round4(transferVal)), DisplayUnit(transferUnit), formatSciCompactText(round4(diluentVal)), DisplayUnit(transferUnit)),
+				Note:   fmt.Sprintf("吸取 %s %s + 稀释液 %s %s", formatSciCompactText(round4(txOut)), DisplayUnit(transferUnit), formatSciCompactText(round4(dilOut)), DisplayUnit(transferUnit)),
+			})
+			res.Summary = fmt.Sprintf("1 级 %s 倍梯度稀释（总稀释至 1:%s）", formatNumber(df), formatSciCompactText(df))
+			return res
+		}
+		sdRes := scimath.ComputeSerialDilution(scimath.SerialDilutionInput{
+			TopConc:            1.0 / df,
+			ConcUnit:           "ratio",
+			DilutionFactor:     df,
+			Steps:              int(steps),
+			IncludeZero:        false,
+			TargetStepVolumeUL: targetStepUL,
+			DeadVolumeUL:       0,
+			Replicates:         1,
+			Mode:               sdMode,
+		})
+		if !sdRes.Valid {
+			res.Err = fmt.Errorf("%s", sdRes.ErrorMsg)
+			return res
+		}
+		factor := 1.0
+		for _, st := range sdRes.Steps {
+			factor *= df
+			txOut, dilOut := st.TransferInUL, st.DiluentUL
+			if conv, okConv, sameDim := ConvertScientificUnit(txOut, "uL", transferUnit); okConv && sameDim {
+				txOut = conv
+			}
+			if conv, okConv, sameDim := ConvertScientificUnit(dilOut, "uL", transferUnit); okConv && sameDim {
+				dilOut = conv
+			}
+			note := fmt.Sprintf("吸取 %s %s + 稀释液 %s %s", formatSciCompactText(round4(txOut)), DisplayUnit(transferUnit), formatSciCompactText(round4(dilOut)), DisplayUnit(transferUnit))
+			if st.MicroPipetteWarn {
+				note += " · 微体积警报(小于2uL)"
+			}
+			res.Rows = append(res.Rows, CalcRow{
+				Label:  fmt.Sprintf("第 %d 级 (1:%s)", st.Index+1, formatSciCompactText(factor)),
+				Amount: round4(txOut),
+				Unit:   transferUnit,
+				Note:   note,
 			})
 		}
 		res.Summary = fmt.Sprintf("%d 级 %s 倍梯度稀释（总稀释至 1:%s）", int(steps), formatNumber(df), formatSciCompactText(factor))
+		return res
+
+	case "standard_curve":
+		inMapSC := calcInputsMap(data)
+		ptsSC := parseStandardPoints(inMapSC)
+		if len(ptsSC) == 0 {
+			res.Summary = "尚未录入标准点或绑定 Run 读数"
+			return res
+		}
+		modelSC := normalizeStdModel(firstNonEmpty(textValue(inMapSC, "model"), "ols"))
+		fitSC := analysis.FitStandardCurve(ptsSC, modelSC)
+		if !fitSC.Converged {
+			res.Err = fmt.Errorf("standard_curve 未收敛: %s", fitSC.ErrorMsg)
+			return res
+		}
+		res.Summary = fmt.Sprintf("标准曲线 %s · R² %s · LLOQ %s · ULOQ %s %s", string(modelSC), formatNumber(round4(fitSC.R2)), formatNumber(round4(fitSC.LLOQ)), formatNumber(round4(fitSC.ULOQ)), textValue(inMapSC, "x_unit"))
+		for _, u := range analysis.BackCalculateUnknowns(fitSC, parseUnknownInputs(inMapSC)) {
+			conc := 0.0
+			if u.UndilutedConc != nil {
+				conc = *u.UndilutedConc
+			}
+			res.Rows = append(res.Rows, CalcRow{Label: firstNonEmpty(u.SampleID, "未知样"), Amount: round4(conc), Unit: textValue(inMapSC, "x_unit"), Note: "量程标志 " + u.RangeFlag})
+		}
+		return res
+
+	case "dose_response":
+		inMapDR := calcInputsMap(data)
+		curveMode := firstNonEmpty(textValue(inMapDR, "curve_mode"), "dose_response")
+		if curveMode == "kinetic" {
+			var tsPts []analysis.TimeSeriesPoint
+			for _, arm := range mapSlice(inMapDR["arms"]) {
+				gname := firstNonEmpty(textValue(arm, "group_name"), textValue(arm, "group"), "组")
+				for _, praw := range mapSlice(arm["points"]) {
+					xv, yv, ok := pointXY(praw)
+					if ok {
+						tsPts = append(tsPts, analysis.TimeSeriesPoint{Group: gname, Time: xv, TimeUnit: textValue(praw, "time_unit"), Value: yv, Excluded: boolValue(praw, "excluded")})
+					}
+				}
+			}
+			summaryTS := analysis.AggregateTimeSeries(tsPts)
+			res.Summary = fmt.Sprintf("动力学聚合 %d 个时间点", len(summaryTS))
+			for _, sp := range summaryTS {
+				res.Rows = append(res.Rows, CalcRow{Label: fmt.Sprintf("%s @ %s", sp.Group, formatNumber(sp.Time)), Amount: round4(sp.Mean), Unit: textValue(inMapDR, "y_label"), Note: fmt.Sprintf("n=%d SEM %s", sp.N, formatNumber(round4(sp.SEM)))})
+			}
+			return res
+		}
+		for _, arm := range mapSlice(inMapDR["arms"]) {
+			gname := firstNonEmpty(textValue(arm, "group_name"), textValue(arm, "group"))
+			var dpts []analysis.DosePoint
+			for _, praw := range mapSlice(arm["points"]) {
+				xv, yv, ok := pointXY(praw)
+				if ok {
+					dpts = append(dpts, analysis.DosePoint{Dose: xv, Response: yv, Group: gname, Excluded: boolValue(praw, "excluded")})
+				}
+			}
+			drRes := analysis.AnalyzeDoseResponse(dpts, gname)
+			if !drRes.Converged {
+				res.Rows = append(res.Rows, CalcRow{Label: gname, Amount: 0, Unit: "", Note: "未收敛: " + drRes.ConvergenceError})
+				continue
+			}
+			ic50 := 0.0
+			if drRes.IC50 != nil {
+				ic50 = *drRes.IC50
+			}
+			res.Rows = append(res.Rows, CalcRow{Label: gname + " IC50", Amount: round4(ic50), Unit: textValue(inMapDR, "x_label"), Note: fmt.Sprintf("R² %s", formatNumber(round4(drRes.R2)))})
+		}
+		if len(res.Rows) > 0 {
+			res.Summary = fmt.Sprintf("剂量响应 %d 臂", len(res.Rows))
+		} else {
+			res.Summary = "尚未录入剂量数据或绑定 Run 读数"
+		}
 		return res
 
 	case "sample_normalize":
@@ -832,9 +985,576 @@ func EvalCalculatorWithActuals(doc *Document, data map[string]any, actuals *Calc
 		}
 		res.Rows = []CalcRow{{Label: "计算结果", Amount: round4(val), Unit: resUnit, Note: expr}}
 		return res
+
+	case "seeding":
+		in, err := buildWave1CellSeedingInputs(doc, data, actuals)
+		if err != nil {
+			res.Err = err
+			return res
+		}
+		cntRes := scimath.CountCells(in.Count)
+		if cntRes.HasCount && in.Seed.ActualStockCellsPerML == nil {
+			v := cntRes.ViableCellsPerML
+			in.Seed.ActualStockCellsPerML = &v
+		}
+		seedRes := scimath.ComputeCellSeeding(in.Seed)
+		if seedRes.Readiness == scimath.OpReadinessInvalidTooDilute ||
+			seedRes.Readiness == scimath.OpReadinessInvalidInsufficientStock ||
+			seedRes.Readiness == scimath.OpReadinessInvalidInput {
+			res.Err = fmt.Errorf("%s", seedRes.ErrorMsg)
+			return res
+		}
+		res.Rows = []CalcRow{
+			{Label: "需总细胞数", Amount: round4(seedRes.TotalCellsNeeded), Unit: "cells"},
+			{Label: "总混悬液体积", Amount: round4(seedRes.TotalSuspensionUL), Unit: "uL"},
+		}
+		if seedRes.StockSuspensionUL != nil && seedRes.MediaVolumeUL != nil {
+			res.Rows = append(res.Rows,
+				CalcRow{Label: "细胞悬液", Amount: round4(*seedRes.StockSuspensionUL), Unit: "uL"},
+				CalcRow{Label: "培养基", Amount: round4(*seedRes.MediaVolumeUL), Unit: "uL"},
+			)
+		}
+		if seedRes.Readiness == scimath.OpReadinessDraftWaitingCount {
+			res.Summary = fmt.Sprintf("待实测计数 · %d 孔共需 %s 细胞", in.Seed.TargetWellCount, formatNumber(round4(seedRes.TotalCellsNeeded)))
+		} else {
+			res.Summary = fmt.Sprintf("%d 孔接种 · 取悬液 %s uL + 培养基 %s uL",
+				in.Seed.TargetWellCount, formatNumber(round4(*seedRes.StockSuspensionUL)), formatNumber(round4(*seedRes.MediaVolumeUL)))
+		}
+		return res
+
+	case "ratio_dilution":
+		in, err := buildWave1RatioInput(doc, data)
+		if err != nil {
+			res.Err = err
+			return res
+		}
+		ratRes := scimath.ComputeRatioDilution(in)
+		if !ratRes.Valid {
+			res.Err = fmt.Errorf("%s", ratRes.ErrorMsg)
+			return res
+		}
+		res.Rows = []CalcRow{
+			{Label: "取母液体积", Amount: round4(ratRes.StockVolumeUL), Unit: "uL"},
+			{Label: "稀释液体积", Amount: round4(ratRes.DiluentVolumeUL), Unit: "uL"},
+			{Label: "工作液总体积", Amount: round4(ratRes.TotalVolumeUL), Unit: "uL"},
+		}
+		res.Summary = fmt.Sprintf("1:%s · %d 孔 · 母液 %s uL + 稀释液 %s uL",
+			formatNumber(in.RatioDenom), in.TargetCount, formatNumber(round4(ratRes.StockVolumeUL)), formatNumber(round4(ratRes.DiluentVolumeUL)))
+		return res
 	}
 	res.Err = fmt.Errorf("unsupported calculator mode %q", mode)
 	return res
+}
+
+// Wave1SeedingInputs groups cell count and seeding solver inputs for a seeding calculator.
+type Wave1SeedingInputs struct {
+	Count scimath.CellCountInput
+	Seed  scimath.CellSeedingInput
+}
+
+func boolValue(m map[string]any, key string) bool {
+	if m == nil {
+		return false
+	}
+	b, _ := m[key].(bool)
+	return b
+}
+
+func normalizeStdModel(s string) analysis.StandardCurveModel {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "wls_1x", "wls_1_x":
+		return analysis.StandardCurveWLS1X
+	case "wls_1x2", "wls_1_x2":
+		return analysis.StandardCurveWLS1X2
+	case "4pl":
+		return analysis.StandardCurve4PL
+	default:
+		return analysis.StandardCurveModel(strings.ToLower(strings.TrimSpace(s)))
+	}
+}
+
+func pointXY(pm map[string]any) (float64, float64, bool) {
+	x, xok := numericValue(pm["x"])
+	if !xok {
+		x, xok = numericValue(pm["concentration"])
+	}
+	if !xok {
+		x, xok = numericValue(pm["conc"])
+	}
+	if !xok {
+		x, xok = numericValue(pm["dose"])
+	}
+	y, yok := numericValue(pm["y"])
+	if !yok {
+		y, yok = numericValue(pm["signal"])
+	}
+	if !yok {
+		y, yok = numericValue(pm["response"])
+	}
+	if !yok {
+		y, yok = numericValue(pm["value"])
+	}
+	return x, y, xok && yok
+}
+
+func parseStandardPoints(inMap map[string]any) []analysis.StandardPoint {
+	var out []analysis.StandardPoint
+	for _, praw := range mapSlice(inMap["points"]) {
+		x, y, ok := pointXY(praw)
+		if !ok {
+			continue
+		}
+		excl := boolValue(praw, "excluded")
+		if boolValue(praw, "include") {
+			excl = false
+		}
+		if _, hasInc := praw["included"]; hasInc {
+			excl = !boolValue(praw, "included") || excl
+		}
+		out = append(out, analysis.StandardPoint{Concentration: x, Signal: y, Excluded: excl})
+	}
+	return out
+}
+
+func parseUnknownInputs(inMap map[string]any) []analysis.UnknownSampleInput {
+	var out []analysis.UnknownSampleInput
+	for _, um := range mapSlice(inMap["unknowns"]) {
+		sig, _ := numericValue(um["signal"])
+		df, _ := numericValue(um["dilution_factor"])
+		out = append(out, analysis.UnknownSampleInput{SampleID: firstNonEmpty(textValue(um, "sample_id"), textValue(um, "label"), textValue(um, "id")), Signal: sig, DilutionFactor: df})
+	}
+	return out
+}
+
+func calcInputsMap(data map[string]any) map[string]any {
+	if m, ok := data["inputs"].(map[string]any); ok && m != nil {
+		return m
+	}
+	return data
+}
+
+// BuildDocPlateOperationContext builds the authoritative container and operation registries
+// for ResolveOperationTargetInContext across all plates and container-bound operations in doc.
+func BuildDocPlateOperationContext(doc *Document) PlateOperationContext {
+	ctx := PlateOperationContext{
+		Containers: map[string][]PlateWellState{},
+		Operations: map[string]PlateOperationDef{},
+	}
+	if doc == nil {
+		return ctx
+	}
+	platesByID := map[string]*Plate{}
+	flat, _ := flattenModules(doc.Modules)
+	for _, m := range flat {
+		if m.Kind == "plate" && m.Plate != nil {
+			platesByID[m.ID] = m.Plate
+			ctx.Containers[m.ID] = PlateToCoreWellStates(m.Plate)
+		}
+	}
+	for _, m := range flat {
+		if m.Kind == "plate" || m.Kind == "group_table" {
+			continue
+		}
+		inMap := calcInputsMap(m.Data)
+		plateID := firstNonEmpty(
+			textValue(m.Data, "plate_ref"),
+			textValue(m.Data, "container_ref"),
+			textValue(inMap, "plate_ref"),
+			textValue(inMap, "container_ref"),
+		)
+		opID := firstNonEmpty(textValue(m.Data, "operation_id"), textValue(inMap, "operation_id"))
+		mode := strings.ToLower(strings.TrimSpace(textValue(m.Data, "mode")))
+		isCalcOp := m.Kind == "calculator" && (mode == "seeding" || mode == "ratio_dilution" || mode == "group_mastermix" || mode == "dilution_ladder" || mode == "cell_seeding")
+		if plateID == "" && opID == "" && !isCalcOp {
+			continue
+		}
+		defScope := OperationTargetScope(firstNonEmpty(textValue(inMap, "target_scope"), textValue(m.Data, "target_scope")))
+		if defScope == "" {
+			if mode == "seeding" || mode == "cell_seeding" {
+				defScope = ScopeCellSeededWells
+			} else {
+				defScope = ScopeAllOccupiedWells
+			}
+		}
+		groupIDs := calcStringSlice(inMap["group_ids"])
+		if len(groupIDs) == 0 {
+			groupIDs = calcStringSlice(m.Data["group_ids"])
+		}
+		var excluded []string
+		if p := platesByID[plateID]; p != nil && len(p.ExcludedWells) > 0 {
+			excluded = append([]string(nil), p.ExcludedWells...)
+		}
+		regID := firstNonEmpty(opID, m.ID)
+		if regID == "" {
+			continue
+		}
+		def := PlateOperationDef{
+			OperationID:   regID,
+			ContainerID:   plateID,
+			DefaultScope:  defScope,
+			GroupIDs:      groupIDs,
+			ExcludedWells: excluded,
+		}
+		ctx.Operations[regID] = def
+		if m.ID != "" && m.ID != regID {
+			if _, exists := ctx.Operations[m.ID]; !exists {
+				modDef := def
+				modDef.OperationID = m.ID
+				ctx.Operations[m.ID] = modDef
+			}
+		}
+	}
+	return ctx
+}
+
+func resolveCalcTargetStrictInContext(doc *Document, opCtx *PlateOperationContext, data map[string]any, defaultScope OperationTargetScope) (int, []string, OperationTargetRef, string, error) {
+	inMap := calcInputsMap(data)
+	plateID := firstNonEmpty(
+		textValue(data, "plate_ref"),
+		textValue(data, "container_ref"),
+		textValue(inMap, "plate_ref"),
+		textValue(inMap, "container_ref"),
+	)
+	opID := firstNonEmpty(textValue(data, "operation_id"), textValue(inMap, "operation_id"))
+	scopeStr := firstNonEmpty(textValue(inMap, "target_scope"), textValue(data, "target_scope"))
+	scope := defaultScope
+	if scopeStr != "" {
+		scope = OperationTargetScope(scopeStr)
+	}
+	groupIDs := calcStringSlice(inMap["group_ids"])
+	if len(groupIDs) == 0 {
+		groupIDs = calcStringSlice(data["group_ids"])
+	}
+	explicitWells := calcStringSlice(inMap["explicit_wells"])
+	if len(explicitWells) == 0 {
+		explicitWells = calcStringSlice(data["explicit_wells"])
+	}
+	excludeRoles := calcStringSlice(inMap["exclude_roles"])
+	if len(excludeRoles) == 0 {
+		excludeRoles = calcStringSlice(data["exclude_roles"])
+	}
+	layerFilter := map[string]string{}
+	for _, srcMap := range []map[string]any{data, inMap} {
+		if rawLF, ok := srcMap["layer_filter"].(map[string]any); ok {
+			for k, v := range rawLF {
+				ks := strings.TrimSpace(k)
+				vs := strings.TrimSpace(fmt.Sprint(v))
+				if ks != "" && vs != "" && vs != "<nil>" {
+					layerFilter[ks] = vs
+				}
+			}
+		}
+	}
+	if len(layerFilter) == 0 {
+		layerFilter = nil
+	}
+	ref := OperationTargetRef{
+		ContainerID:   plateID,
+		OperationID:   opID,
+		Scope:         scope,
+		GroupIDs:      groupIDs,
+		ExplicitWells: explicitWells,
+		LayerFilter:   layerFilter,
+		ExcludeRoles:  excludeRoles,
+	}
+
+	sourceMode := strings.ToLower(strings.TrimSpace(firstNonEmpty(textValue(inMap, "source_mode"), textValue(data, "source_mode"))))
+	manualRaw, hasManual := inMap["target_well_count"]
+	if !hasManual {
+		manualRaw, hasManual = inMap["target_count"]
+	}
+	if !hasManual {
+		manualRaw, hasManual = data["target_well_count"]
+	}
+	if sourceMode == "" {
+		if plateID == "" && hasManual {
+			sourceMode = "manual"
+		} else {
+			sourceMode = "bound"
+		}
+	}
+
+	if sourceMode == "manual" {
+		n, ok := numericValue(manualRaw)
+		if !ok || math.Trunc(n) != n || int(n) <= 0 {
+			return 0, nil, ref, sourceMode, fmt.Errorf("独立手动模式需要大于 0 的整数目标孔数")
+		}
+		return int(n), nil, ref, sourceMode, nil
+	}
+
+	if plateID == "" && opID == "" {
+		return 0, nil, ref, sourceMode, fmt.Errorf("未绑定目标容器：请选择关联孔板或切换为独立手动模式")
+	}
+	if doc == nil {
+		return 0, nil, ref, sourceMode, fmt.Errorf("缺少文档上下文，无法解析关联孔板 %q", plateID)
+	}
+	if scope == "" {
+		return 0, nil, ref, sourceMode, fmt.Errorf("未指定目标作用域 target_scope")
+	}
+	ctx := opCtx
+	if ctx == nil {
+		built := BuildDocPlateOperationContext(doc)
+		ctx = &built
+	}
+	wells, err := ResolveOperationTargetInContext(*ctx, ref)
+	if err != nil {
+		return 0, nil, ref, sourceMode, fmt.Errorf("目标容器解析失败：%w", err)
+	}
+	if len(wells) == 0 {
+		return 0, nil, ref, sourceMode, fmt.Errorf("关联孔板 %q 中无符合目标作用域 (%s) 的孔位", plateID, scope)
+	}
+	return len(wells), wells, ref, sourceMode, nil
+}
+
+func strictIntSliceFromAny(raw any, fieldName string) ([]int, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	switch typed := raw.(type) {
+	case []int:
+		out := make([]int, 0, len(typed))
+		for _, v := range typed {
+			if v < 0 {
+				return nil, fmt.Errorf("%s 必须为非负整数", fieldName)
+			}
+			out = append(out, v)
+		}
+		return out, nil
+	case []any:
+		out := make([]int, 0, len(typed))
+		for _, item := range typed {
+			n, ok := numericValue(item)
+			if !ok || math.IsNaN(n) || math.IsInf(n, 0) || math.Trunc(n) != n || n < 0 {
+				return nil, fmt.Errorf("%s 必须为非负整数", fieldName)
+			}
+			out = append(out, int(n))
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("%s 格式无效，必须为整数数组", fieldName)
+	}
+}
+
+func numOrDefault(raw any, def float64) float64 {
+	if v, ok := numericValue(raw); ok {
+		return v
+	}
+	return def
+}
+
+func optionalStrictFloat(m map[string]any, key string, def float64, minExclusive bool, minVal float64, errMsg string) (float64, error) {
+	raw, exists := m[key]
+	if !exists || raw == nil {
+		return def, nil
+	}
+	if s, ok := raw.(string); ok && strings.TrimSpace(s) == "" {
+		return def, nil
+	}
+	v, ok := numericValue(raw)
+	if !ok || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, fmt.Errorf("%s", errMsg)
+	}
+	if (minExclusive && v <= minVal) || (!minExclusive && v < minVal) {
+		return 0, fmt.Errorf("%s", errMsg)
+	}
+	return v, nil
+}
+
+func hasOptionalValue(m map[string]any, key string) bool {
+	raw, exists := m[key]
+	if !exists || raw == nil {
+		return false
+	}
+	if s, ok := raw.(string); ok && strings.TrimSpace(s) == "" {
+		return false
+	}
+	return true
+}
+
+func optionalStrictFloatPct(m map[string]any, key string, def float64, errMsg string) (float64, error) {
+	if !hasOptionalValue(m, key) {
+		return def, nil
+	}
+	v, ok := numericValue(m[key])
+	if !ok || math.IsNaN(v) || math.IsInf(v, 0) || !(v >= 0) || v > 100 {
+		return 0, fmt.Errorf("%s", errMsg)
+	}
+	return v, nil
+}
+
+func optionalStrictFloatPtr(m map[string]any, key string, errMsg string) (*float64, error) {
+	if !hasOptionalValue(m, key) {
+		return nil, nil
+	}
+	v, ok := numericValue(m[key])
+	if !ok || math.IsNaN(v) || math.IsInf(v, 0) || !(v >= 0) {
+		return nil, fmt.Errorf("%s", errMsg)
+	}
+	return &v, nil
+}
+
+// RunCellCountOverride carries Run-stage bench measurements that override Design defaults.
+type RunCellCountOverride struct {
+	SquareCounts           []int
+	DeadCounts             []int
+	DilutionFactor         *float64
+	AvailableStockVolumeUL *float64
+}
+
+func buildWave1CellSeedingInputs(doc *Document, data map[string]any, actuals *CalcActualContext) (Wave1SeedingInputs, error) {
+	in, _, err := BuildWave1CellSeedingInputsForContext(doc, BuildDocPlateOperationContext(doc), data, actuals, nil)
+	return in, err
+}
+
+func BuildWave1CellSeedingInputsForContext(doc *Document, opCtx PlateOperationContext, data map[string]any, actuals *CalcActualContext, runOverride *RunCellCountOverride) (Wave1SeedingInputs, []string, error) {
+	inMap := calcInputsMap(data)
+	sqCounts, err := strictIntSliceFromAny(inMap["square_counts"], "活细胞计数")
+	if err != nil {
+		return Wave1SeedingInputs{}, nil, err
+	}
+	deadCounts, err := strictIntSliceFromAny(inMap["dead_counts"], "死细胞计数")
+	if err != nil {
+		return Wave1SeedingInputs{}, nil, err
+	}
+	dil, err := optionalStrictFloat(inMap, "dilution_factor", 1.0, true, 0, "稀释倍数必须大于 0")
+	if err != nil {
+		return Wave1SeedingInputs{}, nil, err
+	}
+	targetCells, err := optionalStrictFloat(inMap, "target_cells_per_well", 5000, true, 0, "每孔目标细胞数必须大于 0")
+	if err != nil {
+		return Wave1SeedingInputs{}, nil, err
+	}
+	volPerWell, err := optionalStrictFloat(inMap, "volume_per_well_ul", 100, true, 0, "单孔接种体积必须大于 0")
+	if err != nil {
+		return Wave1SeedingInputs{}, nil, err
+	}
+	overagePct, err := optionalStrictFloat(inMap, "overage_pct", 10, false, 0, "配制余量百分比不能为负")
+	if err != nil {
+		return Wave1SeedingInputs{}, nil, err
+	}
+	chamberML, err := optionalStrictFloat(inMap, "chamber_volume_ml", 0, true, 0, "计数腔体积必须大于 0")
+	if err != nil {
+		return Wave1SeedingInputs{}, nil, err
+	}
+	viabilityWarn, err := optionalStrictFloatPct(inMap, "min_viability_warn_pct", 0, "最低活率提示阈值必须在 0 到 100 之间")
+	if err != nil {
+		return Wave1SeedingInputs{}, nil, err
+	}
+	minPipette, err := optionalStrictFloat(inMap, "min_pipette_warn_ul", 0, false, 0, "最小移液提示量不能为负")
+	if err != nil {
+		return Wave1SeedingInputs{}, nil, err
+	}
+	availDesign, err := optionalStrictFloatPtr(inMap, "available_stock_volume_ul", "可用原液体积不能为负")
+	if err != nil {
+		return Wave1SeedingInputs{}, nil, err
+	}
+	var availOverride *float64
+	if runOverride != nil {
+		if runOverride.SquareCounts != nil {
+			for _, c := range runOverride.SquareCounts {
+				if c < 0 {
+					return Wave1SeedingInputs{}, nil, fmt.Errorf("活细胞计数必须为非负整数")
+				}
+			}
+			sqCounts = append([]int(nil), runOverride.SquareCounts...)
+		}
+		if runOverride.DeadCounts != nil {
+			for _, c := range runOverride.DeadCounts {
+				if c < 0 {
+					return Wave1SeedingInputs{}, nil, fmt.Errorf("死细胞计数必须为非负整数")
+				}
+			}
+			deadCounts = append([]int(nil), runOverride.DeadCounts...)
+		}
+		if runOverride.DilutionFactor != nil {
+			d := *runOverride.DilutionFactor
+			if math.IsNaN(d) || math.IsInf(d, 0) || !(d > 0) {
+				return Wave1SeedingInputs{}, nil, fmt.Errorf("稀释倍数必须大于 0")
+			}
+			dil = d
+		}
+		if runOverride.AvailableStockVolumeUL != nil {
+			v := *runOverride.AvailableStockVolumeUL
+			if math.IsNaN(v) || math.IsInf(v, 0) || !(v >= 0) {
+				return Wave1SeedingInputs{}, nil, fmt.Errorf("可用原液体积不能为负")
+			}
+			availOverride = &v
+		}
+	}
+	countIn := scimath.CellCountInput{
+		SquareCounts:        sqCounts,
+		DeadCounts:          deadCounts,
+		DilutionFactor:      dil,
+		ChamberVolumeML:     chamberML,
+		MinViabilityWarnPct: viabilityWarn,
+	}
+	var actualStock *float64
+	if hasOptionalValue(inMap, "actual_stock_cells_per_ml") {
+		v, aErr := optionalStrictFloat(inMap, "actual_stock_cells_per_ml", 0, true, 0, "实测原液浓度必须大于 0")
+		if aErr != nil {
+			return Wave1SeedingInputs{}, nil, aErr
+		}
+		actualStock = &v
+	} else if actuals != nil {
+		if av, ok := actuals.Params["stock_cells_per_ml"]; ok && av > 0 {
+			actualStock = &av
+		}
+	}
+	availVol := availDesign
+	if availOverride != nil {
+		availVol = availOverride
+	}
+	targetCount, resolvedWells, _, _, targetErr := resolveCalcTargetStrictInContext(doc, &opCtx, data, ScopeCellSeededWells)
+	if targetErr != nil {
+		return Wave1SeedingInputs{Count: countIn}, nil, targetErr
+	}
+	seedIn := scimath.CellSeedingInput{
+		TargetCellsPerWell:     targetCells,
+		VolumePerWellUL:        volPerWell,
+		TargetWellCount:        targetCount,
+		OveragePct:             overagePct,
+		ActualStockCellsPerML:  actualStock,
+		AvailableStockVolumeUL: availVol,
+		MinPipetteWarnUL:       minPipette,
+	}
+	return Wave1SeedingInputs{Count: countIn, Seed: seedIn}, resolvedWells, nil
+}
+
+func buildWave1RatioInput(doc *Document, data map[string]any) (scimath.RatioDilutionInput, error) {
+	in, _, err := BuildWave1RatioInputForContext(doc, BuildDocPlateOperationContext(doc), data)
+	return in, err
+}
+
+func BuildWave1RatioInputForContext(doc *Document, opCtx PlateOperationContext, data map[string]any) (scimath.RatioDilutionInput, []string, error) {
+	inMap := calcInputsMap(data)
+	ratioDenom, err := optionalStrictFloat(inMap, "ratio_denom", 10, true, 1, "稀释比例分母必须大于 1")
+	if err != nil {
+		return scimath.RatioDilutionInput{}, nil, err
+	}
+	volPerTarget, err := optionalStrictFloat(inMap, "volume_per_target_ul", 100, true, 0, "单孔配液用量必须大于 0")
+	if err != nil {
+		return scimath.RatioDilutionInput{}, nil, err
+	}
+	overagePct, err := optionalStrictFloat(inMap, "overage_pct", 10, false, 0, "配制余量百分比不能为负")
+	if err != nil {
+		return scimath.RatioDilutionInput{}, nil, err
+	}
+	minPipette, err := optionalStrictFloat(inMap, "min_pipette_warn_ul", 0, false, 0, "最小移液提示量不能为负")
+	if err != nil {
+		return scimath.RatioDilutionInput{}, nil, err
+	}
+	targetCount, resolvedWells, _, _, targetErr := resolveCalcTargetStrictInContext(doc, &opCtx, data, ScopeAllOccupiedWells)
+	if targetErr != nil {
+		return scimath.RatioDilutionInput{}, nil, targetErr
+	}
+	return scimath.RatioDilutionInput{
+		RatioDenom:        ratioDenom,
+		VolumePerTargetUL: volPerTarget,
+		TargetCount:       targetCount,
+		OveragePct:        overagePct,
+		Mode:              "simple_dilution",
+		MinPipetteWarnUL:  minPipette,
+	}, resolvedWells, nil
 }
 
 func round4(v float64) float64 {

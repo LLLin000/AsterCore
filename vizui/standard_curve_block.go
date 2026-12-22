@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterUI/geo"
+	"github.com/LLLin000/AsterUI/geo/interact"
 	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -65,6 +66,9 @@ type StandardCurveBlockState struct {
 	Rev            *ui.Signal[uint64]
 	OnModelChange  func(string)
 	OnTogglePoint  func(idx int)
+
+	interactCtrl *interact.SessionController
+	pointSigs    []*ui.Signal[interact.CurvePoint]
 }
 
 func (st *StandardCurveBlockState) ensure() {
@@ -76,6 +80,23 @@ func (st *StandardCurveBlockState) ensure() {
 	}
 	if st.Model == "" {
 		st.Model = "ols"
+	}
+	ensureInteractCtrl(&st.interactCtrl)
+	if len(st.pointSigs) != len(st.Points) {
+		next := make([]*ui.Signal[interact.CurvePoint], len(st.Points))
+		for i, pt := range st.Points {
+			lbl := pt.Label
+			if lbl == "" {
+				lbl = formatFloatCleanZero(pt.X)
+			}
+			next[i] = ui.NewSignal(interact.CurvePoint{
+				X:        pt.X,
+				Y:        pt.Y,
+				Excluded: !pt.isIncluded(),
+				Label:    lbl,
+			})
+		}
+		st.pointSigs = next
 	}
 }
 
@@ -401,7 +422,7 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 				})
 			})
 
-			// Points toggle list
+			// Points toggle list (interactive CurveNode click <=3px toggles outlier exclusion)
 			if len(st.Points) > 0 {
 				ui.Text("标准点").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted))
 				// sorted indices for stable display
@@ -410,20 +431,79 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 					idxs[i] = i
 				}
 				sort.Slice(idxs, func(a, b int) bool { return st.Points[idxs[a]].X < st.Points[idxs[b]].X })
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Start), s.Gap(float32(tok.Spacing8))).Children(func() {
 					for _, idx := range idxs {
 						i := idx
 						pt := st.Points[i]
-						lbl := pt.Label
-						if lbl == "" {
-							lbl = formatFloatCleanZero(pt.X)
+						shortLbl := pt.Label
+						if shortLbl == "" {
+							shortLbl = formatFloatCleanZero(pt.X)
 						}
-						lbl += fmt.Sprintf(" (%s,%s)", formatFloatCleanZero(pt.X), formatFloatCleanZero(pt.Y))
-						if pt.isIncluded() {
-							wave1PillKey(tok, fmt.Sprintf("w2-std:point:%d", i), lbl, true, func() { toggleStdPoint(st, i) })
-						} else {
-							wave1PillKey(tok, fmt.Sprintf("w2-std:point:%d", i), lbl+"（已剔除）", false, func() { toggleStdPoint(st, i) })
+						lbl := shortLbl + fmt.Sprintf(" (%s,%s)", formatFloatCleanZero(pt.X), formatFloatCleanZero(pt.Y))
+						if st.ReadOnly {
+							if pt.isIncluded() {
+								wave1PillKey(tok, fmt.Sprintf("w2-std:point:%d", i), lbl, true, nil)
+							} else {
+								wave1PillKey(tok, fmt.Sprintf("w2-std:point:%d", i), lbl+"（已剔除）", false, nil)
+							}
+							continue
 						}
+						ptSig := st.pointSigs[i]
+						wantPt := interact.CurvePoint{
+							X:        pt.X,
+							Y:        pt.Y,
+							Excluded: !pt.isIncluded(),
+							Label:    shortLbl,
+						}
+						if ptSig.Peek() != wantPt {
+							ptSig.Set(wantPt)
+						}
+						ui.Column().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
+							interact.CurveNode(
+								tok,
+								ptSig,
+								interact.WithCurveNodeLabel("标准点 "+shortLbl),
+								interact.WithCurveNodeCanvas(68, 44),
+								interact.WithCurveNodeDomain(minX, maxX, minY, maxY),
+								interact.WithCurveNodeUnits(st.Unit, ""),
+								interact.WithCurveNodeLocked(st.ReadOnly),
+								interact.WithCurveNodeController(ensureInteractCtrl(&st.interactCtrl)),
+								interact.WithCurveNodeHooks(interact.DragHooks[interact.CurvePoint]{
+									OnCommit: func(start, final interact.CurvePoint) {
+										if i < 0 || i >= len(st.Points) {
+											return
+										}
+										if start.Excluded != final.Excluded {
+											toggleStdPoint(st, i)
+											ptSig.Set(interact.CurvePoint{
+												X:        st.Points[i].X,
+												Y:        st.Points[i].Y,
+												Excluded: !st.Points[i].isIncluded(),
+												Label:    shortLbl,
+											})
+											return
+										}
+										if start.X != final.X || start.Y != final.Y {
+											st.Points[i].X = final.X
+											st.Points[i].Y = final.Y
+											bumpRev(st.Rev)
+										}
+									},
+								}),
+							)
+							nodeTxt := shortLbl
+							nodeCol := tok.Text
+							if !pt.isIncluded() {
+								nodeTxt = shortLbl + "（已剔除）"
+								nodeCol = tok.TextMuted
+							}
+							ui.Text(nodeTxt).Style(
+								s.FontSize(float32(tok.TextMeta)),
+								s.FontFeatures("tnum"),
+								s.TextColor(nodeCol),
+								s.SingleLine(true),
+							)
+						})
 					}
 				})
 			}

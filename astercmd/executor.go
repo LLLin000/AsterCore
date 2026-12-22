@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
@@ -353,6 +354,43 @@ func executeSingleOp(source, cmdID string, args map[string]any, plateFormat, exc
 			if nw != "" && !targetWells[nw] {
 				targetWells[nw] = true
 				normWells = append(normWells, nw)
+			}
+		}
+		forceOverride, _ := args["force_override"].(bool)
+		if !forceOverride {
+			pinned := map[string]bool{}
+			if plateMod.Plate != nil {
+				pinned = plateMod.Plate.EffectivePinnedWellSet()
+			} else {
+				for _, w := range toStringSlice(plateMod.Data["pinned_wells"]) {
+					if uw := strings.ToUpper(strings.TrimSpace(w)); uw != "" {
+						pinned[uw] = true
+					}
+				}
+				if rawOvs, ok := plateMod.Data["overrides"].([]any); ok {
+					for _, rawOv := range rawOvs {
+						if om, ok := rawOv.(map[string]any); ok {
+							if isPinned, _ := om["pinned"].(bool); isPinned {
+								if uw := strings.ToUpper(strings.TrimSpace(fmt.Sprint(om["well"]))); uw != "" {
+									pinned[uw] = true
+								}
+							}
+						}
+					}
+				}
+			}
+			var conflicts []string
+			for _, nw := range normWells {
+				if pinned[nw] {
+					conflicts = append(conflicts, nw)
+				}
+			}
+			if len(conflicts) > 0 {
+				sort.Strings(conflicts)
+				return "", "", "", "", &CommandError{
+					Code:    "PINNED_WELL_CONFLICT",
+					Message: fmt.Sprintf("孔板 %s 的孔位 [%s] 已被锁定（pinned），拒绝覆盖；如需强制覆盖请显式传入 force_override: true", plateID, strings.Join(conflicts, ", ")),
+				}
 			}
 		}
 		// Remove target wells from any previous group to avoid duplicate assignment error.

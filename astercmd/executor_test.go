@@ -111,6 +111,90 @@ func TestVerticalSliceBlankToGroupPlateWellsEmbedRelation(t *testing.T) {
 	}
 }
 
+func TestPlateAssignWellsPinnedConflictAndForceOverride(t *testing.T) {
+	src := `---
+title: Pinned Guard Test
+---
+
+` + "```asterlab" + `
+kind: group_table
+id: gt_1
+schema: 1
+rows:
+  - id: g1
+    name: G1
+    role: treatment
+  - id: g2
+    name: G2
+    role: control
+` + "```" + `
+
+` + "```asterlab" + `
+kind: plate
+id: p_1
+schema: 1
+format: 12
+groups:
+  g1: [A1, A2, A3]
+pinned_wells: [A2]
+` + "```" + `
+`
+	// Default assign hitting pinned well A2 MUST fail with PINNED_WELL_CONFLICT.
+	blocked := ExecuteBatch(src, BatchRequest{
+		Operations: []Operation{
+			{
+				CommandID: "plate.assign_wells",
+				Args: map[string]any{
+					"plate_id": "p_1",
+					"group_id": "g2",
+					"wells":    []string{"A1", "A2"},
+				},
+			},
+		},
+	})
+	if blocked.OK || blocked.Error == nil || blocked.Error.Code != "PINNED_WELL_CONFLICT" {
+		t.Fatalf("expected PINNED_WELL_CONFLICT, got %+v", blocked)
+	}
+	if !strings.Contains(blocked.Error.Message, "A2") {
+		t.Fatalf("expected conflicting well A2 in message, got %q", blocked.Error.Message)
+	}
+
+	// Non-pinned well A1 succeeds cleanly.
+	okRes := ExecuteBatch(src, BatchRequest{
+		Operations: []Operation{
+			{
+				CommandID: "plate.assign_wells",
+				Args: map[string]any{
+					"plate_id": "p_1",
+					"group_id": "g2",
+					"wells":    []string{"A1"},
+				},
+			},
+		},
+	})
+	if !okRes.OK {
+		t.Fatalf("expected non-pinned A1 assign to succeed, got %+v", okRes.Error)
+	}
+
+	// Explicit force_override: true overrides pinned well A2.
+	forced := ExecuteBatch(src, BatchRequest{
+		Operations: []Operation{
+			{
+				CommandID: "plate.assign_wells",
+				Args: map[string]any{
+					"plate_id":       "p_1",
+					"group_id":       "g2",
+					"wells":          []string{"A2"},
+					"force_override": true,
+				},
+			},
+		},
+	})
+	if !forced.OK {
+		t.Fatalf("expected force_override assign to succeed, got %+v", forced.Error)
+	}
+}
+
 func TestExecuteBatchOnFileIdempotency(t *testing.T) {
 	dir := t.TempDir()
 	docPath := filepath.Join(dir, "exp.asterml")

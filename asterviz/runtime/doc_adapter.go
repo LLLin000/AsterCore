@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterCore/docengine"
 )
 
 // ErrDocReadOnly is returned on any attempted mutation against $doc.* sources
@@ -19,13 +20,15 @@ type DocResolver interface {
 	ResolveDoc(id, field string) (any, bool)
 }
 
-// AsterDocAdapter is the canonical read-only DocResolver over *asterdoc.Document,
-// *asterdoc.SciGraph, and *asterdoc.Envelope.
+// AsterDocAdapter is the canonical DocResolver over *asterdoc.Document,
+// *asterdoc.SciGraph, and *asterdoc.Envelope. It is strictly read-only unless a
+// live *docengine.Engine is attached via NewLiveDocAdapter or WithDocEngine.
 type AsterDocAdapter struct {
 	doc    *asterdoc.Document
 	graph  *asterdoc.SciGraph
 	env    *asterdoc.Envelope
 	sealed bool
+	engine *docengine.Engine
 }
 
 // NewAsterDocAdapter constructs a read-only adapter over parsed AsterML artifacts.
@@ -44,20 +47,94 @@ func NewAsterDocAdapter(doc *asterdoc.Document, graph *asterdoc.SciGraph, env *a
 	}
 }
 
-// IsSealed reports whether the wrapped Envelope carries a tamper-evident seal.
-func (a *AsterDocAdapter) IsSealed() bool {
-	return a != nil && a.sealed
+// NewLiveDocAdapter constructs an AsterDocAdapter backed by a live *docengine.Engine
+// so reads reflect the latest EvalSnapshot and WriteDoc routes through eng.ApplyTx.
+func NewLiveDocAdapter(eng *docengine.Engine) *AsterDocAdapter {
+	a := &AsterDocAdapter{engine: eng}
+	if eng != nil {
+		a.sealed = eng.IsSealed()
+		if snap := eng.Snapshot(); snap != nil {
+			a.graph = snap.Graph
+		}
+	}
+	return a
 }
 
-// WriteDoc always rejects mutations to $doc.* sources and sealed execution ledgers.
-func (a *AsterDocAdapter) WriteDoc(id, field string, _ any) error {
-	if a != nil && a.sealed {
+// WithDocEngine attaches a live *docengine.Engine to the adapter and returns it.
+func (a *AsterDocAdapter) WithDocEngine(eng *docengine.Engine) *AsterDocAdapter {
+	if a == nil {
+		return NewLiveDocAdapter(eng)
+	}
+	a.engine = eng
+	if eng != nil {
+		a.sealed = eng.IsSealed()
+	}
+	return a
+}
+
+// IsSealed reports whether the wrapped Envelope or live DocEngine carries a tamper-evident seal.
+func (a *AsterDocAdapter) IsSealed() bool {
+	if a == nil {
+		return false
+	}
+	if a.engine != nil {
+		return a.engine.IsSealed()
+	}
+	return a.sealed
+}
+
+// WriteDoc rejects mutations when read-only, or routes through the attached live DocEngine.ApplyTx.
+func (a *AsterDocAdapter) WriteDoc(id, field string, val any) error {
+	if a != nil && a.IsSealed() {
 		return fmt.Errorf("%w: envelope is sealed (target $doc.%s.%s)", ErrDocReadOnly, id, field)
 	}
 	if strings.EqualFold(id, "ledger") || strings.EqualFold(id, "execution") || strings.EqualFold(id, "exec") {
 		return fmt.Errorf("%w: execution ledger is immutable (target $doc.%s.%s)", ErrDocReadOnly, id, field)
 	}
-	return fmt.Errorf("%w: target $doc.%s.%s", ErrDocReadOnly, id, field)
+	if a == nil || a.engine == nil {
+		return fmt.Errorf("%w: target $doc.%s.%s", ErrDocReadOnly, id, field)
+	}
+
+	var cmd docengine.TxCommand
+	switch {
+	case id == "param":
+		num, ok := asterdoc.NumericValue(val)
+		if !ok {
+			if m, isMap := val.(map[string]any); isMap {
+				if n, nOK := asterdoc.NumericValue(m["value"]); nOK {
+					u, _ := m["unit"].(string)
+					cmd = docengine.SetRuleParamCmd{Key: field, Value: asterdoc.QuantityVal{Value: n, Unit: u}}
+				}
+			}
+			if cmd == nil {
+				return fmt.Errorf("live WriteDoc($doc.param.%s) expects numeric value or {value, unit}, got %T", field, val)
+			}
+		} else {
+			cmd = docengine.SetRuleParamCmd{Key: field, Value: asterdoc.QuantityVal{Value: num}}
+		}
+	case strings.HasPrefix(field, "override."):
+		parts := strings.SplitN(strings.TrimPrefix(field, "override."), ".", 2)
+		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+			return fmt.Errorf("live WriteDoc($doc.%s.%s) expected override.<WELL>.<layer>", id, field)
+		}
+		cmd = docengine.SetCellOverrideCmd{
+			PlateID: id,
+			Well:    parts[0],
+			Layer:   parts[1],
+			Value:   fmt.Sprint(val),
+			Pin:     true,
+		}
+	default:
+		return fmt.Errorf("%w: unsupported live write target $doc.%s.%s", ErrDocReadOnly, id, field)
+	}
+
+	_, err := a.engine.ApplyTx(docengine.TxRequest{
+		ExpectRev: a.engine.Rev(),
+		Author:    "human",
+		Mode:      "design",
+		Commands:  []docengine.TxCommand{cmd},
+	})
+	return err
 }
 
 // ResolveRef parses "$doc.<id>.<field>" and resolves it read-only.
@@ -69,11 +146,66 @@ func (a *AsterDocAdapter) ResolveRef(ref string) (any, bool) {
 	return a.ResolveDoc(id, field)
 }
 
-// ResolveDoc resolves $doc.<id>.<field> against frontmatter, execution ledger,
-// SciGraph nodes (containers, groups, calc outputs, allocations), and raw AsterDoc modules.
+// ResolveDoc resolves $doc.<id>.<field> against live DocEngine snapshots (when attached),
+// frontmatter, execution ledger, SciGraph nodes, and raw AsterDoc modules.
 func (a *AsterDocAdapter) ResolveDoc(id, field string) (any, bool) {
 	if a == nil || id == "" || field == "" {
 		return nil, false
+	}
+
+	activeGraph := a.graph
+	var liveSnap *docengine.EvalSnapshot
+	if a.engine != nil {
+		liveSnap = a.engine.Snapshot()
+		if liveSnap != nil && liveSnap.Graph != nil {
+			activeGraph = liveSnap.Graph
+		}
+		// Live DocEngine $doc.param.<key> and $doc.derived.<key> reads.
+		if id == "param" {
+			if liveSnap != nil {
+				if v, ok := liveSnap.Derived["param."+field]; ok {
+					return cloneValue(v), true
+				}
+			}
+		}
+		if id == "derived" && liveSnap != nil {
+			if v, ok := liveSnap.Derived[field]; ok {
+				return cloneValue(v), true
+			}
+		}
+		// Live plate provenance and scope_count(<g1,g2>) resolution.
+		if liveSnap != nil && strings.HasPrefix(field, "scope_count(") && strings.HasSuffix(field, ")") {
+			inner := strings.TrimSuffix(strings.TrimPrefix(field, "scope_count("), ")")
+			var groups []string
+			for _, g := range strings.Split(inner, ",") {
+				if tg := strings.TrimSpace(g); tg != "" {
+					groups = append(groups, tg)
+				}
+			}
+			if cnt, ok := activeGraph.ResolvePlateGroupWellsCount(id, groups); ok {
+				return cnt, true
+			}
+		}
+		if liveSnap != nil && field == "provenance" {
+			out := map[string]asterdoc.CellProvenance{}
+			prefix := id + ":"
+			for k, v := range liveSnap.Provenance {
+				if strings.HasPrefix(k, prefix) {
+					out[k] = v
+				}
+			}
+			return out, len(out) > 0
+		}
+		if liveSnap != nil && strings.HasPrefix(field, "provenance.") {
+			parts := strings.SplitN(strings.TrimPrefix(field, "provenance."), ".", 2)
+			if len(parts) == 2 {
+				key := id + ":" + strings.ToUpper(strings.TrimSpace(parts[0])) + ":" + strings.ToLower(strings.TrimSpace(parts[1]))
+				if p, ok := liveSnap.Provenance[key]; ok {
+					return p, true
+				}
+			}
+			return nil, false
+		}
 	}
 
 	switch id {
@@ -87,7 +219,10 @@ func (a *AsterDocAdapter) ResolveDoc(id, field string) (any, bool) {
 		return a.resolveCalcPrefixed(field)
 	}
 
-	if a.graph != nil {
+	if activeGraph != nil {
+		prev := a.graph
+		a.graph = activeGraph
+		defer func() { a.graph = prev }()
 		if val, ok := a.resolveContainer(id, field); ok {
 			return cloneValue(val), true
 		}

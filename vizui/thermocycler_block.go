@@ -7,6 +7,7 @@ import (
 
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterUI/geo"
+	"github.com/LLLin000/AsterUI/geo/interact"
 	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -21,13 +22,35 @@ type ThermocyclerState struct {
 	Rev            *ui.Signal[uint64]
 	OnChange       func()
 	OnSwitchPreset func(preset string)
+
+	interactCtrl  *interact.SessionController
+	annealSig     *ui.Signal[float64]
+	annealSlotRev *ui.Signal[uint64]
 }
 
 func (st *ThermocyclerState) ensureRev() *ui.Signal[uint64] {
 	if st.Rev == nil {
 		st.Rev = ui.NewSignal(uint64(1))
 	}
+	if st.annealSlotRev == nil {
+		st.annealSlotRev = ui.NewSignal(uint64(1))
+	}
+	ensureInteractCtrl(&st.interactCtrl)
+	if st.annealSig == nil {
+		initTemp := 60.0
+		if si, pi, ok := findAnnealingStep(st.Model); ok {
+			initTemp = st.Model.Stages[si].Steps[pi].TempC
+		}
+		st.annealSig = ui.NewSignal(initTemp)
+	}
 	return st.Rev
+}
+
+func (st *ThermocyclerState) syncAnnealSig() {
+	st.ensureRev()
+	if si, pi, ok := findAnnealingStep(st.Model); ok {
+		st.annealSig.Set(st.Model.Stages[si].Steps[pi].TempC)
+	}
 }
 
 func (st *ThermocyclerState) touch(emit bool) {
@@ -105,6 +128,8 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 					next := asterdoc.DefaultThermocyclerModel(presetKey)
 					next.ID = st.Model.ID
 					st.Model = next
+					st.syncAnnealSig()
+					bumpRev(st.annealSlotRev)
 					st.touch(true)
 				})
 			})
@@ -470,4 +495,65 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 			})
 		}
 	})
+
+	if !st.ReadOnly {
+		wave1Show(st.annealSlotRev, func() {
+			si, pi, ok := findAnnealingStep(st.Model)
+			if !ok {
+				return
+			}
+			stepName := st.Model.Stages[si].Steps[pi].Name
+			if stepName == "" {
+				stepName = "退火温度"
+			}
+			axisW := float32(280)
+			if mobile {
+				axisW = 240
+			}
+			applyTm := func(tempC float64, commit bool) {
+				if si >= len(st.Model.Stages) || pi >= len(st.Model.Stages[si].Steps) {
+					return
+				}
+				st.Model.Stages[si].Steps[pi].TempC = tempC
+				if commit {
+					st.touch(true)
+				} else {
+					bumpRev(rev)
+				}
+			}
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(float32(tok.Spacing8)),
+			).Children(func() {
+				interact.AxisHandle(
+					tok,
+					st.annealSig,
+					interact.WithAxisLabel(stepName),
+					interact.WithAxisOrientation(interact.AxisHorizontal),
+					interact.WithAxisSize(axisW, 72),
+					interact.WithAxisConstraint(AnnealingTmConstraint(st.ReadOnly)),
+					interact.WithAxisReferences(
+						interact.AxisReference{Value: 55, Label: "55°C", Color: tok.TextMuted.Alpha(0.35)},
+						interact.AxisReference{Value: 60, Label: "60°C", Color: tok.InfoText.Alpha(0.40)},
+						interact.AxisReference{Value: 68, Label: "68°C", Color: tok.TextMuted.Alpha(0.35)},
+					),
+					interact.WithAxisController(ensureInteractCtrl(&st.interactCtrl)),
+					interact.WithAxisValueLabel(true),
+					interact.WithAxisHooks(interact.DragHooks[float64]{
+						OnPreview: func(cur float64) {
+							applyTm(cur, false)
+						},
+						OnCommit: func(_, final float64) {
+							applyTm(final, true)
+						},
+						OnCancel: func(start float64) {
+							st.annealSig.Set(start)
+							applyTm(start, false)
+						},
+					}),
+				)
+			})
+		})
+	}
 }

@@ -2,11 +2,13 @@ package vizui
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
 	"github.com/LLLin000/AsterCore/scimath"
 	"github.com/LLLin000/AsterUI/geo"
+	"github.com/LLLin000/AsterUI/geo/interact"
 	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -56,6 +58,9 @@ type SerialDilutionBlockState struct {
 	volDraft    *ui.Signal[string]
 	deadDraft   *ui.Signal[string]
 	unitDraft   *ui.Signal[string]
+
+	interactCtrl *interact.SessionController
+	overfillSig  *ui.Signal[float64]
 }
 
 const serialMicroWarnUL = 2.0
@@ -137,6 +142,23 @@ func (st *SerialDilutionBlockState) ensureDrafts() {
 			u = "ng/mL"
 		}
 		st.unitDraft = ui.NewSignal(u)
+	}
+	ensureInteractCtrl(&st.interactCtrl)
+	if st.overfillSig == nil {
+		st.overfillSig = ui.NewSignal(st.derivedOverfillPct())
+	}
+}
+
+func (st *SerialDilutionBlockState) derivedOverfillPct() float64 {
+	if st.StepVolumeUL <= 0 || st.DeadVolumeUL <= 0 {
+		return 0
+	}
+	return math.Round((st.DeadVolumeUL/st.StepVolumeUL)*1000) / 10
+}
+
+func (st *SerialDilutionBlockState) syncOverfillSig() {
+	if st.overfillSig != nil {
+		st.overfillSig.Set(st.derivedOverfillPct())
 	}
 }
 
@@ -238,11 +260,13 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 					field("每步 µL", st.volDraft, func(v string) {
 						if f, e := strconv.ParseFloat(strings.TrimSpace(v), 64); e == nil {
 							st.StepVolumeUL = f
+							st.syncOverfillSig()
 						}
 					})
 					field("死体积 µL", st.deadDraft, func(v string) {
 						if f, e := strconv.ParseFloat(strings.TrimSpace(v), 64); e == nil {
 							st.DeadVolumeUL = f
+							st.syncOverfillSig()
 						}
 					})
 					if st.DebugMode {
@@ -347,6 +371,61 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 				ui.Text(fmt.Sprintf("死体积 %s µL · 总配制约 %s µL", formatFloatCleanZero(extra), formatFloatCleanZero(float64(len(st.Steps))*st.StepVolumeUL+extra))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
 			}
 		})
+
+		if !st.ReadOnly {
+			applyOverfillPct := func(pct float64, commit bool) {
+				if pct < 0 {
+					return
+				}
+				base := st.StepVolumeUL
+				if base <= 0 {
+					base = 100
+				}
+				dead := math.Round(base*(pct/100.0)*100) / 100
+				st.DeadVolumeUL = dead
+				st.deadDraft.Set(formatFloatCleanZero(dead))
+				if commit {
+					st.notify()
+				} else {
+					st.Recompute()
+					bumpRev(st.Rev)
+				}
+			}
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(float32(tok.Spacing8)),
+			).Children(func() {
+				ui.Text("余量").Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.TextColor(tok.TextMuted),
+					s.SingleLine(true),
+					s.NoShrink(true),
+				)
+				interact.ScrubTrack(
+					tok,
+					st.overfillSig,
+					interact.WithScrubTrackLabel("稀释余量"),
+					interact.WithScrubTrackMode(interact.ScrubTrackOverfill),
+					interact.WithScrubTrackSize(0, float32(tok.Spacing16)),
+					interact.WithScrubTrackConstraint(OverfillScrubConstraintFor(st.derivedOverfillPct(), st.ReadOnly)),
+					interact.WithScrubTrackController(ensureInteractCtrl(&st.interactCtrl)),
+					interact.WithScrubTrackValueLabel(true),
+					interact.WithScrubTrackHooks(interact.DragHooks[float64]{
+						OnPreview: func(cur float64) {
+							applyOverfillPct(cur, false)
+						},
+						OnCommit: func(_, final float64) {
+							applyOverfillPct(final, true)
+						},
+						OnCancel: func(start float64) {
+							st.overfillSig.Set(start)
+							applyOverfillPct(start, false)
+						},
+					}),
+				)
+			})
+		}
 	})
 }
 
