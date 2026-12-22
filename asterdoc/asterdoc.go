@@ -199,6 +199,8 @@ func flattenModules(modules []Module) ([]Module, map[string]bool) {
 						ID:     textValue(bm, "id"),
 						Schema: int(numOrZero(bm["schema"])),
 						Data:   bm,
+						Start:  m.Start,
+						End:    m.End,
 					})
 				}
 			}
@@ -1199,11 +1201,12 @@ func isTimerInstanceLocked(data map[string]any) bool {
 // locked to the instance value so subsequent design parameter edits never mutate active/past runs.
 func resolveTimerBudget(doc *Document, data map[string]any) (handsOn, span int, open bool, paramRef string, locked bool) {
 	mode := textValue(data, "mode")
+	isWait := strings.EqualFold(textValue(data, "action"), "wait")
 	if isTimerInstanceLocked(data) {
 		locked = true
 		if n, ok := numericValue(data["locked_duration_sec"]); ok && n > 0 {
 			sec := int(n + 0.5)
-			if mode == "window" {
+			if mode == "window" || isWait {
 				return 0, sec, false, "", true
 			}
 			return sec, sec, false, "", true
@@ -1211,9 +1214,16 @@ func resolveTimerBudget(doc *Document, data map[string]any) (handsOn, span int, 
 		h, sp, op := timerBudgetSec(data)
 		return h, sp, op, "", true
 	}
+	if IsScheduleCalendarTimer(data) {
+		h, sp, op := timerBudgetSec(data)
+		return h, sp, op, "", false
+	}
 	switch mode {
 	case "countdown":
 		if sec, pKey, ok := resolveParamTimeSeconds(doc, data["duration"], textValue(data, "duration_ref")); ok {
+			if isWait {
+				return 0, sec, false, pKey, false
+			}
 			return sec, sec, false, pKey, false
 		}
 	case "window":
@@ -1234,29 +1244,71 @@ func quantitySeconds(val any) int {
 }
 
 func timerBudgetSec(data map[string]any) (handsOn, span int, open bool) {
+	if IsScheduleCalendarTimer(data) {
+		cal, ok := ParseScheduleCalendarFromTimer(data)
+		if !ok {
+			return 0, 0, false
+		}
+		if len(cal.Events) == 0 {
+			spanSec := cal.TotalDays * 86400
+			if spanSec < 0 {
+				spanSec = 0
+			}
+			return 0, spanSec, false
+		}
+		eval := EvaluateScheduleCalendar(cal)
+		handsOnSec := 0
+		lastEventSec := 0
+		for _, ev := range cal.Events {
+			evDurSec := ev.DurationMin * 60
+			if evDurSec < 0 {
+				evDurSec = 0
+			}
+			handsOnSec += evDurSec
+			if ev.DayOffset == eval.MaxDay && evDurSec > lastEventSec {
+				lastEventSec = evDurSec
+			}
+		}
+		spanSec := (eval.MaxDay-eval.MinDay)*86400 + lastEventSec
+		if spanSec < handsOnSec {
+			spanSec = handsOnSec
+		}
+		return handsOnSec, spanSec, false
+	}
+	isWait := strings.EqualFold(textValue(data, "action"), "wait")
 	switch textValue(data, "mode") {
 	case "countdown":
 		s := quantitySeconds(data["duration"])
+		if isWait {
+			return 0, s, false
+		}
 		return s, s, false
 	case "stopwatch":
 		s := quantitySeconds(data["duration"])
+		if isWait {
+			return 0, s, s == 0
+		}
 		return s, s, s == 0
 	case "cycle":
 		rounds := 1
 		if r, ok := numericValue(data["rounds"]); ok && r >= 1 {
 			rounds = int(r)
 		}
-		perRound := 0
+		perRoundHandsOn := 0
+		perRoundSpan := 0
 		phases, _ := data["phases"].([]any)
 		for _, raw := range phases {
 			ph, _ := raw.(map[string]any)
 			if textValue(ph, "mode") == "open" {
 				open = true
 			}
-			perRound += quantitySeconds(ph["duration"])
+			d := quantitySeconds(ph["duration"])
+			perRoundSpan += d
+			if !isWait && !strings.EqualFold(textValue(ph, "action"), "wait") {
+				perRoundHandsOn += d
+			}
 		}
-		tot := perRound * rounds
-		return tot, tot, open
+		return perRoundHandsOn * rounds, perRoundSpan * rounds, open
 	case "window":
 		off := quantitySeconds(data["offset"])
 		if off == 0 {

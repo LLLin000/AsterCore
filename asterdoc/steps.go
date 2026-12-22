@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -70,6 +71,7 @@ type StepNode struct {
 	FixedTimeHHMM  string      `json:"fixedTimeHHMM,omitempty"`
 	RelativeAfter  string      `json:"relativeAfter,omitempty"`
 	WindowSpec     string      `json:"windowSpec,omitempty"`
+	DayOffset      *int        `json:"dayOffset,omitempty"`
 	Line           int         `json:"line"`      // 1-based line number
 	LineStart      int         `json:"lineStart"` // Exact byte start of heading/fence
 	LineEnd        int         `json:"lineEnd"`   // Exact byte end of heading line
@@ -125,6 +127,7 @@ type ParsedHeadingStep struct {
 	FixedTimeHHMM string
 	RelativeAfter string
 	WindowSpec    string
+	DayOffset     *int
 	AttrStart     int // byte offset of `{` if trailing `{...}` present, else -1
 	AttrEnd       int // byte offset after `}` if present, else -1
 	RawAttr       string
@@ -221,6 +224,13 @@ func ParseHeadingStepLine(line string) (ParsedHeadingStep, bool) {
 				out.RelativeAfter = strings.TrimSpace(tok[6:])
 			case strings.HasPrefix(low, "window="):
 				out.WindowSpec = strings.TrimSpace(tok[7:])
+			case strings.HasPrefix(low, "day="), strings.HasPrefix(low, "day_offset="), strings.HasPrefix(low, "d="):
+				if eq := strings.IndexByte(tok, '='); eq > 0 {
+					if d, err := strconv.Atoi(strings.TrimSpace(tok[eq+1:])); err == nil && d >= 0 {
+						dv := d
+						out.DayOffset = &dv
+					}
+				}
 			}
 		}
 	} else {
@@ -368,13 +378,35 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 			done, total, running := countLegacyStepProgress(fm.mod.Data)
 			num := fmt.Sprintf("%d", len(tree.Roots)+1)
 			id := allocID(fm.mod.ID, "step-"+num)
+			anchor := strings.TrimSpace(strings.TrimPrefix(textValue(fm.mod.Data, "anchor"), "#"))
+			relativeAfter := strings.TrimSpace(textValue(fm.mod.Data, "relative_after"))
+			fixedTime := NormalizeStartTimeHHMM(firstNonEmpty(textValue(fm.mod.Data, "time_of_day"), textValue(fm.mod.Data, "fixed_time")))
+			var actionKind ActionKind
+			switch strings.ToLower(strings.TrimSpace(textValue(fm.mod.Data, "action"))) {
+			case "wait":
+				actionKind = ActionWait
+			case "active":
+				actionKind = ActionActive
+			}
+			var dayOffset *int
+			if rawDO, exists := fm.mod.Data["day_offset"]; exists && rawDO != nil {
+				if n, ok := numericValue(rawDO); ok && n >= 0 && n == float64(int(n)) {
+					dv := int(n)
+					dayOffset = &dv
+				}
+			}
 			nd := &StepNode{
 				ID:             id,
+				Anchor:         anchor,
 				Title:          firstNonEmpty(textValue(fm.mod.Data, "title"), id),
 				Number:         num,
 				Level:          1,
 				Depth:          0,
 				SourceKind:     "module",
+				ActionKind:     actionKind,
+				FixedTimeHHMM:  fixedTime,
+				RelativeAfter:  relativeAfter,
+				DayOffset:      dayOffset,
 				Line:           1 + strings.Count(source[:min(fm.start, len(source))], "\n"),
 				LineStart:      fm.start,
 				LineEnd:        fm.end,
@@ -385,9 +417,17 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 				ChecksTotal:    total,
 				RunningTimers:  running,
 			}
+			for _, bm := range mapSlice(fm.mod.Data["blocks"]) {
+				if bid := strings.TrimSpace(textValue(bm, "id")); bid != "" {
+					nd.OwnedModuleIDs = append(nd.OwnedModuleIDs, bid)
+				}
+			}
 			tree.Roots = append(tree.Roots, nd)
 			tree.Flat = append(tree.Flat, nd)
 			tree.ByID[nd.ID] = nd
+			if nd.Anchor != "" {
+				tree.ByID[nd.Anchor] = nd
+			}
 			tree.ByLineStart[nd.LineStart] = nd
 		}
 	}
@@ -464,6 +504,7 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 					FixedTimeHHMM: hs.FixedTimeHHMM,
 					RelativeAfter: hs.RelativeAfter,
 					WindowSpec:    hs.WindowSpec,
+					DayOffset:     hs.DayOffset,
 					Line:          lineNum,
 					LineStart:     off,
 					LineEnd:       off + len(lineText),
@@ -815,6 +856,9 @@ func SetStepStatusInSource(source, stepID string, status StepStatus) (string, er
 	}
 	if hs.WindowSpec != "" {
 		tokens = append(tokens, "window="+hs.WindowSpec)
+	}
+	if hs.DayOffset != nil {
+		tokens = append(tokens, fmt.Sprintf("day_offset=%d", *hs.DayOffset))
 	}
 	if status != StepPending {
 		tokens = append(tokens, "status="+string(status))

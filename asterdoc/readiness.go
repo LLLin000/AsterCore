@@ -210,6 +210,7 @@ var (
 		"comparator":       true,
 		"reference":        true,
 		"blank":            true,
+		"edge_pbs":         true,
 		"vehicle":          true,
 		"positive_control": true,
 		"negative_control": true,
@@ -220,6 +221,24 @@ var (
 	reProseWellCount = regexp.MustCompile(`(?i)(?:每组|单组)\s*(\d+)\s*孔`)
 	reProseStatClaim = regexp.MustCompile(`(?i)(显著上调|显著下降|显著降低|显著升高|显著差异|显著|协同作用|协同效应|协同清除|协同|p\s*<\s*0\.\d+|statistically\s+significant|synerg)`)
 )
+
+func isMoatRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "edge_pbs", "other":
+		return true
+	default:
+		return false
+	}
+}
+
+func isNonSampleRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "blank", "edge_pbs", "other":
+		return true
+	default:
+		return false
+	}
+}
 
 // DiagnoseDocument evaluates structured cross-module scientific consistency checks (SCI-01 ~ SCI-07)
 // without mutating the source document.
@@ -313,13 +332,16 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 
 	// Collect containers and well assignments.
 	type containerStat struct {
-		id         string
-		title      string
-		topology   string
-		total      int
-		hasSamples bool
-		hasFactors bool
-		byGroup    map[string]int
+		id          string
+		title       string
+		topology    string
+		total       int
+		sampleTotal int
+		hasSamples  bool
+		hasFactors  bool
+		byGroup     map[string]int
+		roles       map[string]string
+		groupWells  map[string][]string
 	}
 	containers := make([]containerStat, 0)
 	hasRack1D := false
@@ -345,7 +367,25 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 		if m.Plate != nil && len(m.Plate.Samples) > 0 {
 			hasSamples = true
 		}
+		roles := map[string]string{}
+		if rawR, ok := m.Data["roles"].(map[string]any); ok {
+			for w, rv := range rawR {
+				if uw := strings.ToUpper(strings.TrimSpace(w)); uw != "" {
+					if rs, ok := rv.(string); ok {
+						roles[uw] = strings.ToLower(strings.TrimSpace(rs))
+					}
+				}
+			}
+		}
+		if m.Plate != nil {
+			for w, rv := range m.Plate.Roles {
+				if uw := strings.ToUpper(strings.TrimSpace(w)); uw != "" {
+					roles[uw] = strings.ToLower(strings.TrimSpace(rv))
+				}
+			}
+		}
 		byG := map[string]int{}
+		gWells := map[string][]string{}
 		allW := map[string]bool{}
 		if rawG, ok := m.Data["groups"].(map[string]any); ok {
 			for gk, gv := range rawG {
@@ -353,24 +393,35 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 				if arr, ok := gv.([]any); ok {
 					for _, rawW := range arr {
 						if ws, ok := rawW.(string); ok && strings.TrimSpace(ws) != "" {
+							uw := strings.ToUpper(strings.TrimSpace(ws))
 							byG[gkey]++
-							allW[strings.ToUpper(strings.TrimSpace(ws))] = true
+							gWells[gkey] = append(gWells[gkey], uw)
+							allW[uw] = true
 						}
 					}
 				}
 			}
 		}
+		sampleTotal := 0
+		for uw := range allW {
+			if !isNonSampleRole(roles[uw]) {
+				sampleTotal++
+			}
+		}
 		cs := containerStat{
-			id:         m.ID,
-			title:      firstNonEmpty(textValue(m.Data, "title"), m.ID),
-			topology:   topo,
-			total:      len(allW),
-			hasSamples: hasSamples,
-			hasFactors: hasFactors,
-			byGroup:    byG,
+			id:          m.ID,
+			title:       firstNonEmpty(textValue(m.Data, "title"), m.ID),
+			topology:    topo,
+			total:       len(allW),
+			sampleTotal: sampleTotal,
+			hasSamples:  hasSamples,
+			hasFactors:  hasFactors,
+			byGroup:     byG,
+			roles:       roles,
+			groupWells:  gWells,
 		}
 		containers = append(containers, cs)
-		if cs.total > 0 && !cs.hasSamples && (maxIndN > 1 || topo != "rack_1d") {
+		if cs.sampleTotal > 0 && !cs.hasSamples && (maxIndN > 1 || topo != "rack_1d") {
 			add(ScientificDiagnostic{
 				Code:        "SCI-01",
 				TargetID:    cs.id,
@@ -436,13 +487,31 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 				return
 			}
 			seenGroupChecks[rec.id] = true
+			if isNonSampleRole(rec.role) {
+				return
+			}
 			for _, cs := range containers {
-				perGroup := cs.byGroup[rec.id]
+				gKey := rec.id
+				perGroup := cs.byGroup[gKey]
 				if perGroup == 0 && rec.name != "" {
-					perGroup = cs.byGroup[rec.name]
+					gKey = rec.name
+					perGroup = cs.byGroup[gKey]
 				}
 				if perGroup == 0 {
 					continue
+				}
+				ws := cs.groupWells[gKey]
+				if len(ws) > 0 {
+					sampleWells := 0
+					for _, uw := range ws {
+						if !isNonSampleRole(cs.roles[uw]) {
+							sampleWells++
+						}
+					}
+					if sampleWells == 0 {
+						continue
+					}
+					perGroup = sampleWells
 				}
 				var evParts []string
 				conflict := false
@@ -471,7 +540,7 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 						conflict = true
 					}
 				default:
-					if mentionedPerGroupWells > 0 && mentionedPerGroupWells != perGroup {
+					if len(containers) == 1 && mentionedPerGroupWells > 0 && mentionedPerGroupWells != perGroup {
 						evParts = append(evParts, fmt.Sprintf("配液/描述=%d孔", mentionedPerGroupWells))
 						conflict = true
 					}
@@ -587,6 +656,7 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 			wellsByGroup  map[string][]string
 			samples       map[string]string
 			replicates    map[string]int
+			roles         map[string]string
 			factorSig     map[string]string
 		}
 		var plates []plateUnitParsed
@@ -598,6 +668,7 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 			linkage := strings.TrimSpace(textValue(m.Data, "sample_linkage"))
 			samplesMap := map[string]string{}
 			repsMap := map[string]int{}
+			rolesMap := map[string]string{}
 			wellsByG := map[string][]string{}
 			factorDims := map[string]map[string]string{}
 
@@ -613,6 +684,9 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 				}
 				for w, r := range m.Plate.Replicates {
 					repsMap[strings.ToUpper(strings.TrimSpace(w))] = r
+				}
+				for w, rv := range m.Plate.Roles {
+					rolesMap[strings.ToUpper(strings.TrimSpace(w))] = strings.ToLower(strings.TrimSpace(rv))
 				}
 				for gid, ws := range m.Plate.Groups {
 					for _, w := range ws {
@@ -637,6 +711,13 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 				for w, rv := range rawR {
 					if rn, ok := numericValue(rv); ok && int(rn) > 0 {
 						repsMap[strings.ToUpper(strings.TrimSpace(w))] = int(rn)
+					}
+				}
+			}
+			if rawRoles, ok := m.Data["roles"].(map[string]any); ok {
+				for w, rv := range rawRoles {
+					if rs, ok := rv.(string); ok && strings.TrimSpace(rs) != "" {
+						rolesMap[strings.ToUpper(strings.TrimSpace(w))] = strings.ToLower(strings.TrimSpace(rs))
 					}
 				}
 			}
@@ -697,6 +778,7 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 				wellsByGroup:  wellsByG,
 				samples:       samplesMap,
 				replicates:    repsMap,
+				roles:         rolesMap,
 				factorSig:     fSig,
 			})
 		}
@@ -726,6 +808,9 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 				var missingSampleWells []string
 
 				for _, w := range ws {
+					if isNonSampleRole(pl.roles[w]) {
+						continue
+					}
 					sid := strings.TrimSpace(pl.samples[w])
 					if sid == "" {
 						missingSampleWells = append(missingSampleWells, w)
@@ -748,7 +833,7 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 				}
 				sort.Strings(unitOrder)
 
-				if len(groupIDFallbackWells) > 0 || len(missingSampleWells) > 0 {
+				if !isNonSampleRole(rec.role) && (len(groupIDFallbackWells) > 0 || len(missingSampleWells) > 0) {
 					badWells := append(append([]string(nil), groupIDFallbackWells...), missingSampleWells...)
 					add(ScientificDiagnostic{
 						Code:        "SCI-UNIT-01",
@@ -762,7 +847,7 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 					})
 				}
 
-				if !strings.EqualFold(rec.role, "blank") && rec.indN > 0 && len(unitOrder) > 0 && len(unitOrder) != rec.indN {
+				if !isNonSampleRole(rec.role) && rec.indN > 0 && len(unitOrder) > 0 && len(unitOrder) != rec.indN {
 					add(ScientificDiagnostic{
 						Code:        "SCI-UNIT-02",
 						TargetID:    pl.id,
@@ -811,7 +896,7 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 				})
 			}
 
-			if !strings.EqualFold(rec.role, "blank") && len(crossOccurrences) >= 2 && rec.indN > 0 {
+			if !isNonSampleRole(rec.role) && len(crossOccurrences) >= 2 && rec.indN > 0 {
 				allExplicit := true
 				combined := map[string]bool{}
 				overlapCount := 0
@@ -1126,6 +1211,16 @@ func CrossModuleWarnings(doc *Document) []string {
 		}
 		all := map[string]bool{}
 		byG := map[string]int{}
+		roles := map[string]string{}
+		if rawRoles, ok := m.Data["roles"].(map[string]any); ok {
+			for w, rv := range rawRoles {
+				if uw := strings.ToUpper(strings.TrimSpace(w)); uw != "" {
+					if rs, ok := rv.(string); ok {
+						roles[uw] = strings.ToLower(strings.TrimSpace(rs))
+					}
+				}
+			}
+		}
 		if rawGroups, ok := m.Data["groups"].(map[string]any); ok {
 			for gk, gv := range rawGroups {
 				gkey := strings.TrimSpace(gk)
@@ -1138,7 +1233,9 @@ func CrossModuleWarnings(doc *Document) []string {
 						if ws, ok := rawW.(string); ok {
 							w := strings.ToUpper(strings.TrimSpace(ws))
 							if w != "" {
-								gset[w] = true
+								if !isMoatRole(roles[w]) {
+									gset[w] = true
+								}
 								all[w] = true
 							}
 						}
@@ -1153,6 +1250,11 @@ func CrossModuleWarnings(doc *Document) []string {
 	}
 
 	var warnings []string
+	var plateIDs []string
+	for pid := range plates {
+		plateIDs = append(plateIDs, pid)
+	}
+	sort.Strings(plateIDs)
 	for _, m := range flat {
 		if m.Kind != "calculator" {
 			continue
@@ -1168,6 +1270,9 @@ func CrossModuleWarnings(doc *Document) []string {
 	}
 
 	checkGroup := func(row map[string]any) {
+		if isMoatRole(textValue(row, "role")) {
+			return
+		}
 		gid := textValue(row, "id")
 		gname := textValue(row, "name")
 		indNF, _ := numericValue(row["independent_n"])
@@ -1177,37 +1282,29 @@ func CrossModuleWarnings(doc *Document) []string {
 		}
 		repF, hasRep := numericValue(row["technical_repeats"])
 		rep := int(repF)
-		matched := 0
-		hasFactors := false
-		for _, ps := range plates {
+		label := firstNonEmpty(gname, gid)
+		for _, pid := range plateIDs {
+			ps := plates[pid]
+			matched := 0
 			if gid != "" && ps.byGroup[gid] > 0 {
-				matched += ps.byGroup[gid]
-				if ps.hasFactors {
-					hasFactors = true
-				}
+				matched = ps.byGroup[gid]
+			} else if gname != "" && ps.byGroup[gname] > 0 {
+				matched = ps.byGroup[gname]
+			}
+			if matched == 0 {
 				continue
 			}
-			if gname != "" && ps.byGroup[gname] > 0 {
-				matched += ps.byGroup[gname]
-				if ps.hasFactors {
-					hasFactors = true
+			if matched < indN {
+				warnings = append(warnings, fmt.Sprintf("group %s (%s) declares independent_n=%d, but plate %s assigns only %d well(s)", gid, label, indN, pid, matched))
+			} else if hasRep && rep >= 1 {
+				expected := indN * rep
+				ok := matched == expected || (ps.hasFactors && matched > expected && matched%expected == 0)
+				if !ok {
+					warnings = append(warnings, fmt.Sprintf("group %s (%s) declares independent_n=%d x technical_repeats=%d (%d wells), but plate %s assigns %d well(s)", gid, label, indN, rep, expected, pid, matched))
 				}
+			} else if !hasRep && matched%indN != 0 {
+				warnings = append(warnings, fmt.Sprintf("group %s (%s) declares independent_n=%d, which does not evenly divide plate %s assigned %d well(s)", gid, label, indN, pid, matched))
 			}
-		}
-		if matched == 0 {
-			return
-		}
-		label := firstNonEmpty(gname, gid)
-		if matched < indN {
-			warnings = append(warnings, fmt.Sprintf("group %s (%s) declares independent_n=%d, but plate assigns only %d well(s)", gid, label, indN, matched))
-		} else if hasRep && rep >= 1 {
-			expected := indN * rep
-			ok := matched == expected || (hasFactors && matched > expected && matched%expected == 0)
-			if !ok {
-				warnings = append(warnings, fmt.Sprintf("group %s (%s) declares independent_n=%d x technical_repeats=%d (%d wells), but plate assigns %d well(s)", gid, label, indN, rep, expected, matched))
-			}
-		} else if !hasRep && matched%indN != 0 {
-			warnings = append(warnings, fmt.Sprintf("group %s (%s) declares independent_n=%d, which does not evenly divide plate assigned %d well(s)", gid, label, indN, matched))
 		}
 	}
 

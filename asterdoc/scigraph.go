@@ -428,6 +428,8 @@ func compileSciGraph(doc *Document, hash string) *SciGraph {
 		Steps:           ParseStepTree(doc.Source, doc),
 	}
 
+	flat, _ := flattenModules(doc.Modules)
+
 	// 1. Collect step anchors ({#t0}, {#obs-6h}, ...) and link any persisted timer timestamp inside that step!
 	var walkSteps func(nodes []*StepNode)
 	walkSteps = func(nodes []*StepNode) {
@@ -441,8 +443,8 @@ func compileSciGraph(doc *Document, hash string) *SciGraph {
 					StepTitle:  sn.Title,
 					ByteOffset: sn.LineStart,
 				}
-				// Check if any timer module inside this anchored step has a recorded started_at / completed_at timestamp
-				for _, m := range doc.Modules {
+				// Check if any timer module inside this anchored step (including step@1.blocks[]) has a recorded started_at / completed_at timestamp
+				for _, m := range flat {
 					if m.Kind == "timer" && m.Start >= sn.LineStart && m.Start <= sn.ScopeEnd {
 						if ts := firstNonEmpty(textValue(m.Data, "started_at"), textValue(m.Data, "completed_at")); ts != "" {
 							if parsed, err := time.Parse(time.RFC3339, ts); err == nil {
@@ -465,8 +467,8 @@ func compileSciGraph(doc *Document, hash string) *SciGraph {
 	// Extracts explicit stock concentrations / MW written in Design or Materials bullets within the SAME file.
 	harvestProseReagents(doc.Source, g)
 
-	// 2. Compile modules in document order into Containers, Groups, Reagents, and CalcOutputs
-	for _, m := range doc.Modules {
+	// 2. Compile all modules (including nested step@1.blocks[]) in document order into Containers, Groups, Reagents, and CalcOutputs
+	for _, m := range flat {
 		g.Modules = append(g.Modules, SciModuleNode{
 			ID:    m.ID,
 			Kind:  m.Kind,

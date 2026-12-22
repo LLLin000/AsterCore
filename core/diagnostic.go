@@ -173,6 +173,14 @@ func AssessDocument(doc *asterdoc.Document, knownPantryCodes map[string]bool) As
 			}
 		}
 	}
+	isNonSampleRole := func(r string) bool {
+		switch strings.ToLower(strings.TrimSpace(r)) {
+		case "blank", "edge_pbs", "other":
+			return true
+		default:
+			return false
+		}
+	}
 	groupAllMappedWellsBlank := func(gid, gname string) bool {
 		var refs []plateWellRef
 		if k := strings.TrimSpace(gid); k != "" {
@@ -185,7 +193,7 @@ func AssessDocument(doc *asterdoc.Document, knownPantryCodes map[string]bool) As
 			return false
 		}
 		for _, r := range refs {
-			if plateWellRoles[r.plateID][r.well] != "blank" {
+			if !isNonSampleRole(plateWellRoles[r.plateID][r.well]) {
 				return false
 			}
 		}
@@ -212,8 +220,8 @@ func AssessDocument(doc *asterdoc.Document, knownPantryCodes map[string]bool) As
 				hasControlGroup = true
 				tableHasControl = true
 			}
-			// Blank rows (or groups whose mapped plate wells are all role == "blank") do not represent biological experimental units.
-			if role == "blank" || allBlankWells {
+			// Blank / edge_pbs / other moat rows (or groups whose mapped plate wells are all blank/edge_pbs/other) do not represent biological experimental units.
+			if isNonSampleRole(role) || allBlankWells {
 				continue
 			}
 			if !isControlOrBlank {
@@ -310,7 +318,7 @@ func AssessDocument(doc *asterdoc.Document, knownPantryCodes map[string]bool) As
 			if role == "control" || role == "reference" || role == "blank" || role == "negative_control" || role == "vehicle" {
 				hasControlGroup = true
 			}
-			if role == "blank" || groupAllMappedWellsBlank(m.ID, gname) {
+			if isNonSampleRole(role) || groupAllMappedWellsBlank(m.ID, gname) {
 				continue
 			}
 			if numericFromAny(m.Data["independent_n"]) <= 0 {

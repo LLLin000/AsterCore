@@ -431,20 +431,6 @@ func indexOneSource(f FileEntry, src string, mtime int64) IndexedDoc {
 		}
 		for _, m := range parsed.Modules {
 			switch m.Kind {
-			case "step":
-				if blks, ok := m.Data["blocks"].([]any); ok {
-					for _, raw := range blks {
-						bm, _ := raw.(map[string]any)
-						if bm == nil {
-							continue
-						}
-						if bk, _ := bm["kind"].(string); bk == "group_table" {
-							if rows, ok := bm["rows"].([]any); ok {
-								groupCount += len(rows)
-							}
-						}
-					}
-				}
 			case "material":
 				if pc, _ := m.Data["pantry_code"].(string); pc != "" {
 					addPantry(pc)

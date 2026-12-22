@@ -53,6 +53,7 @@ type ScheduledStep struct {
 	ActualAt        time.Time          `json:"actualAt,omitempty"`
 	CompletedAt     time.Time          `json:"completedAt,omitempty"`
 	ForecastAt      time.Time          `json:"forecastAt,omitempty"`
+	DayOffset       *int               `json:"dayOffset,omitempty"`
 	DurationSec     int                `json:"durationSec,omitempty"`
 	HandsOnSec      int                `json:"handsOnSec,omitempty"`
 	DependsOnAnchor string             `json:"dependsOnAnchor,omitempty"`
@@ -205,6 +206,9 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 	var allTimers []timerEntry
 	timersByStep := map[string][]timerEntry{}
 	addTimer := func(stepID, id string, data map[string]any) {
+		if IsScheduleCalendarTimer(data) {
+			return
+		}
 		te := timerEntry{stepID: stepID, data: data, id: id}
 		allTimers = append(allTimers, te)
 		timersByStep[stepID] = append(timersByStep[stepID], te)
@@ -283,10 +287,16 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 	}
 	for i, sn := range graph.Steps.Flat {
 		if sn.Anchor != "" && !proj.PlannedStart.IsZero() {
+			baseDay := proj.PlannedStart
+			if sn.DayOffset != nil {
+				baseDay = proj.PlannedStart.AddDate(0, 0, *sn.DayOffset)
+			}
 			if sn.FixedTimeHHMM != "" {
 				if hh, mm, ok := parseHHMM(sn.FixedTimeHHMM); ok {
-					anchorPlanned[sn.Anchor] = time.Date(proj.PlannedStart.Year(), proj.PlannedStart.Month(), proj.PlannedStart.Day(), hh, mm, 0, 0, loc)
+					anchorPlanned[sn.Anchor] = time.Date(baseDay.Year(), baseDay.Month(), baseDay.Day(), hh, mm, 0, 0, loc)
 				}
+			} else if sn.DayOffset != nil {
+				anchorPlanned[sn.Anchor] = baseDay
 			} else if i == 0 || strings.EqualFold(sn.Anchor, "t0") {
 				anchorPlanned[sn.Anchor] = proj.PlannedStart
 			}
@@ -317,7 +327,7 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 		var latestTimerCompleted time.Time
 		var hasRunningTimer bool
 		var runningTimerID string
-		var handsOnSum, spanMax int
+		var handsOnSum, spanSum int
 		var winTimerRefAnchor string
 		var winTimerOffSec int
 		var winTimerParam string
@@ -350,10 +360,6 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 				}
 			}
 			h, sp, _, pRef, _ := resolveTimerBudget(doc, te.data)
-			handsOnSum += h
-			if sp > spanMax {
-				spanMax = sp
-			}
 			if strings.EqualFold(textValue(te.data, "action"), "wait") {
 				hasExplicitWaitTimer = true
 			}
@@ -363,11 +369,17 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 				winTimerOffSec = sp
 				winTimerParam = pRef
 			} else {
+				handsOnSum += h
+				spanSum += sp
 				hasNonWindowTimer = true
 				if pRef != "" && winTimerParam == "" {
 					winTimerParam = pRef
 				}
 			}
+		}
+		stepDurationSec := spanSum
+		if !hasNonWindowTimer && hasWinTimer {
+			stepDurationSec = winTimerOffSec
 		}
 		if !stepMeta.explicitActual.IsZero() && (stepActual.IsZero() || stepMeta.explicitActual.Before(stepActual)) {
 			stepActual = stepMeta.explicitActual
@@ -450,6 +462,25 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 		case !stepMeta.explicitAtTime.IsZero():
 			tc = TimeFixed
 			plannedAt = stepMeta.explicitAtTime
+		case sn.DayOffset != nil && !proj.PlannedStart.IsZero():
+			d := proj.PlannedStart.AddDate(0, 0, *sn.DayOffset)
+			if sn.WindowSpec != "" {
+				if sT, eT, ok := parseWindowHHMMRange(d, sn.WindowSpec, loc); ok {
+					tc = TimeWindow
+					plannedAt = sT
+					windowEnd = eT
+					break
+				}
+			}
+			hh, mm := proj.PlannedStart.Hour(), proj.PlannedStart.Minute()
+			tc = TimeRelative
+			if sn.FixedTimeHHMM != "" {
+				if ph, pm, ok := parseHHMM(sn.FixedTimeHHMM); ok {
+					hh, mm = ph, pm
+					tc = TimeFixed
+				}
+			}
+			plannedAt = time.Date(d.Year(), d.Month(), d.Day(), hh, mm, 0, 0, loc)
 		case sn.WindowSpec != "" && !baseStart.IsZero():
 			if sT, eT, ok := parseWindowHHMMRange(baseStart, sn.WindowSpec, loc); ok {
 				tc = TimeWindow
@@ -514,7 +545,8 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 			WindowEnd:       windowEnd,
 			ActualAt:        stepActual,
 			CompletedAt:     stepCompletedAt,
-			DurationSec:     spanMax,
+			DayOffset:       sn.DayOffset,
+			DurationSec:     stepDurationSec,
 			HandsOnSec:      handsOnSum,
 			DependsOnAnchor: depAnchor,
 			DependsOnParam:  depParam,
@@ -584,6 +616,72 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 		}
 		if !changed {
 			break
+		}
+	}
+
+	// Pass 4: Project explicit SC-22 schedule_calendar timer events (and recurrences) into proj.Steps.
+	if !proj.PlannedStart.IsZero() {
+		flat, _ := flattenModules(doc.Modules)
+		for _, m := range flat {
+			if m.Kind != "timer" || !IsScheduleCalendarTimer(m.Data) {
+				continue
+			}
+			cal, ok := ParseScheduleCalendarFromTimer(m.Data)
+			if !ok {
+				continue
+			}
+			for _, ev := range cal.Events {
+				stepDays := []int{ev.DayOffset}
+				if ev.RecurrenceDays > 0 && cal.TotalDays > ev.DayOffset {
+					for d := ev.DayOffset + ev.RecurrenceDays; d <= cal.TotalDays; d += ev.RecurrenceDays {
+						stepDays = append(stepDays, d)
+					}
+				}
+				stStatus := StepPending
+				switch strings.ToLower(strings.TrimSpace(ev.Status)) {
+				case "done", "completed":
+					stStatus = StepCompleted
+				case "skipped":
+					stStatus = StepSkipped
+				}
+				durSec := ev.DurationMin * 60
+				if durSec < 0 {
+					durSec = 0
+				}
+				for idx, d := range stepDays {
+					dd := d
+					evDate := proj.PlannedStart.AddDate(0, 0, dd)
+					hh, mm := proj.PlannedStart.Hour(), proj.PlannedStart.Minute()
+					if ev.TimeOfDay != "" {
+						if ph, pm, ok := parseHHMM(ev.TimeOfDay); ok {
+							hh, mm = ph, pm
+						}
+					}
+					plannedAt := time.Date(evDate.Year(), evDate.Month(), evDate.Day(), hh, mm, 0, 0, loc)
+					stepID := m.ID + ":" + ev.ID
+					title := ev.Name
+					if idx > 0 {
+						stepID = fmt.Sprintf("%s:%s:d%d", m.ID, ev.ID, dd)
+						prefix := fmt.Sprintf("D%d", dd)
+						trimmedName := strings.TrimSpace(ev.Name)
+						if !strings.HasPrefix(strings.ToUpper(trimmedName), prefix) {
+							title = fmt.Sprintf("%s · %s", prefix, trimmedName)
+						}
+					}
+					proj.Steps = append(proj.Steps, ScheduledStep{
+						StepID:         stepID,
+						Number:         fmt.Sprintf("D%d", dd),
+						Title:          title,
+						ActionKind:     ActionActive,
+						TimeConstraint: TimeRelative,
+						Status:         stStatus,
+						PlannedAt:      plannedAt,
+						DayOffset:      &dd,
+						DurationSec:    durSec,
+						HandsOnSec:     durSec,
+					})
+				}
+			}
 		}
 	}
 	return proj
