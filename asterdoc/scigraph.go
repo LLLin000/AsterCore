@@ -643,6 +643,15 @@ func isSubOrganismalSliceUnit(expUnit string) bool {
 	return false
 }
 
+func isTechnicalControlRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "negative_control", "positive_control", "blank", "edge_pbs", "standard", "ntc", "other":
+		return true
+	default:
+		return false
+	}
+}
+
 func populateSciUnits(g *SciGraph) {
 	populateSciUnitsWithMeta(g, unitDesignMeta{
 		GroupIndepN:  map[string]int{},
@@ -920,6 +929,13 @@ func populateSciUnitsWithMeta(g *SciGraph, meta unitDesignMeta) {
 					UnitStatus:                   "inferred",
 				})
 			}
+			continue
+		}
+
+		// Technical assay/calibration controls (e.g. no-primary staining control, NTC, blank, standard)
+		// are NOT independent biological subjects; if they have no explicit biological sample_id or bio_rep
+		// mapping, do not emit an "unknown" BiologicalUnit that would wipe out the document's confirmed n.
+		if isTechnicalControlRole(groupRoles[gid]) && !allHaveSample && !allHaveBioRep {
 			continue
 		}
 

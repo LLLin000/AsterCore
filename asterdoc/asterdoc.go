@@ -1109,6 +1109,8 @@ func ComputeBudgetSummary(doc *Document) BudgetSummary {
 	var sum BudgetSummary
 	sum.Groups = len(doc.GroupList())
 	flat, _ := flattenModules(doc.Modules)
+	stepHandsOn, stepSpan := 0, 0
+	calHandsOn, calSpan := 0, 0
 	for _, m := range flat {
 		switch m.Kind {
 		case "step":
@@ -1123,12 +1125,27 @@ func ComputeBudgetSummary(doc *Document) BudgetSummary {
 			}
 		case "timer":
 			sec, span, open, _, _ := resolveTimerBudget(doc, m.Data)
-			sum.HandsOnSec += sec
-			sum.TotalSpanSec += span
+			if IsScheduleCalendarTimer(m.Data) {
+				calHandsOn += sec
+				if span > calSpan {
+					calSpan = span
+				}
+			} else {
+				stepHandsOn += sec
+				stepSpan += span
+			}
 			if open {
 				sum.HasOpenPhase = true
 			}
 		}
+	}
+	sum.HandsOnSec = stepHandsOn
+	if calHandsOn > sum.HandsOnSec {
+		sum.HandsOnSec = calHandsOn
+	}
+	sum.TotalSpanSec = stepSpan
+	if calSpan > sum.TotalSpanSec {
+		sum.TotalSpanSec = calSpan
 	}
 	return sum
 }
@@ -1264,7 +1281,12 @@ func timerBudgetSec(data map[string]any) (handsOn, span int, open bool) {
 			if evDurSec < 0 {
 				evDurSec = 0
 			}
-			handsOnSec += evDurSec
+			isEvWait := strings.EqualFold(ev.Action, "wait") ||
+				strings.EqualFold(ev.EventKind, "wait") ||
+				strings.EqualFold(ev.EventKind, "incubation")
+			if !isEvWait {
+				handsOnSec += evDurSec
+			}
 			if ev.DayOffset == eval.MaxDay && evDurSec > lastEventSec {
 				lastEventSec = evDurSec
 			}

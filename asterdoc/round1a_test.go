@@ -409,3 +409,128 @@ samples:
 		}
 	}
 }
+
+func TestWave2_BudgetNoDoubleCount_Units_AndTechnicalControlIndependence(t *testing.T) {
+	src := `---
+title: Wave2 Multi-Day Organoid & Technical Control Regression
+---
+` + "```asterlab\n" + `id: exp-w2
+kind: experiment
+schema: 1
+title: Wave2 Regression
+experimental_unit: 独立小鼠 (n=2/组)
+` + "```\n```asterlab\n" + `id: mat-std
+kind: material
+schema: 1
+name: pNP Standard
+role: standard
+concentration: {value: 1, unit: mM}
+source: lab_imported
+` + "```\n```asterlab\n" + `id: mat-cfu
+kind: material
+schema: 1
+name: S. aureus ATCC 25923
+role: reagent
+concentration: {value: 1000000, unit: "CFU/mL"}
+source: lab_imported
+` + "```\n```asterlab\n" + `id: gt-w2
+kind: group_table
+schema: 1
+rows:
+  - {id: g_ctrl, name: Ctrl, role: control, independent_n: 2, technical_repeats: 1}
+  - {id: g_treat, name: Treat, role: treatment, independent_n: 2, technical_repeats: 1}
+  - {id: g_nopri, name: No-Primary, role: negative_control, independent_n: 1, technical_repeats: 1}
+` + "```\n```asterlab\n" + `id: rack-w2
+kind: plate
+schema: 1
+format: 5
+topology: rack_1d
+groups:
+  g_ctrl: ["1", "2"]
+  g_treat: ["3", "4"]
+  g_nopri: ["5"]
+samples:
+  "1": M-C1
+  "2": M-C2
+  "3": M-T1
+  "4": M-T2
+roles:
+  "1": sample
+  "2": sample
+  "3": sample
+  "4": sample
+  "5": negative_control
+` + "```\n```asterlab\n" + `id: pt-w2-units
+kind: param_table
+schema: 1
+rows:
+  - {key: area, label: Electrode Area, value: 0.196, unit: cm2}
+  - {key: freq, label: EIS Start, value: 100, unit: kHz}
+  - {key: load, label: Catalyst Loading, value: 2, unit: "mol%"}
+  - {key: rate, label: Initial Velocity, value: 0.045, unit: "OD/min"}
+  - {key: press, label: Modulus, value: 1.2, unit: MPa}
+` + "```\n```asterlab\n" + `id: st-w2-cal
+kind: step
+schema: 1
+title: Campaign Calendar
+blocks:
+  - id: tm-cal
+    kind: timer
+    schema: 1
+    mode: window
+    anchor: D0
+    offset: {value: 10, unit: d}
+    schedule_window: schedule_calendar
+    phases:
+      - {event_id: e0, name: D0 Embed, day_offset: 0, time_of_day: "09:00", duration: {value: 90, unit: min}, event_kind: dosing}
+      - {event_id: e1, name: D0-D10 Culture Wait, day_offset: 0, time_of_day: "10:30", duration: {value: 1440, unit: min}, event_kind: wait, action: wait}
+      - {event_id: e2, name: D10 Endpoint, day_offset: 10, time_of_day: "10:00", duration: {value: 60, unit: min}, event_kind: endpoint}
+` + "```\n```asterlab\n" + `id: st-w2-step
+kind: step
+schema: 1
+title: Culture Wait & Bench
+blocks:
+  - id: tm-bench
+    kind: timer
+    schema: 1
+    mode: countdown
+    duration: {value: 120, unit: min}
+  - id: tm-wait
+    kind: timer
+    schema: 1
+    mode: countdown
+    action: wait
+    duration: {value: 240, unit: h}
+` + "```\n"
+
+	doc, err := Parse(src)
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+
+	// 1. Budget must NOT double-count schedule_calendar (10d + 60m = 867600s) + step timers (240h + 120m = 871200s)!
+	budget := ComputeBudgetSummary(doc)
+	wantHandsOn := 9000   // max(calHandsOn=90+60=150m=9000s, stepHandsOn=120m=7200s); wait event (1440m) excluded!
+	wantSpan := 871200    // max(stepSpan=871200, calSpan=867600), NOT sum (1738800)!
+	if budget.HandsOnSec != wantHandsOn {
+		t.Fatalf("HandsOnSec = %d, want %d (must exclude wait phase & avoid double-counting)", budget.HandsOnSec, wantHandsOn)
+	}
+	if budget.TotalSpanSec != wantSpan {
+		t.Fatalf("TotalSpanSec = %d, want %d (must use max(stepSpan, calSpan), not sum)", budget.TotalSpanSec, wantSpan)
+	}
+
+	// 2. Technical negative_control slot without sample_id must NOT wipe confirmed biological n=4 to unknown/0.
+	g := BuildSciGraph(doc)
+	if g.ExperimentalUnitIndependence != "confirmed" || g.IndependentN != 4 || !g.IndependentNKnown {
+		t.Fatalf("SciGraph independence = %q, n=%d known=%v; want confirmed, n=4, true",
+			g.ExperimentalUnitIndependence, g.IndependentN, g.IndependentNKnown)
+	}
+
+	// 3. DisplayUnit typography for new units.
+	if got := DisplayUnit("mF/cm2"); got != "mF/cm²" {
+		t.Fatalf("DisplayUnit(mF/cm2) = %q, want mF/cm²", got)
+	}
+	if got := DisplayUnit("1/s"); got != "s⁻¹" {
+		t.Fatalf("DisplayUnit(1/s) = %q, want s⁻¹", got)
+	}
+}

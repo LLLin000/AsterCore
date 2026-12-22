@@ -14,7 +14,8 @@ type ScheduleEvent struct {
 	TimeOfDay         string `json:"timeOfDay,omitempty"`         // e.g. "09:00"
 	DurationMin       int    `json:"durationMin,omitempty"`       // Window visit/procedure duration
 	RecurrenceDays    int    `json:"recurrenceDays,omitempty"`    // e.g. 2 for Q2D
-	EventKind         string `json:"eventKind,omitempty"`         // "dosing" | "sampling" | "imaging" | "endpoint"
+	EventKind         string `json:"eventKind,omitempty"`         // "dosing" | "sampling" | "imaging" | "endpoint" | "wait" | "incubation"
+	Action            string `json:"action,omitempty"`            // "active" | "wait"
 	DependsOn         string `json:"dependsOn,omitempty"`         // Upstream event ID
 	CascadeDownstream bool   `json:"cascadeDownstream,omitempty"` // Shifts when upstream event shifts
 	Status            string `json:"status,omitempty"`            // "planned" | "done" | "shifted" | "skipped"
@@ -204,7 +205,7 @@ func (m ScheduleCalendarModel) ToBlockMap(blockID string) map[string]any {
 		if durMin <= 0 {
 			durMin = 30
 		}
-		phases = append(phases, map[string]any{
+		ph := map[string]any{
 			"name":               ev.Name,
 			"duration":           map[string]any{"value": durMin, "unit": "min"},
 			"event_id":           ev.ID,
@@ -215,7 +216,11 @@ func (m ScheduleCalendarModel) ToBlockMap(blockID string) map[string]any {
 			"depends_on":         ev.DependsOn,
 			"cascade_downstream": ev.CascadeDownstream,
 			"status":             firstNonEmpty(ev.Status, "planned"),
-		})
+		}
+		if strings.TrimSpace(ev.Action) != "" {
+			ph["action"] = strings.TrimSpace(ev.Action)
+		}
+		phases = append(phases, ph)
 	}
 	return map[string]any{
 		"kind":            "timer",
@@ -260,8 +265,8 @@ func ParseScheduleCalendarFromTimer(data map[string]any) (ScheduleCalendarModel,
 			recDays = int(v)
 		}
 		durMin := 30
-		if dv, du, err := quantityParts(pm["duration"]); err == nil && strings.EqualFold(du, "min") && dv > 0 {
-			durMin = int(dv)
+		if mins, err := quantityIn(pm["duration"], "min"); err == nil && mins > 0 {
+			durMin = int(mins + 0.5)
 		}
 		cascade, _ := pm["cascade_downstream"].(bool)
 		evID := firstNonEmpty(textValue(pm, "event_id"), fmt.Sprintf("ev-%d", i+1))
@@ -273,6 +278,7 @@ func ParseScheduleCalendarFromTimer(data map[string]any) (ScheduleCalendarModel,
 			DurationMin:       durMin,
 			RecurrenceDays:    recDays,
 			EventKind:         firstNonEmpty(textValue(pm, "event_kind"), "dosing"),
+			Action:            textValue(pm, "action"),
 			DependsOn:         textValue(pm, "depends_on"),
 			CascadeDownstream: cascade,
 			Status:            firstNonEmpty(textValue(pm, "status"), "planned"),

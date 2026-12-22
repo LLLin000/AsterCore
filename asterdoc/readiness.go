@@ -833,7 +833,7 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 				}
 				sort.Strings(unitOrder)
 
-				if !isNonSampleRole(rec.role) && (len(groupIDFallbackWells) > 0 || len(missingSampleWells) > 0) {
+				if !isNonSampleRole(rec.role) && !isTechnicalControlRole(rec.role) && (len(groupIDFallbackWells) > 0 || len(missingSampleWells) > 0) {
 					badWells := append(append([]string(nil), groupIDFallbackWells...), missingSampleWells...)
 					add(ScientificDiagnostic{
 						Code:        "SCI-UNIT-01",

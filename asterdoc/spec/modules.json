@@ -778,9 +778,9 @@
         {"name": "id", "type": "string", "required": true},
         {"name": "schema", "type": "int", "required": true},
         {"name": "name", "type": "string", "required": true},
-        {"name": "role", "type": "enum", "values": ["control", "treatment", "reagent", "buffer", "matrix"], "required": true},
+        {"name": "role", "type": "enum", "values": ["control", "treatment", "reagent", "buffer", "matrix", "standard", "catalyst", "solvent"], "required": true},
         {"name": "condition", "type": "string"},
-        {"name": "concentration", "type": "quantity", "description": "支持质量浓度(mass_concentration)、摩尔浓度(amount_concentration)、稀释倍数/比例(dimensionless/fraction)或酶活浓度(enzyme_concentration)"},
+        {"name": "concentration", "type": "quantity", "description": "支持质量浓度(mass_concentration)、摩尔浓度(amount_concentration)、稀释倍数/比例(dimensionless/fraction)、酶活浓度(enzyme_concentration)及菌落/细胞浓度(colony_concentration/cell_concentration)"},
         {"name": "source", "type": "enum", "values": ["built_in", "lab_imported", "unknown"], "required": true},
         {"name": "pantry_code", "type": "string", "description": "可选储藏室标签短码 PN-*"}
       ],

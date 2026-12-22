@@ -357,9 +357,9 @@ func specValidatorFor(kind string, schema int) func(map[string]any) error {
 						return fmt.Errorf("material concentration unit %q is not registered", unit)
 					}
 					switch def.Dimension {
-					case "mass_concentration", "amount_concentration", "dimensionless", "fraction", "enzyme_concentration":
+					case "mass_concentration", "amount_concentration", "dimensionless", "fraction", "enzyme_concentration", "colony_concentration", "cell_concentration":
 					default:
-						return fmt.Errorf("material concentration unit %q has unsupported dimension %s (expected mass_concentration, amount_concentration, dimensionless, fraction, or enzyme_concentration)", unit, def.Dimension)
+						return fmt.Errorf("material concentration unit %q has unsupported dimension %s (expected mass_concentration, amount_concentration, dimensionless, fraction, enzyme_concentration, colony_concentration, or cell_concentration)", unit, def.Dimension)
 					}
 				}
 			case "sample-fields":

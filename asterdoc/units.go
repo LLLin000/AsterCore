@@ -151,6 +151,22 @@ func DisplayUnit(unit string) string {
 		return "mW/cm²"
 	case "mA/cm2":
 		return "mA/cm²"
+	case "mF/cm2":
+		return "mF/cm²"
+	case "mJ/cm2":
+		return "mJ/cm²"
+	case "J/cm2":
+		return "J/cm²"
+	case "CFU/cm2":
+		return "CFU/cm²"
+	case "mg/cm2":
+		return "mg/cm²"
+	case "umol/min", "µmol/min":
+		return "μmol/min"
+	case "1/s":
+		return "s⁻¹"
+	case "M-1*cm-1":
+		return "M⁻¹·cm⁻¹"
 	case "Cel/s":
 		return "°C/s"
 	case "Cel/min":
