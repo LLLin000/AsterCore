@@ -289,7 +289,127 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 					})
 				})
 			}
+		})
 
+		// Integrated volume-budget & dead-volume scrub strip directly ABOVE the dilution ladder.
+		// The ScrubTrack sits outside wave1Show(st.Rev) so dragging updates the ladder live without unmounting.
+		renderBudgetSummary := func() {
+			wave1Show(st.Rev, func() {
+				if len(st.Steps) == 0 {
+					return
+				}
+				totalDil := 0.0
+				nonBlank := 0
+				for _, stp := range st.Steps {
+					totalDil += stp.DiluentUL
+					if stp.Label != "Blank" {
+						nonBlank++
+					}
+				}
+				stockIn := st.Steps[0].TransferUL
+				totalPrep := float64(len(st.Steps))*st.StepVolumeUL + float64(nonBlank)*st.DeadVolumeUL
+				parts := []string{
+					fmt.Sprintf("总配制 %s µL", formatFloatCleanZero(totalPrep)),
+					fmt.Sprintf("母液 %s µL", formatFloatCleanZero(stockIn)),
+					fmt.Sprintf("稀释液 %s µL", formatFloatCleanZero(totalDil)),
+				}
+				if st.DeadVolumeUL > 0 {
+					parts = append(parts, fmt.Sprintf("死体积 %s µL/级", formatFloatCleanZero(st.DeadVolumeUL)))
+				}
+				ui.Text(strings.Join(parts, " · ")).ContentTransition(motion.NumericRoll()).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.FontFeatures("tnum"),
+					s.TextColor(tok.TextMuted),
+				)
+			})
+		}
+
+		if !st.ReadOnly {
+			applyOverfillPct := func(pct float64, commit bool) {
+				if pct < 0 {
+					return
+				}
+				base := st.StepVolumeUL
+				if base <= 0 {
+					base = 100
+				}
+				dead := math.Round(base*(pct/100.0)*100) / 100
+				st.DeadVolumeUL = dead
+				st.deadDraft.Set(formatFloatCleanZero(dead))
+				if commit {
+					st.notify()
+				} else {
+					st.Recompute()
+					bumpRev(st.Rev)
+				}
+			}
+			stripAttrs := []s.Attr{
+				s.Width(s.Fill),
+				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+				s.Radius(float32(tok.ControlRadius)),
+				s.Background(tok.RecessedWell),
+				s.BorderWidth(0),
+				s.Gap(float32(tok.Spacing8)),
+			}
+			renderScrub := func() {
+				scrubWrap := []s.Attr{
+					s.Align(s.Center),
+					s.Gap(float32(tok.Spacing8)),
+				}
+				if mobile {
+					scrubWrap = append(scrubWrap, s.Width(s.Fill))
+				} else {
+					scrubWrap = append(scrubWrap, s.Grow(1), s.MinWidth(200), s.MaxWidth(300))
+				}
+				ui.Row().Style(scrubWrap...).Children(func() {
+					ui.Text("余量").Style(
+						s.FontSize(float32(tok.TextMeta)),
+						s.TextColor(tok.TextMuted),
+						s.SingleLine(true),
+						s.NoShrink(true),
+					)
+					interact.ScrubTrack(
+						tok,
+						st.overfillSig,
+						interact.WithScrubTrackLabel("稀释余量"),
+						interact.WithScrubTrackMode(interact.ScrubTrackOverfill),
+						interact.WithScrubTrackSize(0, float32(tok.Spacing16)),
+						interact.WithScrubTrackConstraint(OverfillScrubConstraintFor(st.derivedOverfillPct(), st.ReadOnly)),
+						interact.WithScrubTrackController(ensureInteractCtrl(&st.interactCtrl)),
+						interact.WithScrubTrackValueLabel(true),
+						interact.WithScrubTrackHooks(interact.DragHooks[float64]{
+							OnPreview: func(cur float64) {
+								applyOverfillPct(cur, false)
+							},
+							OnCommit: func(_, final float64) {
+								applyOverfillPct(final, true)
+							},
+							OnCancel: func(start float64) {
+								st.overfillSig.Set(start)
+								applyOverfillPct(start, false)
+							},
+						}),
+					)
+				})
+			}
+			if mobile {
+				ui.Column().Style(stripAttrs...).Children(func() {
+					renderBudgetSummary()
+					renderScrub()
+				})
+			} else {
+				stripAttrs = append(stripAttrs, s.Align(s.Center))
+				ui.Row().Style(stripAttrs...).Children(func() {
+					renderBudgetSummary()
+					ui.Spacer()
+					renderScrub()
+				})
+			}
+		} else {
+			renderBudgetSummary()
+		}
+
+		wave1Show(st.Rev, func() {
 			// Ladder
 			top := st.TopConc
 			if len(st.Steps) == 0 {
@@ -366,66 +486,7 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 					ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing4)*0.25), s.Background(tok.HairlineDivider))
 				}
 			}
-			if st.DeadVolumeUL > 0 && len(st.Steps) > 0 {
-				extra := st.DeadVolumeUL
-				ui.Text(fmt.Sprintf("死体积 %s µL · 总配制约 %s µL", formatFloatCleanZero(extra), formatFloatCleanZero(float64(len(st.Steps))*st.StepVolumeUL+extra))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
-			}
 		})
-
-		if !st.ReadOnly {
-			applyOverfillPct := func(pct float64, commit bool) {
-				if pct < 0 {
-					return
-				}
-				base := st.StepVolumeUL
-				if base <= 0 {
-					base = 100
-				}
-				dead := math.Round(base*(pct/100.0)*100) / 100
-				st.DeadVolumeUL = dead
-				st.deadDraft.Set(formatFloatCleanZero(dead))
-				if commit {
-					st.notify()
-				} else {
-					st.Recompute()
-					bumpRev(st.Rev)
-				}
-			}
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Gap(float32(tok.Spacing8)),
-			).Children(func() {
-				ui.Text("余量").Style(
-					s.FontSize(float32(tok.TextMeta)),
-					s.TextColor(tok.TextMuted),
-					s.SingleLine(true),
-					s.NoShrink(true),
-				)
-				interact.ScrubTrack(
-					tok,
-					st.overfillSig,
-					interact.WithScrubTrackLabel("稀释余量"),
-					interact.WithScrubTrackMode(interact.ScrubTrackOverfill),
-					interact.WithScrubTrackSize(0, float32(tok.Spacing16)),
-					interact.WithScrubTrackConstraint(OverfillScrubConstraintFor(st.derivedOverfillPct(), st.ReadOnly)),
-					interact.WithScrubTrackController(ensureInteractCtrl(&st.interactCtrl)),
-					interact.WithScrubTrackValueLabel(true),
-					interact.WithScrubTrackHooks(interact.DragHooks[float64]{
-						OnPreview: func(cur float64) {
-							applyOverfillPct(cur, false)
-						},
-						OnCommit: func(_, final float64) {
-							applyOverfillPct(final, true)
-						},
-						OnCancel: func(start float64) {
-							st.overfillSig.Set(start)
-							applyOverfillPct(start, false)
-						},
-					}),
-				)
-			})
-		}
 	})
 }
 

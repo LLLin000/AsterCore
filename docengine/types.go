@@ -195,6 +195,29 @@ func (c RecordActualParamCmd) CommandName() string    { return "record_actual_pa
 func (c RecordActualParamCmd) RequiresEditMode() bool { return false }
 func (c RecordActualParamCmd) TargetNodes() []string  { return []string{paramNodeID(c.Key)} }
 
+// UpdateModuleCmd applies a general module patch through docengine.ApplyTx,
+// enforcing ExpectRev, SealedDesign, and ModeLabShield while re-materializing
+// Stratum-1/2 plates and re-evaluating downstream DAG vertices.
+type UpdateModuleCmd struct {
+	ModuleID string
+	Patch    map[string]any
+}
+
+func (c UpdateModuleCmd) CommandName() string    { return "update_module" }
+func (c UpdateModuleCmd) RequiresEditMode() bool { return true }
+func (c UpdateModuleCmd) TargetNodes() []string  { return []string{strings.TrimSpace(c.ModuleID)} }
+
+// TogglePinnedWellsCmd toggles pinned state for the specified wells on a plate
+// through docengine, updating BOTH PinnedWells and Overrides/provenance atomically.
+type TogglePinnedWellsCmd struct {
+	PlateID string
+	Wells   []string
+}
+
+func (c TogglePinnedWellsCmd) CommandName() string    { return "toggle_pinned_wells" }
+func (c TogglePinnedWellsCmd) RequiresEditMode() bool { return true }
+func (c TogglePinnedWellsCmd) TargetNodes() []string  { return []string{plateNodeID(c.PlateID)} }
+
 // TxRequest wraps an atomic batch of typed semantic commands with concurrency and pin controls.
 type TxRequest struct {
 	ExpectRev      uint64

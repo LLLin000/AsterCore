@@ -730,79 +730,14 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 					st.OnChange()
 				}
 			})
-			ui.Text("余量(%)").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-			wave1CompactInput("ratio-overage:"+st.ID, st.overageDraft, "10", 48, tok, func(raw string) {
-				val, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-				if err != nil || val < 0 {
-					st.paramParseErr = "配制余量百分比不能为负"
-					bumpRev(st.Rev)
-					return
-				}
-				st.paramParseErr = ""
-				st.Input.OveragePct = val
-				st.overfillSig.Set(val)
-				bumpRev(st.Rev)
-				if st.OnChange != nil {
-					st.OnChange()
-				}
-			})
 		})
 	}
 
-	if density != "small" && !st.ReadOnly {
-		applyOverfill := func(pct float64, commit bool) {
-			if pct < 0 {
-				return
-			}
-			st.paramParseErr = ""
-			st.Input.OveragePct = pct
-			st.overageDraft.Set(formatFloatCleanZero(pct))
-			bumpRev(st.Rev)
-			if commit && st.OnChange != nil {
-				st.OnChange()
-			}
-		}
-		ui.Row().Style(
-			s.Width(s.Fill),
-			s.Align(s.Center),
-			s.Gap(float32(tok.Spacing8)),
-		).Children(func() {
-			ui.Text("余量").Style(
-				s.FontSize(float32(tok.TextMeta)),
-				s.TextColor(tok.TextMuted),
-				s.SingleLine(true),
-				s.NoShrink(true),
-			)
-			interact.ScrubTrack(
-				tok,
-				st.overfillSig,
-				interact.WithScrubTrackLabel("配制余量"),
-				interact.WithScrubTrackMode(interact.ScrubTrackOverfill),
-				interact.WithScrubTrackSize(0, float32(tok.Spacing16)),
-				interact.WithScrubTrackConstraint(OverfillScrubConstraintFor(st.Input.OveragePct, st.ReadOnly)),
-				interact.WithScrubTrackController(ensureInteractCtrl(&st.interactCtrl)),
-				interact.WithScrubTrackValueLabel(true),
-				interact.WithScrubTrackHooks(interact.DragHooks[float64]{
-					OnPreview: func(cur float64) {
-						applyOverfill(cur, false)
-					},
-					OnCommit: func(_, final float64) {
-						applyOverfill(final, true)
-					},
-					OnCancel: func(start float64) {
-						st.overfillSig.Set(start)
-						applyOverfill(start, false)
-					},
-				}),
-			)
-		})
-	}
-
-	wave1Show(st.Rev, func() {
-		rNow, tcNow, _ := st.Evaluate()
-		ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing12))).Children(func() {
-			// Strict scientific safety gate: never render a proportional RatioBar or valid-looking
-			// output volumes when ComputeRatioDilution fails.
+	// Unified proportion RatioBar + inline scrubbable overfill control (zero duplicate text input).
+	// The ScrubTrack sits outside wave1Show(st.Rev) so dragging never unmounts its pointer session.
+	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
+		wave1Show(st.Rev, func() {
+			rNow, _, _ := st.Evaluate()
 			if !rNow.Valid {
 				ui.Row().Style(
 					s.Width(s.Fill),
@@ -819,31 +754,136 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 				})
 				return
 			}
-
-			frac := 0.0
-			if rNow.TotalVolumeUL > 0 {
-				frac = rNow.StockVolumeUL / rNow.TotalVolumeUL
-			}
-			stockPct := frac * 100
-			dilPct := 100 - stockPct
-			accentCol := tok.InfoText
-
-			// Proportional RatioBar track (with optional dashed +overage extension cap)
 			ratioPrepGeoBar(tok, st, rNow, float32(tok.Spacing8), 0)
+		})
 
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-				ui.Text(fmt.Sprintf("%.2f%% %s", stockPct, st.StockLabel)).Style(
-					s.FontSize(float32(tok.TextMeta)),
-					s.FontFeatures("tnum"),
-					s.TextColor(accentCol),
-				)
-				ui.Spacer()
-				ui.Text(fmt.Sprintf("%.2f%% %s", dilPct, st.DiluentLabel)).Style(
-					s.FontSize(float32(tok.TextMeta)),
-					s.FontFeatures("tnum"),
-					s.TextColor(tok.TextMuted),
-				)
+		renderRatioPctPair := func(compactInline bool) {
+			wave1Show(st.Rev, func() {
+				rNow, _, _ := st.Evaluate()
+				if !rNow.Valid {
+					return
+				}
+				frac := 0.0
+				if rNow.TotalVolumeUL > 0 {
+					frac = rNow.StockVolumeUL / rNow.TotalVolumeUL
+				}
+				stockPct := frac * 100
+				dilPct := 100 - stockPct
+				accentCol := tok.InfoText
+				if compactInline {
+					ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.NoShrink(true)).Children(func() {
+						ui.Text(fmt.Sprintf("%.2f%% %s", stockPct, st.StockLabel)).Style(
+							s.FontSize(float32(tok.TextMeta)),
+							s.FontFeatures("tnum"),
+							s.TextColor(accentCol),
+							s.SingleLine(true),
+						)
+						ui.Text("·").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+						ui.Text(fmt.Sprintf("%.2f%% %s", dilPct, st.DiluentLabel)).Style(
+							s.FontSize(float32(tok.TextMeta)),
+							s.FontFeatures("tnum"),
+							s.TextColor(tok.TextMuted),
+							s.SingleLine(true),
+						)
+					})
+					return
+				}
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+					ui.Text(fmt.Sprintf("%.2f%% %s", stockPct, st.StockLabel)).Style(
+						s.FontSize(float32(tok.TextMeta)),
+						s.FontFeatures("tnum"),
+						s.TextColor(accentCol),
+					)
+					ui.Spacer()
+					ui.Text(fmt.Sprintf("%.2f%% %s", dilPct, st.DiluentLabel)).Style(
+						s.FontSize(float32(tok.TextMeta)),
+						s.FontFeatures("tnum"),
+						s.TextColor(tok.TextMuted),
+					)
+				})
 			})
+		}
+
+		if density != "small" && !st.ReadOnly {
+			applyOverfill := func(pct float64, commit bool) {
+				if pct < 0 {
+					return
+				}
+				st.paramParseErr = ""
+				st.Input.OveragePct = pct
+				st.overageDraft.Set(formatFloatCleanZero(pct))
+				bumpRev(st.Rev)
+				if commit && st.OnChange != nil {
+					st.OnChange()
+				}
+			}
+			renderScrub := func() {
+				scrubAttrs := []s.Attr{
+					s.Align(s.Center),
+					s.Gap(float32(tok.Spacing8)),
+				}
+				if mobile {
+					scrubAttrs = append(scrubAttrs, s.Width(s.Fill))
+				} else {
+					scrubAttrs = append(scrubAttrs, s.Grow(1), s.MinWidth(200), s.MaxWidth(280))
+				}
+				ui.Row().Style(scrubAttrs...).Children(func() {
+					ui.Text("余量").Style(
+						s.FontSize(float32(tok.TextMeta)),
+						s.TextColor(tok.TextMuted),
+						s.SingleLine(true),
+						s.NoShrink(true),
+					)
+					interact.ScrubTrack(
+						tok,
+						st.overfillSig,
+						interact.WithScrubTrackLabel("配制余量"),
+						interact.WithScrubTrackMode(interact.ScrubTrackOverfill),
+						interact.WithScrubTrackSize(0, float32(tok.Spacing16)),
+						interact.WithScrubTrackConstraint(OverfillScrubConstraintFor(st.Input.OveragePct, st.ReadOnly)),
+						interact.WithScrubTrackController(ensureInteractCtrl(&st.interactCtrl)),
+						interact.WithScrubTrackValueLabel(true),
+						interact.WithScrubTrackHooks(interact.DragHooks[float64]{
+							OnPreview: func(cur float64) {
+								applyOverfill(cur, false)
+							},
+							OnCommit: func(_, final float64) {
+								applyOverfill(final, true)
+							},
+							OnCancel: func(start float64) {
+								st.overfillSig.Set(start)
+								applyOverfill(start, false)
+							},
+						}),
+					)
+				})
+			}
+			if mobile {
+				renderRatioPctPair(false)
+				ui.Row().Key("ratio-overage:" + st.ID).Style(s.Width(s.Fill), s.Align(s.Center)).Children(renderScrub)
+			} else {
+				ui.Row().Key("ratio-overage:"+st.ID).Style(
+					s.Width(s.Fill),
+					s.Align(s.Center),
+					s.Gap(float32(tok.Spacing12)),
+				).Children(func() {
+					renderRatioPctPair(true)
+					ui.Spacer()
+					renderScrub()
+				})
+			}
+		} else {
+			renderRatioPctPair(false)
+		}
+	})
+
+	wave1Show(st.Rev, func() {
+		rNow, tcNow, _ := st.Evaluate()
+		if !rNow.Valid {
+			return
+		}
+		ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing12))).Children(func() {
+			accentCol := tok.InfoText
 
 			stockStr := formatVolumeSmart(rNow.StockVolumeUL)
 			dilStr := formatVolumeSmart(rNow.DiluentVolumeUL)

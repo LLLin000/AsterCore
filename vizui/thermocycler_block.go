@@ -171,43 +171,130 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 			geo.StepRail(tok, railNodes, geo.WithStepAxis(geo.AxisHorizontal), geo.WithSignalDoneNodes(), geo.WithStepRailLabel("热循环阶段"))
 		}
 
-		type tcCycleZone struct {
-			startIdx int
-			endIdx   int
-			cycles   int
+	})
+
+	renderThermalChart := func() {
+		profH := float32(216)
+		if mobile {
+			profH = 172
 		}
-		var flatSteps []asterdoc.ThermocyclerStep
-		var cycleZones []tcCycleZone
-		for _, stage := range st.Model.Stages {
-			startIdx := len(flatSteps)
-			flatSteps = append(flatSteps, stage.Steps...)
-			if stage.Kind == "cycle" && stage.Cycles > 1 && len(stage.Steps) > 0 {
-				cycleZones = append(cycleZones, tcCycleZone{
-					startIdx: startIdx,
-					endIdx:   len(flatSteps) - 1,
-					cycles:   stage.Cycles,
+		chartPanelAttrs := []s.Attr{
+			s.Radius(float32(tok.PanelRadius)),
+			s.Background(tok.Elevated.Alpha(0.55)),
+			s.BorderWidth(1),
+			s.BorderColor(tok.BorderSubtle),
+		}
+		if mobile {
+			chartPanelAttrs = append(chartPanelAttrs, s.Width(s.Fill))
+		} else {
+			chartPanelAttrs = append(chartPanelAttrs, s.Grow(3), s.MinWidth(380), s.MaxWidth(540))
+		}
+		ui.Column().Style(chartPanelAttrs...).Children(func() {
+			// Integrated annealing band control in the thermal profile header.
+			// Keyed by st.annealSlotRev (sibling to wave1Show(rev)) so dragging never unmounts AxisHandle.
+			if !st.ReadOnly {
+				wave1Show(st.annealSlotRev, func() {
+					si, pi, ok := findAnnealingStep(st.Model)
+					if !ok {
+						return
+					}
+					stepName := st.Model.Stages[si].Steps[pi].Name
+					if stepName == "" {
+						stepName = "退火温度"
+					}
+					axisW := float32(180)
+					if mobile {
+						axisW = 144
+					}
+					applyTm := func(tempC float64, commit bool) {
+						if si >= len(st.Model.Stages) || pi >= len(st.Model.Stages[si].Steps) {
+							return
+						}
+						st.Model.Stages[si].Steps[pi].TempC = tempC
+						if commit {
+							st.touch(true)
+						} else {
+							bumpRev(rev)
+						}
+					}
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Wrap(mobile),
+						s.Align(s.Center),
+						s.Justify(s.SpaceBetween),
+						s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+						s.Gap(float32(tok.Spacing8)),
+					).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(float32(tok.Spacing4)*0.5)).Children(func() {
+							ui.Dynamic(func() {
+								curTm := st.annealSig.Get()
+								ui.Text(fmt.Sprintf("%s · %.1f°C", stepName, curTm)).Style(
+									s.FontSize(float32(tok.TextData)),
+									s.FontWeight(s.Semibold),
+									s.FontFeatures("tnum"),
+									s.TextColor(tok.InfoText),
+									s.SingleLine(true),
+								)
+							})
+							ui.Text("40–75°C").Style(
+								s.FontSize(float32(tok.TextMeta)),
+								s.FontFeatures("tnum"),
+								s.TextColor(tok.TextMuted),
+								s.SingleLine(true),
+							)
+						})
+						interact.AxisHandle(
+							tok,
+							st.annealSig,
+							interact.WithAxisLabel(stepName),
+							interact.WithAxisOrientation(interact.AxisHorizontal),
+							interact.WithAxisSize(axisW, 36),
+							interact.WithAxisConstraint(AnnealingTmConstraint(st.ReadOnly)),
+							interact.WithAxisReferences(
+								interact.AxisReference{Value: 55, Label: "55°C", Color: tok.TextMuted.Alpha(0.35)},
+								interact.AxisReference{Value: 60, Label: "60°C", Color: tok.InfoText.Alpha(0.40)},
+								interact.AxisReference{Value: 68, Label: "68°C", Color: tok.TextMuted.Alpha(0.35)},
+							),
+							interact.WithAxisController(ensureInteractCtrl(&st.interactCtrl)),
+							interact.WithAxisValueLabel(true),
+							interact.WithAxisHooks(interact.DragHooks[float64]{
+								OnPreview: func(cur float64) {
+									applyTm(cur, false)
+								},
+								OnCommit: func(_, final float64) {
+									applyTm(final, true)
+								},
+								OnCancel: func(start float64) {
+									st.annealSig.Set(start)
+									applyTm(start, false)
+								},
+							}),
+						)
+					})
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
 				})
 			}
-		}
 
-		renderThermalChart := func() {
-			profH := float32(240)
-			if mobile {
-				profH = 188
-			}
-			chartAttrs := []s.Attr{
-				s.Height(profH),
-				s.Radius(float32(tok.PanelRadius)),
-				s.Background(tok.Elevated.Alpha(0.55)),
-				s.BorderWidth(1),
-				s.BorderColor(tok.BorderSubtle),
-			}
-			if mobile {
-				chartAttrs = append(chartAttrs, s.Width(s.Fill))
-			} else {
-				chartAttrs = append(chartAttrs, s.Grow(3), s.MinWidth(380), s.MaxWidth(540))
-			}
-			ui.Box().Style(chartAttrs...).Draw(func(p *ui.Painter, r ui.Rect) {
+			wave1Show(rev, func() {
+				type tcCycleZone struct {
+					startIdx int
+					endIdx   int
+					cycles   int
+				}
+				var flatSteps []asterdoc.ThermocyclerStep
+				var cycleZones []tcCycleZone
+				for _, stage := range st.Model.Stages {
+					startIdx := len(flatSteps)
+					flatSteps = append(flatSteps, stage.Steps...)
+					if stage.Kind == "cycle" && stage.Cycles > 1 && len(stage.Steps) > 0 {
+						cycleZones = append(cycleZones, tcCycleZone{
+							startIdx: startIdx,
+							endIdx:   len(flatSteps) - 1,
+							cycles:   stage.Cycles,
+						})
+					}
+				}
+				ui.Box().Style(s.Width(s.Fill), s.Height(profH)).Draw(func(p *ui.Painter, r ui.Rect) {
 				if len(flatSteps) == 0 {
 					return
 				}
@@ -419,10 +506,13 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 						p.Text(singleTs, tx, chosenY, it.col)
 					}
 				}
+				})
 			})
-		}
+		})
+	}
 
-		renderStageList := func() {
+	renderStageList := func() {
+		wave1Show(rev, func() {
 			listAttrs := []s.Attr{
 				s.Radius(float32(tok.PanelRadius)),
 				s.Background(tok.Elevated),
@@ -481,79 +571,18 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 					}
 				}
 			})
-		}
+		})
+	}
 
-		if mobile {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing12))).Children(func() {
-				renderThermalChart()
-				renderStageList()
-			})
-		} else {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(float32(tok.Spacing16))).Children(func() {
-				renderThermalChart()
-				renderStageList()
-			})
-		}
-	})
-
-	if !st.ReadOnly {
-		wave1Show(st.annealSlotRev, func() {
-			si, pi, ok := findAnnealingStep(st.Model)
-			if !ok {
-				return
-			}
-			stepName := st.Model.Stages[si].Steps[pi].Name
-			if stepName == "" {
-				stepName = "退火温度"
-			}
-			axisW := float32(280)
-			if mobile {
-				axisW = 240
-			}
-			applyTm := func(tempC float64, commit bool) {
-				if si >= len(st.Model.Stages) || pi >= len(st.Model.Stages[si].Steps) {
-					return
-				}
-				st.Model.Stages[si].Steps[pi].TempC = tempC
-				if commit {
-					st.touch(true)
-				} else {
-					bumpRev(rev)
-				}
-			}
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Gap(float32(tok.Spacing8)),
-			).Children(func() {
-				interact.AxisHandle(
-					tok,
-					st.annealSig,
-					interact.WithAxisLabel(stepName),
-					interact.WithAxisOrientation(interact.AxisHorizontal),
-					interact.WithAxisSize(axisW, 72),
-					interact.WithAxisConstraint(AnnealingTmConstraint(st.ReadOnly)),
-					interact.WithAxisReferences(
-						interact.AxisReference{Value: 55, Label: "55°C", Color: tok.TextMuted.Alpha(0.35)},
-						interact.AxisReference{Value: 60, Label: "60°C", Color: tok.InfoText.Alpha(0.40)},
-						interact.AxisReference{Value: 68, Label: "68°C", Color: tok.TextMuted.Alpha(0.35)},
-					),
-					interact.WithAxisController(ensureInteractCtrl(&st.interactCtrl)),
-					interact.WithAxisValueLabel(true),
-					interact.WithAxisHooks(interact.DragHooks[float64]{
-						OnPreview: func(cur float64) {
-							applyTm(cur, false)
-						},
-						OnCommit: func(_, final float64) {
-							applyTm(final, true)
-						},
-						OnCancel: func(start float64) {
-							st.annealSig.Set(start)
-							applyTm(start, false)
-						},
-					}),
-				)
-			})
+	if mobile {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing12))).Children(func() {
+			renderThermalChart()
+			renderStageList()
+		})
+	} else {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(float32(tok.Spacing16))).Children(func() {
+			renderThermalChart()
+			renderStageList()
 		})
 	}
 }

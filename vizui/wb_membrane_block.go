@@ -166,29 +166,31 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 			})
 		}
 
-		var marks []asterdoc.GelLadderBand
-		for _, b := range st.Model.MarkerBands {
-			marks = append(marks, asterdoc.GelLadderBand{Size: b.KDa, Unit: "kDa", Rf: b.Rf})
-		}
+	})
 
-		renderMembraneCanvas := func() {
-			memH := float32(300)
-			if mobile {
-				memH = 260
-			}
-			canvasAttrs := []s.Attr{
-				s.Height(memH),
-				s.Radius(float32(tok.PanelRadius)),
-				s.Background(tok.RecessedWell),
-				s.BorderWidth(1),
-				s.BorderColor(tok.BorderSubtle),
-			}
-			if mobile {
-				canvasAttrs = append(canvasAttrs, s.Width(s.Fill))
-			} else {
-				canvasAttrs = append(canvasAttrs, s.Grow(3), s.MinWidth(380), s.MaxWidth(520))
-			}
-			ui.Box().Style(canvasAttrs...).Draw(func(p *ui.Painter, r ui.Rect) {
+	renderMembranePanel := func() {
+		memH := float32(280)
+		if mobile {
+			memH = 248
+		}
+		panelAttrs := []s.Attr{
+			s.Radius(float32(tok.PanelRadius)),
+			s.Background(tok.RecessedWell),
+			s.BorderWidth(1),
+			s.BorderColor(tok.BorderSubtle),
+		}
+		if mobile {
+			panelAttrs = append(panelAttrs, s.Width(s.Fill))
+		} else {
+			panelAttrs = append(panelAttrs, s.Grow(3), s.MinWidth(380), s.MaxWidth(520))
+		}
+		ui.Column().Style(panelAttrs...).Children(func() {
+			wave1Show(rev, func() {
+				var marks []asterdoc.GelLadderBand
+				for _, b := range st.Model.MarkerBands {
+					marks = append(marks, asterdoc.GelLadderBand{Size: b.KDa, Unit: "kDa", Rf: b.Rf})
+				}
+				ui.Box().Style(s.Width(s.Fill), s.Height(memH)).Draw(func(p *ui.Painter, r ui.Rect) {
 				leftW := float32(52)
 				annotW := float32(146)
 				if mobile || r.W < 380 {
@@ -400,10 +402,90 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 						}
 					}
 				}
+				})
 			})
-		}
 
-		renderStripInspector := func() {
+			// Integrated cut-line calibration rail mounted directly inside the membrane panel.
+			// Keyed by st.cutListRev (sibling to wave1Show(rev)) so dragging never unmounts AxisHandle.
+			if !st.ReadOnly {
+				wave1Show(st.cutListRev, func() {
+					if len(st.Model.CutLines) == 0 {
+						return
+					}
+					minCal := st.Model.CalibratedMinKDa
+					maxCal := st.Model.CalibratedMaxKDa
+					if minCal <= 0 || maxCal <= minCal {
+						minCal, maxCal = 10, 250
+					}
+					refs := WBCutReferences(st.Model.Targets, tok)
+					axisW := float32(192)
+					if len(st.Model.CutLines) > 1 || mobile {
+						axisW = 156
+					}
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Wrap(true),
+						s.Align(s.Center),
+						s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+						s.Gap(float32(tok.Spacing8)),
+					).Children(func() {
+						ui.Text("裁切微调").Style(
+							s.FontSize(float32(tok.TextMeta)),
+							s.TextColor(tok.TextMuted),
+							s.SingleLine(true),
+							s.NoShrink(true),
+						)
+						for idx := range st.Model.CutLines {
+							i := idx
+							cut := st.Model.CutLines[i]
+							sig := st.ensureCutSig(i, cut)
+							c := WBCutConstraint(i, cut.CutKDa, st.Model.Targets, minCal, maxCal, st.ReadOnly)
+							applyCut := func(kda float64, commit bool) {
+								if i < 0 || i >= len(st.Model.CutLines) {
+									return
+								}
+								st.Model.CutLines[i].CutKDa = kda
+								st.Model.CutLines[i].Label = fmt.Sprintf("%.0f kDa 裁膜线", kda)
+								asterdoc.AssignTargetsToStrips(&st.Model)
+								if commit {
+									st.touch(true)
+								} else {
+									bumpRev(rev)
+								}
+							}
+							interact.AxisHandle(
+								tok,
+								sig,
+								interact.WithAxisLabel(fmt.Sprintf("裁膜线 %d", i+1)),
+								interact.WithAxisOrientation(interact.AxisHorizontal),
+								interact.WithAxisSize(axisW, 40),
+								interact.WithAxisConstraint(c),
+								interact.WithAxisReferences(refs...),
+								interact.WithAxisController(ensureInteractCtrl(&st.interactCtrl)),
+								interact.WithAxisValueLabel(true),
+								interact.WithAxisHooks(interact.DragHooks[float64]{
+									OnPreview: func(cur float64) {
+										applyCut(cur, false)
+									},
+									OnCommit: func(_, final float64) {
+										applyCut(final, true)
+									},
+									OnCancel: func(start float64) {
+										sig.Set(start)
+										applyCut(start, false)
+									},
+								}),
+							)
+						}
+					})
+				})
+			}
+		})
+	}
+
+	renderStripInspector := func() {
+		wave1Show(rev, func() {
 			inspAttrs := []s.Attr{
 				s.Radius(float32(tok.PanelRadius)),
 				s.Background(tok.Elevated),
@@ -487,85 +569,18 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 					}
 				}
 			})
-		}
+		})
+	}
 
-		if mobile {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing12))).Children(func() {
-				renderMembraneCanvas()
-				renderStripInspector()
-			})
-		} else {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(float32(tok.Spacing16))).Children(func() {
-				renderMembraneCanvas()
-				renderStripInspector()
-			})
-		}
-	})
-
-	if !st.ReadOnly {
-		wave1Show(st.cutListRev, func() {
-			if len(st.Model.CutLines) == 0 {
-				return
-			}
-			minCal := st.Model.CalibratedMinKDa
-			maxCal := st.Model.CalibratedMaxKDa
-			if minCal <= 0 || maxCal <= minCal {
-				minCal, maxCal = 10, 250
-			}
-			refs := WBCutReferences(st.Model.Targets, tok)
-			axisW := float32(280)
-			if mobile {
-				axisW = 240
-			}
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Wrap(true),
-				s.Align(s.Start),
-				s.Gap(float32(tok.Spacing12)),
-			).Children(func() {
-				for idx := range st.Model.CutLines {
-					i := idx
-					cut := st.Model.CutLines[i]
-					sig := st.ensureCutSig(i, cut)
-					c := WBCutConstraint(i, cut.CutKDa, st.Model.Targets, minCal, maxCal, st.ReadOnly)
-					applyCut := func(kda float64, commit bool) {
-						if i < 0 || i >= len(st.Model.CutLines) {
-							return
-						}
-						st.Model.CutLines[i].CutKDa = kda
-						st.Model.CutLines[i].Label = fmt.Sprintf("%.0f kDa 裁膜线", kda)
-						asterdoc.AssignTargetsToStrips(&st.Model)
-						if commit {
-							st.touch(true)
-						} else {
-							bumpRev(rev)
-						}
-					}
-					interact.AxisHandle(
-						tok,
-						sig,
-						interact.WithAxisLabel(fmt.Sprintf("裁膜线 %d", i+1)),
-						interact.WithAxisOrientation(interact.AxisHorizontal),
-						interact.WithAxisSize(axisW, 76),
-						interact.WithAxisConstraint(c),
-						interact.WithAxisReferences(refs...),
-						interact.WithAxisController(ensureInteractCtrl(&st.interactCtrl)),
-						interact.WithAxisValueLabel(true),
-						interact.WithAxisHooks(interact.DragHooks[float64]{
-							OnPreview: func(cur float64) {
-								applyCut(cur, false)
-							},
-							OnCommit: func(_, final float64) {
-								applyCut(final, true)
-							},
-							OnCancel: func(start float64) {
-								sig.Set(start)
-								applyCut(start, false)
-							},
-						}),
-					)
-				}
-			})
+	if mobile {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing12))).Children(func() {
+			renderMembranePanel()
+			renderStripInspector()
+		})
+	} else {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(float32(tok.Spacing16))).Children(func() {
+			renderMembranePanel()
+			renderStripInspector()
 		})
 	}
 }

@@ -30,6 +30,9 @@ const (
 
 var safeIDRegexp = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 
+// SafeIDRegexp matches safe identifier strings accepted by declarative scene specs.
+var SafeIDRegexp = safeIDRegexp
+
 // DeclarativeNode describes a constrained Agent-authored visual node (AV-11).
 type DeclarativeNode struct {
 	ID         string  `json:"id" yaml:"id"`
@@ -228,6 +231,15 @@ func sanitizePlainText(s string) (string, bool) {
 	}
 	return trimmed, true
 }
+
+// IsAllowedBindTarget reports whether bind matches the declarative whitelist or structured ref grammar.
+func IsAllowedBindTarget(bind string) bool { return isAllowedBindTarget(bind) }
+
+// IsAllowedAnchor reports whether a is an allowed vessel or well anchor name.
+func IsAllowedAnchor(a string) bool { return isAllowedAnchor(a) }
+
+// SanitizePlainText trims and validates plain text against length and injection guards.
+func SanitizePlainText(s string) (string, bool) { return sanitizePlainText(s) }
 
 // SafeFallbackSceneSpec returns a valid, read-only fallback SceneSpec when an Agent payload
 // fails declarative whitelist validation.

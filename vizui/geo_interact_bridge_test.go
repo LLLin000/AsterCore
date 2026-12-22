@@ -208,10 +208,12 @@ func TestGeoInteractAllFiveBlocksLightAndDark(t *testing.T) {
 func TestGeoInteractStandardCurveNodeToggleAndWBDragWall(t *testing.T) {
 	tok := tokens.LightTokens()
 
-	// 1. Standard curve CurveNode click (<= 3px) toggles outlier exclusion & fires callback.
+	// 1. Standard curve CurveNode click (<= 3px) toggles outlier exclusion & fires both callbacks.
 	stdSt := wave2StdFixture()
 	toggledIdx := -1
+	stdChanges := 0
 	stdSt.OnTogglePoint = func(idx int) { toggledIdx = idx }
+	stdSt.OnChange = func() { stdChanges++ }
 	ttStd := ui.NewTesterWith(func() { RenderStandardCurveBlock(tok, stdSt, false) }, 1120, 900, ui.TesterOptions{})
 	ttStd.Frame()
 
@@ -221,11 +223,29 @@ func TestGeoInteractStandardCurveNodeToggleAndWBDragWall(t *testing.T) {
 	}
 	ttStd.ClickAt(ui.Point{X: nodeRect.X + nodeRect.W/2, Y: nodeRect.Y + nodeRect.H/2})
 	ttStd.Frame()
-	if toggledIdx != 2 {
-		t.Fatalf("expected OnTogglePoint(2), got %d", toggledIdx)
+	if toggledIdx != 2 || stdChanges != 1 {
+		t.Fatalf("expected OnTogglePoint(2) and OnChange count=1, got toggledIdx=%d changes=%d", toggledIdx, stdChanges)
 	}
 	if stdSt.Points[2].isIncluded() {
 		t.Fatalf("expected P2 excluded after CurveNode click, got %+v", stdSt.Points[2])
+	}
+
+	// Dragging a standard curve point must persist via OnChange as well.
+	nodeRect, ok = ttStd.Find("标准点 P2")
+	if !ok {
+		t.Fatalf("expected interactive CurveNode '标准点 P2' after toggle")
+	}
+	origX, origY := stdSt.Points[2].X, stdSt.Points[2].Y
+	pStart := ui.Point{X: nodeRect.X + nodeRect.W/2, Y: nodeRect.Y + nodeRect.H/2}
+	pEnd := ui.Point{X: pStart.X + 8, Y: pStart.Y - 6}
+	ttStd.PressButton(pStart, 0, 1)
+	ttStd.MoveTo(ui.Point{X: pStart.X + 4, Y: pStart.Y - 3})
+	ttStd.MoveTo(pEnd)
+	ttStd.ReleaseButton(pEnd, 0)
+	ttStd.Frame()
+	if stdChanges != 2 || (stdSt.Points[2].X == origX && stdSt.Points[2].Y == origY) {
+		t.Fatalf("expected CurveNode drag to mutate point and fire OnChange (count=2), got changes=%d pt=(%v,%v) orig=(%v,%v)",
+			stdChanges, stdSt.Points[2].X, stdSt.Points[2].Y, origX, origY)
 	}
 	if untracked := ttStd.Untracked(); len(untracked) > 0 {
 		t.Fatalf("standard curve untracked reads: %v", untracked)

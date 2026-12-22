@@ -342,6 +342,9 @@ func rectsOverlap(a, b Rect) bool {
 	return a.X < b.X+b.W && a.X+a.W > b.X && a.Y < b.Y+b.H && a.Y+a.H > b.Y
 }
 
+// RectsOverlap reports whether two axis-aligned rectangles overlap with positive area.
+func RectsOverlap(a, b Rect) bool { return rectsOverlap(a, b) }
+
 func clampRectToBounds(r, b Rect) Rect {
 	if r.W > b.W {
 		r.W = b.W

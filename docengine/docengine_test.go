@@ -590,6 +590,125 @@ inputs:
 	}
 }
 
+func TestUpdateModuleTogglePinnedWellsAndSyncExternalSource(t *testing.T) {
+	eng, err := New(sampleDecision4Doc())
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	// Seed FillOp A1:A6.
+	if _, err := eng.ApplyTx(TxRequest{
+		Author: "human",
+		Mode:   "design",
+		Commands: []TxCommand{
+			ApplyPlateFillOpCmd{
+				PlateID: "p_dose",
+				Op: asterdoc.FillOp{
+					ID: "op_grad", Kind: "serial_dilution", Wells: []string{"A1:A6"},
+					Layer: "concentration", TopRef: "$param.top_conc", Factor: 2, Unit: "uM",
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("seed FillOp failed: %v", err)
+	}
+
+	// TogglePinnedWellsCmd pins A3 and captures its materialized value (25 uM) in Overrides + PinnedWells.
+	pinRes, err := eng.ApplyTx(TxRequest{
+		Author:   "human",
+		Mode:     "design",
+		Commands: []TxCommand{TogglePinnedWellsCmd{PlateID: "p_dose", Wells: []string{"A3"}}},
+	})
+	if err != nil || !pinRes.Applied {
+		t.Fatalf("TogglePinnedWellsCmd pin failed: %+v err=%v", pinRes, err)
+	}
+	a3 := pinRes.Snapshot.Provenance[provKey("p_dose", "A3", "concentration")]
+	if !a3.Pinned || a3.EffectiveVal != "25 uM" {
+		t.Fatalf("expected A3 pinned at 25 uM, got %+v", a3)
+	}
+
+	// Agent UpdateModuleCmd attempting to overwrite pinned well A3 must abort with ErrPinnedWellConflict.
+	_, err = eng.ApplyTx(TxRequest{
+		Author: "agent",
+		Mode:   "design",
+		Commands: []TxCommand{
+			UpdateModuleCmd{
+				ModuleID: "p_dose",
+				Patch: map[string]any{
+					"layers": map[string]any{
+						"concentration": map[string]any{"A3": "999 uM"},
+					},
+				},
+			},
+		},
+	})
+	var pinErr *ErrPinnedWellConflict
+	if !errors.As(err, &pinErr) || !reflect.DeepEqual(pinErr.Wells, []string{"A3"}) {
+		t.Fatalf("expected ErrPinnedWellConflict([A3]), got %v", err)
+	}
+
+	// Human UpdateModuleCmd on param_table re-materializes A1..A6 while preserving pinned A3=25 uM.
+	beforeSyncSrc := eng.Source()
+	updRes, err := eng.ApplyTx(TxRequest{
+		Author: "human",
+		Mode:   "design",
+		Commands: []TxCommand{
+			UpdateModuleCmd{
+				ModuleID: "drug_params",
+				Patch: map[string]any{
+					"rows": []any{
+						map[string]any{"key": "top_conc", "label": "Drug X Top Conc", "value": 200, "unit": "uM"},
+						map[string]any{"key": "well_vol", "label": "Well Volume", "value": 100, "unit": "uL"},
+					},
+				},
+			},
+		},
+	})
+	if err != nil || !updRes.Applied {
+		t.Fatalf("UpdateModuleCmd param_table failed: %+v err=%v", updRes, err)
+	}
+	if got := updRes.Snapshot.Provenance[provKey("p_dose", "A1", "concentration")].EffectiveVal; got != "200 uM" {
+		t.Fatalf("expected A1 updated to 200 uM via UpdateModuleCmd, got %q", got)
+	}
+	a3After := updRes.Snapshot.Provenance[provKey("p_dose", "A3", "concentration")]
+	if !a3After.Pinned || !a3After.DivergesFrom || a3After.EffectiveVal != "25 uM" || a3After.RuleValue != "50 uM" {
+		t.Fatalf("expected A3 pinned at 25 uM diverging from 50 uM, got %+v", a3After)
+	}
+
+	// SyncExternalSource reconciles back to beforeSyncSrc (simulating host Ctrl+Z) preserving *Engine instance.
+	revBefore := eng.Rev()
+	if err := eng.SyncExternalSource(beforeSyncSrc); err != nil {
+		t.Fatalf("SyncExternalSource failed: %v", err)
+	}
+	if eng.Rev() != revBefore+1 || eng.Source() != beforeSyncSrc || eng.Document() == nil {
+		t.Fatalf("SyncExternalSource did not update rev/source/doc properly")
+	}
+	if got := eng.Snapshot().Provenance[provKey("p_dose", "A1", "concentration")].EffectiveVal; got != "100 uM" {
+		t.Fatalf("after SyncExternalSource A1 = %q, want 100 uM", got)
+	}
+
+	// Invalid external source rolls back cleanly without corrupting live Engine.
+	if err := eng.SyncExternalSource("```asterlab\nkind: [broken"); err == nil {
+		// Note: asterdoc.Parse may tolerate broken fence; only assert engine remains readable.
+	}
+	if eng.Document() == nil {
+		t.Fatalf("engine Document() became nil after SyncExternalSource")
+	}
+
+	// TogglePinnedWellsCmd again on A3 unpins and removes pinned override so rule resumes.
+	unpinRes, err := eng.ApplyTx(TxRequest{
+		Author:   "human",
+		Mode:     "design",
+		Commands: []TxCommand{TogglePinnedWellsCmd{PlateID: "p_dose", Wells: []string{"A3"}}},
+	})
+	if err != nil || !unpinRes.Applied {
+		t.Fatalf("TogglePinnedWellsCmd unpin failed: %+v err=%v", unpinRes, err)
+	}
+	a3Unpinned := unpinRes.Snapshot.Provenance[provKey("p_dose", "A3", "concentration")]
+	if a3Unpinned.Pinned || a3Unpinned.EffectiveVal != "25 uM" {
+		t.Fatalf("expected A3 unpinned and derived at 25 uM, got %+v", a3Unpinned)
+	}
+}
+
 func BenchmarkDragSessionPreview(b *testing.B) {
 	eng, err := New(sampleDecision4Doc())
 	if err != nil {

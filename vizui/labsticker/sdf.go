@@ -405,6 +405,11 @@ func compositeDieCutFromArt(artBuf *image.RGBA, ssW, ssH, outW, outH int, border
 	return downsample2x(ssOut, outW, outH)
 }
 
+// ComputeClosedSilhouette exposes computeClosedSilhouette for downstream package tests.
+func ComputeClosedSilhouette(art *image.RGBA, w, h int) []bool {
+	return computeClosedSilhouette(art, w, h)
+}
+
 // computeClosedSilhouette marks pixels as interior if they belong to the vessel
 // artwork (alpha >= 26) OR are enclosed transparent glass cavities unreachable
 // from the image border.

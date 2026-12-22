@@ -98,6 +98,73 @@ func (e *Engine) Source() string {
 	return e.source
 }
 
+// Document returns the current parsed *asterdoc.Document matching Source().
+// Callers must treat it as read-only or clone before mutating.
+func (e *Engine) Document() *asterdoc.Document {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.doc
+}
+
+// SyncExternalSource reconciles an external or host Undo/Redo markdown source
+// update while preserving this Engine instance, updating source/doc/rev safely,
+// and recomputing the EvalSnapshot against the new source.
+func (e *Engine) SyncExternalSource(source string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if source == e.source {
+		return nil
+	}
+	prevSource := e.source
+	prevEnv := e.env
+	prevDoc := e.doc
+	prevSealed := e.sealed
+	prevParams := e.params
+	prevPlates := e.plates
+	prevPlateOwners := e.plateOwners
+	prevCalcs := e.calcs
+	prevCalcOwners := e.calcOwners
+	prevNodes := e.nodes
+	prevAdj := e.adj
+	prevTopo := e.topoOrder
+	prevCache := e.cache
+	prevBaseGraph := e.baseGraph
+	prevBaseDiags := e.baseDiags
+	prevSnap := e.lastSnapshot
+
+	if err := e.loadSource(source, false); err != nil {
+		e.source = prevSource
+		e.env = prevEnv
+		e.doc = prevDoc
+		e.sealed = prevSealed
+		e.params = prevParams
+		e.plates = prevPlates
+		e.plateOwners = prevPlateOwners
+		e.calcs = prevCalcs
+		e.calcOwners = prevCalcOwners
+		e.nodes = prevNodes
+		e.adj = prevAdj
+		e.topoOrder = prevTopo
+		e.cache = prevCache
+		e.baseGraph = prevBaseGraph
+		e.baseDiags = prevBaseDiags
+		e.lastSnapshot = prevSnap
+		return err
+	}
+	e.rev++
+	if e.lastSnapshot != nil {
+		e.lastSnapshot.Rev = e.rev
+	}
+	e.undoStack = nil
+	e.redoStack = nil
+	if e.activeDrag != nil {
+		e.activeDrag.closed = true
+		e.activeDrag.lastCmd = nil
+		e.activeDrag = nil
+	}
+	return nil
+}
+
 // IsSealed reports whether the document carries a Stratum-3 cryptographic seal.
 func (e *Engine) IsSealed() bool {
 	e.mu.RLock()
@@ -1044,6 +1111,141 @@ func (e *Engine) ApplyTx(req TxRequest) (*TxResult, error) {
 			workingEnv, _ = asterdoc.ParseEnvelope(workingSource)
 			workingDoc, _ = asterdoc.Parse(workingSource)
 
+		case UpdateModuleCmd:
+			mod, ownerStep := findModuleOwnerStep(workingDoc, cmd.ModuleID)
+			if mod == nil {
+				return nil, fmt.Errorf("module %q not found", cmd.ModuleID)
+			}
+			prevPlate := workingPlates[cmd.ModuleID]
+			if mod.Kind == "plate" && prevPlate != nil && policy == PolicyAbortOnPinned {
+				if conflicts := checkUpdateModulePinnedConflicts(prevPlate, cmd.Patch); len(conflicts) > 0 {
+					cErr := &ErrPinnedWellConflict{PlateID: cmd.ModuleID, Wells: conflicts}
+					return &TxResult{Rev: e.rev, Applied: false, ConflictError: cErr}, cErr
+				}
+			}
+			var nextSrc string
+			var uErr error
+			if ownerStep != "" {
+				nextSrc, uErr = asterdoc.UpdateStepBlockInSource(workingSource, ownerStep, cmd.ModuleID, cmd.Patch)
+			} else {
+				nextSrc, uErr = workingDoc.UpdateModule(cmd.ModuleID, cmd.Patch)
+			}
+			if uErr != nil {
+				return nil, uErr
+			}
+			workingSource = nextSrc
+			workingDoc, uErr = asterdoc.Parse(workingSource)
+			if uErr != nil {
+				return nil, uErr
+			}
+			switch mod.Kind {
+			case "param_table":
+				nextParams := extractParamsFromDoc(workingDoc, workingEnv)
+				for k, v := range nextParams {
+					if prev, ok := workingParams[k]; !ok || prev.Value != v.Value || prev.Unit != v.Unit {
+						for pid, p := range workingPlates {
+							for _, op := range p.FillOps {
+								refKey := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(op.TopRef), "$param."), "@param.")
+								if refKey == k {
+									dirtyPlates[pid] = true
+								}
+							}
+						}
+					}
+				}
+				workingParams = nextParams
+			case "plate":
+				if updMod, updOwner := findModuleOwnerStep(workingDoc, cmd.ModuleID); updMod != nil {
+					if updPlate := extractPlateFromModule(*updMod); updPlate != nil {
+						workingPlates[cmd.ModuleID] = updPlate
+						plateOwners[cmd.ModuleID] = updOwner
+						if len(updPlate.FillOps) > 0 || len(updPlate.Overrides) > 0 {
+							dirtyPlates[cmd.ModuleID] = true
+						}
+					}
+				}
+			}
+
+		case TogglePinnedWellsCmd:
+			p := workingPlates[cmd.PlateID]
+			if p == nil {
+				return nil, fmt.Errorf("plate %q not found", cmd.PlateID)
+			}
+			selected := normalizeUpperWells(cmd.Wells)
+			if len(selected) == 0 {
+				continue
+			}
+			curPinned := p.EffectivePinnedWellSet()
+			allPinned := true
+			for _, uw := range selected {
+				if !curPinned[uw] {
+					allPinned = false
+					break
+				}
+			}
+			if allPinned {
+				selSet := make(map[string]bool, len(selected))
+				for _, uw := range selected {
+					selSet[uw] = true
+				}
+				keptPins := make([]string, 0, len(p.PinnedWells))
+				for _, pw := range p.PinnedWells {
+					if !selSet[strings.ToUpper(strings.TrimSpace(pw))] {
+						keptPins = append(keptPins, pw)
+					}
+				}
+				p.PinnedWells = keptPins
+				keptOv := make([]asterdoc.CellOverride, 0, len(p.Overrides))
+				for _, ov := range p.Overrides {
+					if !selSet[strings.ToUpper(strings.TrimSpace(ov.Well))] {
+						keptOv = append(keptOv, ov)
+					}
+				}
+				p.Overrides = keptOv
+			} else {
+				pinSet := make(map[string]bool, len(p.PinnedWells)+len(selected))
+				for _, pw := range p.PinnedWells {
+					if uw := strings.ToUpper(strings.TrimSpace(pw)); uw != "" {
+						pinSet[uw] = true
+					}
+				}
+				for _, uw := range selected {
+					pinSet[uw] = true
+					// Promote existing overrides on this well to pinned.
+					hasLayerOv := make(map[string]bool)
+					for i := range p.Overrides {
+						if strings.EqualFold(p.Overrides[i].Well, uw) {
+							p.Overrides[i].Pinned = true
+							hasLayerOv[strings.ToLower(strings.TrimSpace(p.Overrides[i].Layer))] = true
+						}
+					}
+					// Snapshot materialized layer values into pinned overrides so provenance stays authoritative.
+					for layer, lm := range p.Layers {
+						ul := strings.ToLower(strings.TrimSpace(layer))
+						if hasLayerOv[ul] {
+							continue
+						}
+						if val, ok := lm[uw]; ok && strings.TrimSpace(val) != "" {
+							p.Overrides = append(p.Overrides, asterdoc.CellOverride{
+								Well:   uw,
+								Layer:  layer,
+								Value:  strings.TrimSpace(val),
+								Pinned: true,
+								Author: strings.TrimSpace(req.Author),
+							})
+							hasLayerOv[ul] = true
+						}
+					}
+				}
+				nextPins := make([]string, 0, len(pinSet))
+				for uw := range pinSet {
+					nextPins = append(nextPins, uw)
+				}
+				sort.Strings(nextPins)
+				p.PinnedWells = nextPins
+			}
+			dirtyPlates[cmd.PlateID] = true
+
 		default:
 			return nil, fmt.Errorf("unsupported TxCommand %T", rawCmd)
 		}
@@ -1411,5 +1613,216 @@ func dedupStrings(in []string) []string {
 			out = append(out, in[i])
 		}
 	}
+	return out
+}
+
+func findModuleOwnerStep(doc *asterdoc.Document, moduleID string) (*asterdoc.Module, string) {
+	if doc == nil || strings.TrimSpace(moduleID) == "" {
+		return nil, ""
+	}
+	for i := range doc.Modules {
+		m := &doc.Modules[i]
+		if m.ID == moduleID {
+			return m, ""
+		}
+		if m.Kind == "step" && m.Data != nil {
+			if blks, ok := m.Data["blocks"].([]any); ok {
+				for _, rb := range blks {
+					bm, ok := rb.(map[string]any)
+					if ok && fmt.Sprint(bm["id"]) == moduleID {
+						kind, _ := bm["kind"].(string)
+						found := asterdoc.Module{Kind: kind, ID: moduleID, Schema: 1, Data: bm}
+						return &found, m.ID
+					}
+				}
+			}
+		}
+	}
+	return nil, ""
+}
+
+func extractPlateFromModule(m asterdoc.Module) *asterdoc.Plate {
+	if m.Plate != nil {
+		return clonePlate(m.Plate)
+	}
+	if m.Data != nil {
+		if raw, err := json.Marshal(m.Data); err == nil {
+			var p asterdoc.Plate
+			if json.Unmarshal(raw, &p) == nil && p.ID != "" {
+				return &p
+			}
+		}
+	}
+	return nil
+}
+
+func extractParamsFromDoc(doc *asterdoc.Document, env *asterdoc.Envelope) map[string]asterdoc.QuantityVal {
+	out := map[string]asterdoc.QuantityVal{}
+	if doc == nil {
+		return out
+	}
+	extractMod := func(m asterdoc.Module) {
+		if m.Kind != "param_table" {
+			return
+		}
+		rows, _ := m.Data["rows"].([]any)
+		for _, raw := range rows {
+			rm, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			k := strings.TrimSpace(fmt.Sprint(rm["key"]))
+			if k == "" || k == "<nil>" {
+				continue
+			}
+			unit := ""
+			if u, ok := rm["unit"].(string); ok {
+				unit = strings.TrimSpace(u)
+			}
+			if n, ok := asterdoc.NumericValue(rm["value"]); ok {
+				out[k] = asterdoc.QuantityVal{Value: n, Unit: unit}
+			}
+			if act, ok := asterdoc.NumericValue(rm["actual"]); ok {
+				out[k] = asterdoc.QuantityVal{Value: act, Unit: unit}
+			}
+		}
+	}
+	for _, m := range doc.Modules {
+		extractMod(m)
+		if m.Kind == "step" && m.Data != nil {
+			if rawBlks, ok := m.Data["blocks"].([]any); ok {
+				for _, rb := range rawBlks {
+					bm, ok := rb.(map[string]any)
+					if !ok {
+						continue
+					}
+					bid, _ := bm["id"].(string)
+					kind, _ := bm["kind"].(string)
+					extractMod(asterdoc.Module{Kind: kind, ID: bid, Schema: 1, Data: bm})
+				}
+			}
+		}
+	}
+	if env != nil && env.Execution != nil && env.Execution.ActualParams != nil {
+		for k, raw := range env.Execution.ActualParams {
+			if n, ok := asterdoc.NumericValue(raw); ok {
+				prev := out[k]
+				prev.Value = n
+				out[k] = prev
+			} else if m, ok := raw.(map[string]any); ok {
+				if n, ok := asterdoc.NumericValue(m["value"]); ok {
+					u, _ := m["unit"].(string)
+					if u == "" {
+						u = out[k].Unit
+					}
+					out[k] = asterdoc.QuantityVal{Value: n, Unit: u}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func normalizeUpperWells(wells []string) []string {
+	seen := make(map[string]bool, len(wells))
+	out := make([]string, 0, len(wells))
+	for _, w := range wells {
+		uw := strings.ToUpper(strings.TrimSpace(w))
+		if uw != "" && !seen[uw] {
+			seen[uw] = true
+			out = append(out, uw)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func checkUpdateModulePinnedConflicts(prev *asterdoc.Plate, patch map[string]any) []string {
+	if prev == nil || len(patch) == 0 {
+		return nil
+	}
+	pinned := prev.EffectivePinnedWellSet()
+	if len(pinned) == 0 {
+		return nil
+	}
+	conflictSet := map[string]bool{}
+	if rawSamples, ok := patch["samples"].(map[string]string); ok {
+		for uw := range pinned {
+			if nv, has := rawSamples[uw]; has && nv != prev.Samples[uw] {
+				conflictSet[uw] = true
+			}
+		}
+	} else if rawSamplesAny, ok := patch["samples"].(map[string]any); ok {
+		for uw := range pinned {
+			if nv, has := rawSamplesAny[uw]; has && fmt.Sprint(nv) != prev.Samples[uw] {
+				conflictSet[uw] = true
+			}
+		}
+	}
+	if rawRoles, ok := patch["roles"].(map[string]string); ok {
+		for uw := range pinned {
+			if nv, has := rawRoles[uw]; has && nv != prev.Roles[uw] {
+				conflictSet[uw] = true
+			}
+		}
+	} else if rawRolesAny, ok := patch["roles"].(map[string]any); ok {
+		for uw := range pinned {
+			if nv, has := rawRolesAny[uw]; has && fmt.Sprint(nv) != prev.Roles[uw] {
+				conflictSet[uw] = true
+			}
+		}
+	}
+	if rawLayers, ok := patch["layers"].(map[string]any); ok {
+		for layer, lmRaw := range rawLayers {
+			lm, ok := lmRaw.(map[string]any)
+			if !ok {
+				continue
+			}
+			for uw := range pinned {
+				if nv, has := lm[uw]; has {
+					oldVal := ""
+					if prev.Layers != nil && prev.Layers[layer] != nil {
+						oldVal = prev.Layers[layer][uw]
+					}
+					if !valuesEqualCanonical(fmt.Sprint(nv), oldVal) {
+						conflictSet[uw] = true
+					}
+				}
+			}
+		}
+	} else if rawLayersStr, ok := patch["layers"].(map[string]map[string]string); ok {
+		for layer, lm := range rawLayersStr {
+			for uw := range pinned {
+				if nv, has := lm[uw]; has {
+					oldVal := ""
+					if prev.Layers != nil && prev.Layers[layer] != nil {
+						oldVal = prev.Layers[layer][uw]
+					}
+					if !valuesEqualCanonical(nv, oldVal) {
+						conflictSet[uw] = true
+					}
+				}
+			}
+		}
+	}
+	if rawPins, ok := patch["pinned_wells"].([]string); ok {
+		nextSet := map[string]bool{}
+		for _, w := range rawPins {
+			nextSet[strings.ToUpper(strings.TrimSpace(w))] = true
+		}
+		for uw := range pinned {
+			if !nextSet[uw] {
+				conflictSet[uw] = true
+			}
+		}
+	}
+	if len(conflictSet) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(conflictSet))
+	for uw := range conflictSet {
+		out = append(out, uw)
+	}
+	sort.Strings(out)
 	return out
 }
