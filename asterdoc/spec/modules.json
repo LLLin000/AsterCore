@@ -59,6 +59,7 @@
         {"name": "assay", "type": "reference", "target": "assay", "description": "关联检测 ID"},
         {"name": "timepoint", "type": "timepoint", "description": "所属时间点"},
         {"name": "sample_linkage", "type": "string", "description": "跨容器样本关联模式（shared_units 同一批独立单位重复测定 / independent_units 新增独立单位）"},
+        {"name": "parent_ref", "type": "string", "description": "可选跨容器分装/传代溯源引用（如 plate-24-wb:A1）"},
         {"name": "groups", "type": "well-map", "required": true, "description": "组别 ID 到孔位/槽位列表（rack_1d 的 Marker 等对照泳道若未归组则只放 roles 不放 samples）"},
         {"name": "samples", "type": "object", "description": "孔位到显式 sample ID（例如 {\"B2\": \"smp-ctrl-1\"}；建议与 replicates 成对填写以通过完整度检查）"},
         {"name": "replicates", "type": "object", "description": "孔位到正整数技术重复编号（1, 2, ...）；只要填写了 replicates，对应孔位必须在 samples 中声明 sample_id"},
@@ -249,6 +250,7 @@
         {"name": "endpoint", "type": "string"},
         {"name": "bind_groups", "type": "bool"},
         {"name": "source_ref", "type": "string", "description": "可选关联文档内数据源模块 ID（如 group_table 或 plate）"},
+        {"name": "parent_ref", "type": "string", "description": "可选跨容器分装/传代溯源引用（如 plate-24-wb:A1）"},
         {"name": "container_ref", "type": "reference", "target": "plate"},
         {"name": "layout", "type": "enum", "values": ["rows", "matrix"], "description": "表格呈现布局：按行列表 rows 或二维孔板矩阵 matrix"},
         {"name": "columns", "type": "object-list", "required": true, "description": "列定义对象数组：{key, label, value_kind(text|number|categorical|formula), unit?(UCUM单位), options?(categorical枚举选项数组), formula?(仅formula必填), min?(number), max?(number)}"},
@@ -348,7 +350,7 @@
         {"name": "result_unit", "type": "string", "description": "可选计算结果目标单位"},
         {"name": "upstream_endpoint", "type": "string", "description": "可选上游读数指标键（跨步计算器引用）"},
         {"name": "inputs", "type": "object"},
-        {"name": "rows", "type": "object-list", "description": "通用参数公式表行数组：{key, label, kind(input|formula), value?, unit?, formula?}"}
+        {"name": "rows", "type": "object-list", "description": "通用参数公式表行数组：{key, label, kind(input|formula|branched_dilution), value?, unit?, formula?, source_tube?}"}
       ],
       "outputs": [
         {"name": "derived_table", "type": "object", "origin": "derived", "calculator": "calculator.v2"}
@@ -385,7 +387,7 @@
         {"name": "action", "type": "enum", "values": ["active", "wait"], "description": "显式操作属性：active 人工操作 / wait 被动等待"},
         {"name": "duration", "type": "quantity", "dimension": "time"},
         {"name": "rounds", "type": "int"},
-        {"name": "phases", "type": "object-list", "description": "cycle 模式阶段对象数组：{name, mode?(fixed|open), duration?(非 open 必填 time 量)}"},
+        {"name": "phases", "type": "object-list", "description": "cycle 模式阶段对象数组：{name, mode?(fixed|open), duration?(非 open 必填 time 量), temp?(可选 temperature 量, 如 Cel), ramp_rate?(可选 temperature_rate 量, 如 Cel/s 或 Cel/min)}"},
         {"name": "anchor", "type": "string"},
         {"name": "offset", "type": "quantity", "dimension": "time"},
         {"name": "schedule_window", "type": "string"},
@@ -778,7 +780,7 @@
         {"name": "name", "type": "string", "required": true},
         {"name": "role", "type": "enum", "values": ["control", "treatment", "reagent", "buffer", "matrix"], "required": true},
         {"name": "condition", "type": "string"},
-        {"name": "concentration", "type": "quantity", "dimension": "mass_concentration"},
+        {"name": "concentration", "type": "quantity", "description": "支持质量浓度(mass_concentration)、摩尔浓度(amount_concentration)、稀释倍数/比例(dimensionless/fraction)或酶活浓度(enzyme_concentration)"},
         {"name": "source", "type": "enum", "values": ["built_in", "lab_imported", "unknown"], "required": true},
         {"name": "pantry_code", "type": "string", "description": "可选储藏室标签短码 PN-*"}
       ],

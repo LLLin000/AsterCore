@@ -149,6 +149,18 @@ func DisplayUnit(unit string) string {
 		return "cm²"
 	case "mW/cm2":
 		return "mW/cm²"
+	case "mA/cm2":
+		return "mA/cm²"
+	case "Cel/s":
+		return "°C/s"
+	case "Cel/min":
+		return "°C/min"
+	case "pmol/uL", "pmol/µL":
+		return "pmol/μL"
+	case "uL/min", "µL/min":
+		return "μL/min"
+	case "ohm":
+		return "Ω"
 	case "1/min":
 		return "min⁻¹"
 	case "xg":

@@ -347,6 +347,21 @@ func specValidatorFor(kind string, schema int) func(map[string]any) error {
 				if src, _ := data["source"].(string); strings.TrimSpace(src) == "" {
 					return fmt.Errorf("material needs a source")
 				}
+				if conc, present := data["concentration"]; present && conc != nil && !isParamRefValue(conc) {
+					_, unit, err := quantityParts(conc)
+					if err != nil {
+						return fmt.Errorf("material concentration: %w", err)
+					}
+					def, ok := unitFor(unit)
+					if !ok {
+						return fmt.Errorf("material concentration unit %q is not registered", unit)
+					}
+					switch def.Dimension {
+					case "mass_concentration", "amount_concentration", "dimensionless", "fraction", "enzyme_concentration":
+					default:
+						return fmt.Errorf("material concentration unit %q has unsupported dimension %s (expected mass_concentration, amount_concentration, dimensionless, fraction, or enzyme_concentration)", unit, def.Dimension)
+					}
+				}
 			case "sample-fields":
 				if id, _ := data["sample_id"].(string); strings.TrimSpace(id) == "" {
 					return fmt.Errorf("sample needs a sample_id")
@@ -648,6 +663,16 @@ func specValidatorFor(kind string, schema int) func(map[string]any) error {
 							spec, uok := unitFor(du)
 							if !uok || spec.Dimension != "time" || dv <= 0 {
 								return fmt.Errorf("cycle timer phase %q duration must be positive time", pname)
+							}
+						}
+						if rr, ok := ph["ramp_rate"]; ok && rr != nil && !isParamRefValue(rr) {
+							if err := validateQuantity(rr, "temperature_rate"); err != nil {
+								return fmt.Errorf("cycle timer phase %q ramp_rate: %w", pname, err)
+							}
+						}
+						if tp, ok := ph["temp"]; ok && tp != nil && !isParamRefValue(tp) {
+							if err := validateQuantity(tp, "temperature"); err != nil {
+								return fmt.Errorf("cycle timer phase %q temp: %w", pname, err)
 							}
 						}
 					}
