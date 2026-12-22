@@ -520,19 +520,56 @@ func renderPlateInner(tok tokens.Tokens, st *PlateDesignerState, mobile bool) {
 				wellR = 4.5
 			}
 
+			hovR, hovC := -1, -1
+			if len(st.HoveredWell) >= 2 {
+				rr := int(st.HoveredWell[0] - 'A')
+				cc := 0
+				validCoord := rr >= 0 && rr < st.Rows
+				for _, ch := range st.HoveredWell[1:] {
+					if ch < '0' || ch > '9' {
+						validCoord = false
+						break
+					}
+					cc = cc*10 + int(ch-'0')
+				}
+				if validCoord && cc >= 1 && cc <= st.Cols {
+					hovR, hovC = rr, cc-1
+				}
+			}
+
+			// Whisper-thin crosshair intersecting at hovered well (behind wells for crisp contrast)
+			if hovR >= 0 && hovC >= 0 {
+				hx := r.X + padL + (float32(hovC)+0.5)*cellW
+				hy := r.Y + padT + (float32(hovR)+0.5)*cellH
+				p.Line(r.X+padL, hy, r.X+padL+innerW, hy, 1, tok.Line2)
+				p.Line(hx, r.Y+padT, hx, r.Y+padT+innerH, 1, tok.Line2)
+			}
+
 			// Column headers (clickable)
 			for c := 0; c < st.Cols; c++ {
 				lbl := fmt.Sprintf("%d", c+1)
-				ts := p.ShapeText(lbl, s.FontSize(float32(tok.TextMeta)), 0)
+				hdrColor := tok.TextMuted
+				hdrWeight := s.Regular
+				if c == hovC {
+					hdrColor = tok.Text
+					hdrWeight = s.Semibold
+				}
+				ts := p.ShapeText(lbl, s.Of(s.FontSize(float32(tok.TextMeta)), s.FontWeight(hdrWeight)), 0)
 				cx := r.X + padL + (float32(c)+0.5)*cellW - float32(ts.Width)*0.5
-				p.Text(ts, cx, r.Y+4, tok.TextMuted)
+				p.Text(ts, cx, r.Y+float32(tok.Spacing4), hdrColor)
 			}
 			// Row headers (clickable)
 			for rw := 0; rw < st.Rows; rw++ {
 				lbl := fmt.Sprintf("%c", 'A'+rw)
-				ts := p.ShapeText(lbl, s.FontSize(float32(tok.TextMeta)), 0)
+				hdrColor := tok.TextMuted
+				hdrWeight := s.Regular
+				if rw == hovR {
+					hdrColor = tok.Text
+					hdrWeight = s.Semibold
+				}
+				ts := p.ShapeText(lbl, s.Of(s.FontSize(float32(tok.TextMeta)), s.FontWeight(hdrWeight)), 0)
 				cy := r.Y + padT + (float32(rw)+0.5)*cellH - float32(ts.Height)*0.5
-				p.Text(ts, r.X+9, cy, tok.TextMuted)
+				p.Text(ts, r.X+float32(tok.Spacing8), cy, hdrColor)
 			}
 
 			for rw := 0; rw < st.Rows; rw++ {
@@ -626,13 +663,18 @@ func renderPlateInner(tok tokens.Tokens, st *PlateDesignerState, mobile bool) {
 					st.SelectWell(coord, additive)
 				}
 			case ui.PointerMove:
+				prev := st.HoveredWell
+				next := ""
 				if row >= 0 && row < st.Rows && col >= 0 && col < st.Cols {
-					st.HoveredWell = fmt.Sprintf("%c%d", 'A'+row, col+1)
-					if st.dragActive {
-						st.dragR1, st.dragC1 = row, col
-						st.selectBox(st.dragR0, st.dragC0, st.dragR1, st.dragC1, additive)
-						bumpRev(st.Rev)
-					}
+					next = fmt.Sprintf("%c%d", 'A'+row, col+1)
+				}
+				st.HoveredWell = next
+				if st.dragActive && next != "" {
+					st.dragR1, st.dragC1 = row, col
+					st.selectBox(st.dragR0, st.dragC0, st.dragR1, st.dragC1, additive)
+					bumpRev(st.Rev)
+				} else if prev != next {
+					bumpRev(st.Rev)
 				}
 			case ui.PointerRelease:
 				if st.dragActive {
@@ -699,29 +741,31 @@ func renderPlateInner(tok tokens.Tokens, st *PlateDesignerState, mobile bool) {
 		// Opt-in Auto-Fill Diff Preview callout
 		RenderPlateDiffBanner(tok, st.PendingDiff, st.ApplyAutoFill, st.CancelAutoFill)
 
-		// Quiet well inspector footer
-		if st.HoveredWell != "" || pinned > 0 {
-			insp := ""
-			if st.HoveredWell != "" {
-				ws, ok := st.Wells[st.HoveredWell]
-				if ok && (ws.GroupID != "" || ws.Role != "") {
-					gName := ws.GroupID
-					if g, gok := groupMap[ws.GroupID]; gok && g.Name != "" {
-						gName = g.Name
-					}
-					lockTag := ""
-					if ws.Pinned {
-						lockTag = " · 已锁定"
-					}
-					insp = fmt.Sprintf("当前孔位 %s · %s (%s)%s", st.HoveredWell, gName, ws.Role, lockTag)
-				} else {
-					insp = fmt.Sprintf("当前孔位 %s · 空孔", st.HoveredWell)
+		// Reserved hover HUD footer slot (prevents vertical layout jitter when hovering wells)
+		insp := ""
+		if st.HoveredWell != "" {
+			ws, ok := st.Wells[st.HoveredWell]
+			if ok && (ws.GroupID != "" || ws.Role != "") {
+				gName := ws.GroupID
+				if g, gok := groupMap[ws.GroupID]; gok && g.Name != "" {
+					gName = g.Name
 				}
+				lockTag := ""
+				if ws.Pinned {
+					lockTag = " · 已锁定"
+				}
+				insp = fmt.Sprintf("当前孔位 %s · %s (%s)%s", st.HoveredWell, gName, ws.Role, lockTag)
 			} else {
-				insp = fmt.Sprintf("已锁定 %d 孔 · 自动排布仅填充剩余空闲孔位", pinned)
+				insp = fmt.Sprintf("当前孔位 %s · 空孔", st.HoveredWell)
 			}
-			ui.Text(insp).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+		} else if pinned > 0 {
+			insp = fmt.Sprintf("已锁定 %d 孔 · 自动排布仅填充剩余空闲孔位", pinned)
 		}
+		ui.Row().Style(s.Width(s.Fill), s.MinHeight(float32(tok.Spacing24)), s.Align(s.Center)).Children(func() {
+			if insp != "" {
+				ui.Text(insp).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+			}
+		})
 	})
 }
 

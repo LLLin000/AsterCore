@@ -81,22 +81,49 @@ type MolarityInput struct {
 	MassMG        float64 `json:"massMG,omitempty"`
 	PercentWV     float64 `json:"percentWV,omitempty"`
 	ConcMGPerML   float64 `json:"concMGPerML,omitempty"`
+	PurityPct     float64 `json:"purityPct,omitempty"`     // 0 or 100 = 100% pure
+	SaltFactor    float64 `json:"saltFactor,omitempty"`    // 0 or 1 = none; multiplies effective form MW
+	DensityGPerML float64 `json:"densityGPerML,omitempty"` // when > 0, computes LiquidVolumeUL = MassMG / DensityGPerML
 }
 
 // MolarityResult returns normalized mass (mg/g), molarity (mM/M), and % w/v outputs.
 type MolarityResult struct {
-	Valid       bool    `json:"valid"`
-	Error       string  `json:"error,omitempty"`
-	MassMG      float64 `json:"massMG"`
-	MassG       float64 `json:"massG"`
-	MolarityMM  float64 `json:"molarityMM"`
-	MolarityM   float64 `json:"molarityM"`
-	ConcMGPerML float64 `json:"concMGPerML"`
-	PercentWV   float64 `json:"percentWV"`
+	Valid          bool    `json:"valid"`
+	Error          string  `json:"error,omitempty"`
+	MassMG         float64 `json:"massMG"`
+	MassG          float64 `json:"massG"`
+	LiquidVolumeUL float64 `json:"liquidVolumeUL,omitempty"`
+	MolarityMM     float64 `json:"molarityMM"`
+	MolarityM      float64 `json:"molarityM"`
+	ConcMGPerML    float64 `json:"concMGPerML"`
+	PercentWV      float64 `json:"percentWV"`
 }
 
 // ComputeMolarity computes mass <-> molarity <-> % w/v using exact stoichiometry and unit conservation.
 func ComputeMolarity(in MolarityInput) MolarityResult {
+	if in.PurityPct < 0 || in.PurityPct > 100 || math.IsNaN(in.PurityPct) || math.IsInf(in.PurityPct, 0) {
+		return MolarityResult{Valid: false, Error: "纯度百分比必须在 (0, 100] 范围内"}
+	}
+	if in.SaltFactor < 0 || math.IsNaN(in.SaltFactor) || math.IsInf(in.SaltFactor, 0) {
+		return MolarityResult{Valid: false, Error: "盐型系数不能为负或非数值"}
+	}
+	if in.DensityGPerML < 0 || math.IsNaN(in.DensityGPerML) || math.IsInf(in.DensityGPerML, 0) {
+		return MolarityResult{Valid: false, Error: "密度 (g/mL) 不能为负或非数值"}
+	}
+	purity := 1.0
+	if in.PurityPct > 0 {
+		purity = in.PurityPct / 100.0
+	}
+	effMW := in.MWGPerMol
+	if in.SaltFactor > 0 {
+		effMW *= in.SaltFactor
+	}
+	withDensity := func(r MolarityResult) MolarityResult {
+		if r.Valid && in.DensityGPerML > 0 && r.MassMG > 0 {
+			r.LiquidVolumeUL = r.MassMG / in.DensityGPerML
+		}
+		return r
+	}
 	mode := strings.ToLower(strings.TrimSpace(in.Mode))
 	if mode == "" {
 		mode = "mass_from_molarity"
@@ -106,9 +133,10 @@ func ComputeMolarity(in MolarityInput) MolarityResult {
 		if in.MWGPerMol <= 0 || in.VolumeML <= 0 || in.MolarityMM < 0 {
 			return MolarityResult{Valid: false, Error: "分子量 (g/mol) 与配制体积 (mL) 必须大于 0"}
 		}
-		massMG := in.MolarityMM * in.VolumeML * in.MWGPerMol * 1e-3
-		concMGML := massMG / in.VolumeML
-		return MolarityResult{
+		pureMassMG := in.MolarityMM * in.VolumeML * effMW * 1e-3
+		massMG := pureMassMG / purity
+		concMGML := pureMassMG / in.VolumeML
+		return withDensity(MolarityResult{
 			Valid:       true,
 			MassMG:      massMG,
 			MassG:       massMG / 1000.0,
@@ -116,14 +144,15 @@ func ComputeMolarity(in MolarityInput) MolarityResult {
 			MolarityM:   in.MolarityMM / 1000.0,
 			ConcMGPerML: concMGML,
 			PercentWV:   concMGML / 10.0,
-		}
+		})
 	case "molarity_from_mass":
 		if in.MWGPerMol <= 0 || in.VolumeML <= 0 || in.MassMG < 0 {
 			return MolarityResult{Valid: false, Error: "分子量 (g/mol) 与溶液体积 (mL) 必须大于 0"}
 		}
-		mm := in.MassMG / (in.VolumeML * in.MWGPerMol * 1e-3)
-		concMGML := in.MassMG / in.VolumeML
-		return MolarityResult{
+		activeMassMG := in.MassMG * purity
+		mm := activeMassMG / (in.VolumeML * effMW * 1e-3)
+		concMGML := activeMassMG / in.VolumeML
+		return withDensity(MolarityResult{
 			Valid:       true,
 			MassMG:      in.MassMG,
 			MassG:       in.MassMG / 1000.0,
@@ -131,31 +160,32 @@ func ComputeMolarity(in MolarityInput) MolarityResult {
 			MolarityM:   mm / 1000.0,
 			ConcMGPerML: concMGML,
 			PercentWV:   concMGML / 10.0,
-		}
+		})
 	case "percent_wv":
 		if in.VolumeML <= 0 || in.PercentWV < 0 {
 			return MolarityResult{Valid: false, Error: "溶液体积 (mL) 必须大于 0 且质量体积比不能为负"}
 		}
-		massG := (in.PercentWV / 100.0) * in.VolumeML
-		massMG := massG * 1000.0
+		activeMassG := (in.PercentWV / 100.0) * in.VolumeML
+		activeMassMG := activeMassG * 1000.0
+		massMG := activeMassMG / purity
 		mm := 0.0
-		if in.MWGPerMol > 0 {
-			mm = massMG / (in.VolumeML * in.MWGPerMol * 1e-3)
+		if effMW > 0 {
+			mm = activeMassMG / (in.VolumeML * effMW * 1e-3)
 		}
-		return MolarityResult{
+		return withDensity(MolarityResult{
 			Valid:       true,
 			MassMG:      massMG,
-			MassG:       massG,
+			MassG:       massMG / 1000.0,
 			MolarityMM:  mm,
 			MolarityM:   mm / 1000.0,
 			ConcMGPerML: in.PercentWV * 10.0,
 			PercentWV:   in.PercentWV,
-		}
+		})
 	case "mgml_to_mm":
 		if in.MWGPerMol <= 0 || in.ConcMGPerML < 0 {
 			return MolarityResult{Valid: false, Error: "分子量 (g/mol) 必须大于 0"}
 		}
-		mm := (in.ConcMGPerML * 1000.0) / in.MWGPerMol
+		mm := (in.ConcMGPerML * 1000.0 * purity) / effMW
 		return MolarityResult{
 			Valid:       true,
 			MolarityMM:  mm,

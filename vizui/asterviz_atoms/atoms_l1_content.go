@@ -10,10 +10,19 @@ import (
 	"github.com/LLLin000/AsterUI/components"
 	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/geo/interact"
+	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+func numericText(ctx RenderCtx, text string) ui.Element {
+	el := ui.Text(text)
+	if ctx.MotionOK && !motion.ReducedMotionEnabled() {
+		el.ContentTransition(motion.NumericRoll())
+	}
+	return el
+}
 
 func renderText(node *ir.ComponentInstance, ctx RenderCtx) ui.Element {
 	tok := ctx.Tok
@@ -135,7 +144,7 @@ func renderMetric(node *ir.ComponentInstance, ctx RenderCtx) ui.Element {
 				if unit != "" {
 					disp = valStr + " " + unit
 				}
-				ui.Text(disp).Style(
+				numericText(ctx, disp).Style(
 					s.FontSize(float32(tok.TextMeta)),
 					s.FontWeight(s.Semibold),
 					s.FontFeatures("tnum"),
@@ -160,7 +169,7 @@ func renderMetric(node *ir.ComponentInstance, ctx RenderCtx) ui.Element {
 				s.Ellipsis("…"),
 			)
 			ui.Row().Style(s.Align(s.Baseline), s.Gap(float32(tok.Spacing4)), s.MinWidth(0)).Children(func() {
-				ui.Text(valStr).Style(
+				numericText(ctx, valStr).Style(
 					s.FontSize(valSize),
 					s.FontWeight(s.Semibold),
 					s.FontFeatures("tnum"),
@@ -397,26 +406,24 @@ func renderProgress(node *ir.ComponentInstance, ctx RenderCtx) ui.Element {
 			barOpts = append(barOpts, geo.WithRatioHeight(8), geo.WithOverfill(float32(overfill)))
 		}
 		return ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(float32(tok.Spacing4))).Children(func() {
-			if label != "" || true {
-				ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
-					ui.Text(firstNonEmpty(label, "Progress")).Style(
-						s.FontSize(float32(tok.TextMeta)),
-						s.TextColor(tok.TextMuted),
-						s.SingleLine(true),
-						s.Ellipsis("…"),
-					)
-					pctText := fmt.Sprintf("%.0f%%", frac*100)
-					if ctx.Density == DensityWorkspace && overfill > 0 {
-						pctText = fmt.Sprintf("%.0f%% (+%.0f%%)", frac*100, overfill*100)
-					}
-					ui.Text(pctText).Style(
-						s.FontSize(float32(tok.TextMeta)),
-						s.FontFeatures("tnum"),
-						s.TextColor(tok.TextMuted),
-						s.SingleLine(true),
-					)
-				})
-			}
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+				ui.Text(firstNonEmpty(label, "Progress")).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.TextColor(tok.TextMuted),
+					s.SingleLine(true),
+					s.Ellipsis("…"),
+				)
+				pctText := fmt.Sprintf("%.0f%%", frac*100)
+				if ctx.Density == DensityWorkspace && overfill > 0 {
+					pctText = fmt.Sprintf("%.0f%% (+%.0f%%)", frac*100, overfill*100)
+				}
+				numericText(ctx, pctText).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.FontFeatures("tnum"),
+					s.TextColor(tok.TextMuted),
+					s.SingleLine(true),
+				)
+			})
 			geo.RatioBar(tok, []geo.RatioSegment{{Fraction: frac, Color: col, Label: label}}, barOpts...)
 		})
 	}
@@ -435,17 +442,6 @@ func renderTable(node *ir.ComponentInstance, ctx RenderCtx) ui.Element {
 		return ui.Element{}
 	}
 
-	// Responsive column priority drop (Tern visible_columns rule).
-	visCols := len(cols)
-	if ctx.Density == DensityChip && visCols > 2 {
-		visCols = 2
-	} else if ctx.Density == DensityCompact && visCols > 3 {
-		visCols = 3
-	}
-	if visCols == 0 {
-		visCols = 1
-	}
-
 	maxRows := MaxPreviewRows
 	if ctx.Density == DensityChip {
 		maxRows = 1
@@ -458,6 +454,46 @@ func renderTable(node *ir.ComponentInstance, ctx RenderCtx) ui.Element {
 		rows = rows[:maxRows]
 	}
 
+	// Precompute column classification ONCE before loops: O(R·C) instead of O(R²·C).
+	isNumCol := make([]bool, len(cols))
+	isShortCode := make([]bool, len(cols))
+	for c := range cols {
+		isNumCol[c] = isNumericColumn(rows, c)
+		if c > 0 && !isNumCol[c] {
+			short := len([]rune(cols[c])) <= 8
+			for _, r := range rows {
+				if c < len(r) && len([]rune(strings.TrimSpace(r[c]))) > 8 {
+					short = false
+					break
+				}
+			}
+			isShortCode[c] = short
+		}
+	}
+
+	// Priority-based column selection (preserve primary text + numeric + status before notes/timestamps).
+	maxCols := len(cols)
+	if ctx.Density == DensityChip && maxCols > 2 {
+		maxCols = 2
+	} else if ctx.Density == DensityCompact && maxCols > 3 {
+		maxCols = 3
+	}
+	visCols := selectVisibleColumns(cols, isNumCol, maxCols)
+
+	colStyle := func(c int, alignEnd bool) []s.Attr {
+		align := s.Start
+		if alignEnd {
+			align = s.End
+		}
+		if isNumCol[c] {
+			return []s.Attr{s.Grow(1), s.Basis(0), s.MinWidth(0), s.Justify(s.End)}
+		}
+		if isShortCode[c] {
+			return []s.Attr{s.NoShrink(true), s.MinWidth(0), s.Justify(align)}
+		}
+		return []s.Attr{s.Grow(2), s.Basis(0), s.MinWidth(0), s.Justify(align)}
+	}
+
 	return ui.Column().Style(s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 		// Header row (whisper muted 11px, hairline bottom border only — zero Excel grid).
 		ui.Row().Style(
@@ -468,12 +504,8 @@ func renderTable(node *ir.ComponentInstance, ctx RenderCtx) ui.Element {
 			s.BorderColor(tok.HairlineDivider),
 			s.Gap(float32(tok.Spacing8)),
 		).Children(func() {
-			for c := 0; c < visCols; c++ {
-				align := s.Start
-				if isNumericColumn(rows, c) {
-					align = s.End
-				}
-				ui.Box().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Justify(align)).Children(func() {
+			for _, c := range visCols {
+				ui.Box().Style(colStyle(c, isNumCol[c])...).Children(func() {
 					ui.Text(cols[c]).Style(
 						s.FontSize(float32(tok.TextMeta)),
 						s.FontWeight(s.Medium),
@@ -500,17 +532,13 @@ func renderTable(node *ir.ComponentInstance, ctx RenderCtx) ui.Element {
 				s.BorderColor(tok.HairlineDivider),
 				s.Gap(float32(tok.Spacing8)),
 			).Children(func() {
-				for c := 0; c < visCols; c++ {
+				for _, c := range visCols {
 					cell := ""
 					if c < len(row) {
 						cell = row[c]
 					}
-					numeric := looksNumeric(cell)
-					align := s.Start
-					if numeric || isNumericColumn(rows, c) {
-						align = s.End
-					}
-					ui.Box().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Justify(align)).Children(func() {
+					numeric := isNumCol[c] || looksNumeric(cell)
+					ui.Box().Style(colStyle(c, numeric)...).Children(func() {
 						attrs := []s.Attr{
 							s.FontSize(float32(tok.TextData)),
 							s.TextColor(tok.Text),
@@ -536,6 +564,58 @@ func renderTable(node *ir.ComponentInstance, ctx RenderCtx) ui.Element {
 			})
 		}
 	})
+}
+
+func selectVisibleColumns(cols []string, isNumCol []bool, maxCols int) []int {
+	if len(cols) == 0 {
+		return nil
+	}
+	if maxCols <= 0 {
+		maxCols = 1
+	}
+	if len(cols) <= maxCols {
+		out := make([]int, len(cols))
+		for i := range cols {
+			out[i] = i
+		}
+		return out
+	}
+	prio := make([]int, len(cols))
+	for i, name := range cols {
+		low := strings.ToLower(strings.TrimSpace(name))
+		switch {
+		case i == 0:
+			prio[i] = 3
+		case strings.Contains(low, "note") || strings.Contains(low, "comment") || strings.Contains(low, "remark") ||
+			strings.Contains(low, "time") || strings.Contains(low, "date") || strings.Contains(low, "updated") ||
+			strings.Contains(low, "created") || strings.Contains(low, "备注") || strings.Contains(low, "说明") ||
+			strings.Contains(low, "时间") || strings.Contains(low, "日期"):
+			prio[i] = 0
+		case isNumCol[i] || strings.Contains(low, "status") || strings.Contains(low, "state") ||
+			strings.Contains(low, "flag") || strings.Contains(low, "qc") || strings.Contains(low, "pass") ||
+			strings.Contains(low, "状态") || strings.Contains(low, "结果") || strings.Contains(low, "判定"):
+			prio[i] = 2
+		default:
+			prio[i] = 1
+		}
+	}
+	keep := make([]bool, len(cols))
+	selected := 0
+	for p := 3; p >= 0 && selected < maxCols; p-- {
+		for i := range cols {
+			if prio[i] == p && selected < maxCols {
+				keep[i] = true
+				selected++
+			}
+		}
+	}
+	out := make([]int, 0, selected)
+	for i, ok := range keep {
+		if ok {
+			out = append(out, i)
+		}
+	}
+	return out
 }
 
 func renderSVG(node *ir.ComponentInstance, ctx RenderCtx) ui.Element {

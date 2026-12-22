@@ -22,25 +22,32 @@ type SerialDilutionStepSpec struct {
 	TransferUL       float64
 	DiluentUL        float64
 	RetainedUL       float64
+	DiscardUL        float64
 	MicroPipetteWarn bool
 	MappedWells      []string
+}
+
+func isBlankStepLabel(label string) bool {
+	return strings.Contains(strings.ToLower(label), "blank")
 }
 
 // alias field names used in spec prose: TransferInUL == TransferUL
 func (s SerialDilutionStepSpec) TransferInUL() float64 { return s.TransferUL }
 
 type SerialDilutionBlockState struct {
-	Title          string
-	TopConc        float64
-	ConcUnit       string
-	DilutionFactor float64
-	StepCount      int
-	StepVolumeUL   float64
-	DeadVolumeUL   float64
-	IncludeZero    bool
-	Density        string
-	Steps          []SerialDilutionStepSpec
-	ValidationErr  string
+	Title               string
+	TopConc             float64
+	ConcUnit            string
+	DilutionFactor      float64
+	StepCount           int
+	StepVolumeUL        float64
+	DeadVolumeUL        float64
+	Replicates          int
+	TotalDiscardUL      float64
+	IncludeZero         bool
+	Density             string
+	Steps               []SerialDilutionStepSpec
+	ValidationErr       string
 	ReadOnly            bool
 	Compact             bool
 	Expanded            *ui.Signal[bool]
@@ -49,8 +56,8 @@ type SerialDilutionBlockState struct {
 	ReplaceCompactBadge bool
 	CompactHeaderExtra  func()
 	CompactFooter       func()
-	Rev           *ui.Signal[uint64]
-	OnChange      func()
+	Rev                 *ui.Signal[uint64]
+	OnChange            func()
 
 	topDraft    *ui.Signal[string]
 	factorDraft *ui.Signal[string]
@@ -68,8 +75,16 @@ const serialMicroWarnUL = 2.0
 // ComputeSerialDilutionSteps delegates directly to the authoritative scimath reverse
 // ladder solver (scimath.ComputeSerialDilution) so design & UI never diverge.
 func ComputeSerialDilutionSteps(topConc, factor float64, stepCount int, stepVolUL, deadVolUL float64, includeZero bool) ([]SerialDilutionStepSpec, string) {
+	steps, _, errStr := computeSerialDilutionStepsWithReplicates(topConc, factor, stepCount, stepVolUL, deadVolUL, includeZero, 1)
+	return steps, errStr
+}
+
+func computeSerialDilutionStepsWithReplicates(topConc, factor float64, stepCount int, stepVolUL, deadVolUL float64, includeZero bool, replicates int) ([]SerialDilutionStepSpec, float64, string) {
 	if stepCount < 2 || stepCount > 12 {
-		return nil, "步数须为 2–12"
+		return nil, 0, "步数须为 2–12"
+	}
+	if replicates < 1 {
+		replicates = 1
 	}
 	res := scimath.ComputeSerialDilution(scimath.SerialDilutionInput{
 		TopConc:            topConc,
@@ -78,10 +93,10 @@ func ComputeSerialDilutionSteps(topConc, factor float64, stepCount int, stepVolU
 		IncludeZero:        includeZero,
 		TargetStepVolumeUL: stepVolUL,
 		DeadVolumeUL:       deadVolUL,
-		Replicates:         1,
+		Replicates:         replicates,
 	})
 	if !res.Valid {
-		return nil, res.ErrorMsg
+		return nil, 0, res.ErrorMsg
 	}
 	steps := make([]SerialDilutionStepSpec, 0, len(res.Steps))
 	for _, st := range res.Steps {
@@ -92,11 +107,12 @@ func ComputeSerialDilutionSteps(topConc, factor float64, stepCount int, stepVolU
 			TransferUL:       st.TransferInUL,
 			DiluentUL:        st.DiluentUL,
 			RetainedUL:       st.RetainedUL,
+			DiscardUL:        st.DiscardUL,
 			MicroPipetteWarn: st.MicroPipetteWarn,
 			MappedWells:      append([]string(nil), st.MappedWells...),
 		})
 	}
-	return steps, ""
+	return steps, res.TotalDiscardUL, ""
 }
 
 func NewSerialDilutionBlockState(title string, topConc, factor float64, stepCount int, stepVolUL float64) *SerialDilutionBlockState {
@@ -163,8 +179,13 @@ func (st *SerialDilutionBlockState) syncOverfillSig() {
 }
 
 func (st *SerialDilutionBlockState) Recompute() {
-	steps, errStr := ComputeSerialDilutionSteps(st.TopConc, st.DilutionFactor, st.StepCount, st.StepVolumeUL, st.DeadVolumeUL, st.IncludeZero)
+	reps := st.Replicates
+	if reps < 1 {
+		reps = 1
+	}
+	steps, totalDiscard, errStr := computeSerialDilutionStepsWithReplicates(st.TopConc, st.DilutionFactor, st.StepCount, st.StepVolumeUL, st.DeadVolumeUL, st.IncludeZero, reps)
 	st.Steps = steps
+	st.TotalDiscardUL = totalDiscard
 	st.ValidationErr = errStr
 }
 
@@ -296,15 +317,12 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 					return
 				}
 				totalDil := 0.0
-				nonBlank := 0
+				totalPrep := 0.0
 				for _, stp := range st.Steps {
 					totalDil += stp.DiluentUL
-					if stp.Label != "Blank" {
-						nonBlank++
-					}
+					totalPrep += stp.RetainedUL + stp.DiscardUL
 				}
 				stockIn := st.Steps[0].TransferUL
-				totalPrep := float64(len(st.Steps))*st.StepVolumeUL + float64(nonBlank)*st.DeadVolumeUL
 				parts := []string{
 					fmt.Sprintf("总配制 %s µL", formatFloatCleanZero(totalPrep)),
 					fmt.Sprintf("母液 %s µL", formatFloatCleanZero(stockIn)),
@@ -312,6 +330,9 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 				}
 				if st.DeadVolumeUL > 0 {
 					parts = append(parts, fmt.Sprintf("死体积 %s µL/级", formatFloatCleanZero(st.DeadVolumeUL)))
+				}
+				if st.TotalDiscardUL > 0 {
+					parts = append(parts, fmt.Sprintf("弃液 %s µL", formatFloatCleanZero(st.TotalDiscardUL)))
 				}
 				ui.Text(strings.Join(parts, " · ")).ContentTransition(motion.NumericRoll()).Style(
 					s.FontSize(float32(tok.TextMeta)),
@@ -414,15 +435,16 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 			}
 			nonBlankCount := 0
 			for _, step := range st.Steps {
-				if step.Label != "Blank" {
+				if !isBlankStepLabel(step.Label) {
 					nonBlankCount++
 				}
 			}
 			nonBlankIdx := 0
 			for idx, step := range st.Steps {
 				stp := step
+				blank := isBlankStepLabel(stp.Label)
 				stepCobaltAlpha := float32(0.90)
-				if stp.Label != "Blank" {
+				if !blank {
 					if nonBlankCount > 1 {
 						t := float32(nonBlankIdx) / float32(nonBlankCount-1)
 						stepCobaltAlpha = 0.90 - t*(0.90-0.24)
@@ -437,14 +459,14 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 				if barFrac < 0.04 && stp.Concentration > 0 {
 					barFrac = 0.04
 				}
-				if stp.Label == "Blank" {
+				if blank {
 					barFrac = 0.02
 				}
 				ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Wrap(mobile), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 						ui.Text(stp.Label).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.Width(float32(tok.Spacing48)), s.SingleLine(true))
 						concText := formatFloatCleanZero(stp.Concentration) + " " + st.ConcUnit
-						if stp.Label == "Blank" {
+						if blank {
 							concText = "0 " + st.ConcUnit
 						}
 						ui.Text(concText).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.MinWidth(float32(tok.Spacing48)*2), s.SingleLine(true))
@@ -456,6 +478,9 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 							ui.Text(fmt.Sprintf("移入 %s µL", formatFloatCleanZero(stp.TransferUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(transferCol), s.SingleLine(true))
 							ui.Text(fmt.Sprintf("稀释液 %s µL", formatFloatCleanZero(stp.DiluentUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
 							ui.Text(fmt.Sprintf("保留 %s µL", formatFloatCleanZero(stp.RetainedUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+							if stp.DiscardUL > 0 {
+								ui.Text(fmt.Sprintf("弃液 %s µL", formatFloatCleanZero(stp.DiscardUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+							}
 						}
 						if len(stp.MappedWells) > 0 {
 							ui.Text(strings.Join(stp.MappedWells, ",")).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
@@ -464,7 +489,7 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 					})
 					// cool-cobalt concentration-decay tonal meter via geo.DensityMeter
 					meterCol := tok.InfoText.Alpha(stepCobaltAlpha)
-					if stp.Label == "Blank" {
+					if blank {
 						meterCol = tok.TextMuted.Alpha(0.28)
 					} else if stp.MicroPipetteWarn {
 						meterCol = tok.Warning
@@ -542,7 +567,7 @@ func renderSerialDilutionCompact(tok tokens.Tokens, st *SerialDilutionBlockState
 				}
 				lowConc := st.Steps[len(st.Steps)-1].Concentration
 				for i := len(st.Steps) - 1; i >= 0; i-- {
-					if st.Steps[i].Label != "Blank" {
+					if !isBlankStepLabel(st.Steps[i].Label) {
 						lowConc = st.Steps[i].Concentration
 						break
 					}
@@ -569,7 +594,7 @@ func renderSerialDilutionCompact(tok tokens.Tokens, st *SerialDilutionBlockState
 				})
 				nonBlankCount := 0
 				for _, stp := range st.Steps {
-					if stp.Label != "Blank" {
+					if !isBlankStepLabel(stp.Label) {
 						nonBlankCount++
 					}
 				}
@@ -577,8 +602,9 @@ func renderSerialDilutionCompact(tok tokens.Tokens, st *SerialDilutionBlockState
 				ratioSegs := make([]geo.RatioSegment, 0, len(st.Steps))
 				segFrac := float32(1) / float32(len(st.Steps))
 				for _, stp := range st.Steps {
+					blank := isBlankStepLabel(stp.Label)
 					alpha := float32(0.90)
-					if stp.Label != "Blank" {
+					if !blank {
 						if nonBlankCount > 1 {
 							t := float32(nonBlankIdx) / float32(nonBlankCount-1)
 							alpha = 0.90 - t*(0.90-0.24)
@@ -586,7 +612,7 @@ func renderSerialDilutionCompact(tok tokens.Tokens, st *SerialDilutionBlockState
 						nonBlankIdx++
 					}
 					col := tok.InfoText.Alpha(alpha)
-					if stp.Label == "Blank" {
+					if blank {
 						col = tok.RecessedWell
 					}
 					ratioSegs = append(ratioSegs, geo.RatioSegment{

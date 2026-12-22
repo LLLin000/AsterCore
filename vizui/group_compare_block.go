@@ -3,6 +3,9 @@ package vizui
 import (
 	"fmt"
 	"math"
+	"os"
+	"strings"
+	"time"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterUI/geo"
@@ -11,19 +14,41 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func defaultAuditActor() string {
+	for _, env := range []string{"ASTERLAB_ACTOR", "USERNAME", "USER"} {
+		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
+			return v
+		}
+	}
+	return "local-user"
+}
+
 // GroupCompareState drives SC-27 biological-unit ΔΔCt & statistical test visualization + unblinding.
 type GroupCompareState struct {
-	ID        string
-	Model     asterdoc.GroupCompareModel
-	ReadOnly  bool
-	Rev       *ui.Signal[uint64]
-	OnChange  func()
-	OnUnblind func()
+	ID             string
+	Model          asterdoc.GroupCompareModel
+	ReadOnly       bool
+	Rev            *ui.Signal[uint64]
+	UnblindActor   *ui.Signal[string]
+	UnblindReason  *ui.Signal[string]
+	UnblindErr     *ui.Signal[string]
+	OnChange       func()
+	OnUnblind      func()
+	OnUnblindAudit func(actor, reason string)
 }
 
 func (st *GroupCompareState) ensureRev() *ui.Signal[uint64] {
 	if st.Rev == nil {
 		st.Rev = ui.NewSignal(uint64(1))
+	}
+	if st.UnblindActor == nil {
+		st.UnblindActor = ui.NewSignal("")
+	}
+	if st.UnblindReason == nil {
+		st.UnblindReason = ui.NewSignal("")
+	}
+	if st.UnblindErr == nil {
+		st.UnblindErr = ui.NewSignal("")
 	}
 	return st.Rev
 }
@@ -113,16 +138,58 @@ func RenderGroupCompareContent(tok tokens.Tokens, st *GroupCompareState, mobile 
 					})
 				}
 				if st.Model.Blinded {
+					wave1CompactInput("gc-unblind-actor:"+st.ID, st.UnblindActor, "操作人", float32(tok.Spacing48)*2, tok, nil)
+					wave1CompactInput("gc-unblind-reason:"+st.ID, st.UnblindReason, "解盲原因（必填）", float32(tok.Spacing48)*3, tok, func(v string) {
+						if strings.TrimSpace(v) != "" && st.UnblindErr.Peek() != "" {
+							st.UnblindErr.Set("")
+						}
+					})
 					wave1PillKey(tok, "gc-unblind:"+st.ID, "记录原因并解盲", false, func() {
+						reason := strings.TrimSpace(st.UnblindReason.Peek())
+						if reason == "" {
+							st.UnblindErr.Set("解盲必须填写审计原因 (Reason)")
+							bumpRev(rev)
+							return
+						}
+						actor := strings.TrimSpace(st.UnblindActor.Peek())
+						if actor == "" {
+							actor = defaultAuditActor()
+						}
+						st.UnblindErr.Set("")
+						if st.OnUnblindAudit != nil {
+							st.OnUnblindAudit(actor, reason)
+							st.touch(true)
+							return
+						}
 						if st.OnUnblind != nil {
 							st.OnUnblind()
 							return
 						}
-						_ = asterdoc.UnblindGroupCompare(&st.Model, "Researcher", "主指标分析完成解盲", "")
+						if err := asterdoc.UnblindGroupCompare(&st.Model, actor, reason, time.Now().UTC().Format(time.RFC3339)); err != nil {
+							st.UnblindErr.Set(err.Error())
+							bumpRev(rev)
+							return
+						}
 						st.touch(true)
 					})
 				}
 			})
+			if st.Model.Blinded && st.UnblindErr.Peek() != "" {
+				wave1StatusBadge(tok, st.UnblindErr.Peek(), "danger")
+			}
+		}
+
+		if len(st.Model.UnblindAudit) > 0 {
+			latest := st.Model.UnblindAudit[len(st.Model.UnblindAudit)-1]
+			actor := latest.Operator
+			if actor == "" {
+				actor = "—"
+			}
+			auditTxt := fmt.Sprintf("解盲审计：%s · %s", actor, latest.Reason)
+			if strings.TrimSpace(latest.UnblindedAt) != "" {
+				auditTxt += " · " + latest.UnblindedAt
+			}
+			ui.Text(auditTxt).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
 		}
 
 		if eval.PseudoReplicationWarn != "" {

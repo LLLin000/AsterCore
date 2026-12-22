@@ -153,3 +153,38 @@ func TestSerialDilutionVolumeConservationAndEqualVolumeDiscard(t *testing.T) {
 		}
 	}
 }
+
+func TestSerialDilutionOptionalSolventCarryover(t *testing.T) {
+	// Default (StockSolventPct=0): untouched, no SolventDriftWarn, 0 FinalSolventPct.
+	base := ComputeSerialDilution(SerialDilutionInput{
+		TopConc: 100, ConcUnit: "uM", DilutionFactor: 2, Steps: 3,
+		TargetStepVolumeUL: 50, DeadVolumeUL: 10, Replicates: 1, IncludeZero: true,
+	})
+	if !base.Valid || base.SolventDriftWarn {
+		t.Fatalf("unexpected solvent warning when omitted: %+v", base)
+	}
+	for _, st := range base.Steps {
+		if st.FinalSolventPct != 0 {
+			t.Fatalf("expected 0 FinalSolventPct when omitted, got %+v", st)
+		}
+	}
+
+	// Stock = TopConc * DF = 200 uM at 10% DMSO -> S1 = 5%, S2 = 2.5%, S3 = 1.25%, blank = 0%.
+	drift := ComputeSerialDilution(SerialDilutionInput{
+		TopConc: 100, ConcUnit: "uM", DilutionFactor: 2, Steps: 3,
+		TargetStepVolumeUL: 50, DeadVolumeUL: 10, Replicates: 1, IncludeZero: true,
+		StockSolvent: "DMSO", StockSolventPct: 10, DiluentSolventPct: 0, MaxSolventPct: 1.0,
+	})
+	if !drift.Valid || !drift.SolventDriftWarn {
+		t.Fatalf("expected SolventDriftWarn=true, got %+v", drift)
+	}
+	want := []float64{5.0, 2.5, 1.25, 0.0}
+	for i, st := range drift.Steps {
+		if !sdApprox(st.FinalSolventPct, want[i]) {
+			t.Fatalf("step %d FinalSolventPct=%v want %v", i, st.FinalSolventPct, want[i])
+		}
+	}
+	if len(drift.Warnings) < 2 {
+		t.Fatalf("expected drift + tolerance warnings, got %+v", drift.Warnings)
+	}
+}

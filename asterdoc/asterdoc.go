@@ -692,7 +692,7 @@ func validatePlate(plate Plate) error {
 			return fmt.Errorf("role well %q is outside %dx%d", w, geometry.Rows, geometry.Columns)
 		}
 		switch strings.TrimSpace(role) {
-		case "sample", "blank", "vehicle", "positive_control", "negative_control", "standard", "ntc":
+		case "sample", "blank", "edge_pbs", "vehicle", "positive_control", "negative_control", "standard", "ntc":
 		default:
 			return fmt.Errorf("invalid well role %q for %s", role, w)
 		}

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math/rand"
 	"sort"
 	"strings"
 )
@@ -37,14 +38,15 @@ type PlateLayoutSpec struct {
 
 // PlateLayoutPlateResult holds one deterministically assigned physical plate.
 type PlateLayoutPlateResult struct {
-	PlateIndex  int
-	Format      int
-	Rows        int
-	Cols        int
-	Groups      map[string][]string
-	Roles       map[string]string
-	SampleWells int
-	BlankWells  int
+	PlateIndex   int
+	Format       int
+	Rows         int
+	Cols         int
+	Groups       map[string][]string
+	Roles        map[string]string
+	SampleWells  int
+	BlankWells   int
+	EdgePBSWells int
 }
 
 // PlateLayoutPlan holds the full layout output, transparently spilling into >=2 plates
@@ -190,9 +192,9 @@ func ComputePlateLayout(spec PlateLayoutSpec) PlateLayoutPlan {
 		}
 		if edgeUsed && len(edgeBlankList) > 0 {
 			for _, bw := range edgeBlankList {
-				pr.Roles[bw] = "blank"
+				pr.Roles[bw] = "edge_pbs"
 			}
-			pr.BlankWells = len(edgeBlankList)
+			pr.EdgePBSWells = len(edgeBlankList)
 			if blankGroupID != "" {
 				pr.Groups[blankGroupID] = append([]string(nil), edgeBlankList...)
 			}
@@ -439,8 +441,10 @@ func CoreRolesToLocalPlateRoles(coreRoles, prevRoles map[string]string) map[stri
 			continue
 		}
 		switch strings.ToLower(strings.TrimSpace(r)) {
-		case "blank", "edge_pbs":
+		case "blank":
 			out[uw] = "blank"
+		case "edge_pbs":
+			out[uw] = "edge_pbs"
 		case "control", "vehicle":
 			out[uw] = "vehicle"
 		case "positive_control", "negative_control", "standard", "ntc", "sample":
@@ -501,7 +505,8 @@ func RelayoutExistingPlate(doc *Document, p *Plate, dir PlateLayoutDirection, ed
 		}
 		allBlank := true
 		for _, w := range ws {
-			if !strings.EqualFold(p.Roles[strings.ToUpper(w)], "blank") {
+			r := strings.ToLower(strings.TrimSpace(p.Roles[strings.ToUpper(w)]))
+			if r != "blank" && r != "edge_pbs" {
 				allBlank = false
 				break
 			}
@@ -721,7 +726,8 @@ func RelayoutExistingPlateWithDiff(doc *Document, p *Plate, dir PlateLayoutDirec
 		}
 		allBlank := true
 		for _, w := range ws {
-			if !strings.EqualFold(p.Roles[strings.ToUpper(w)], "blank") {
+			r := strings.ToLower(strings.TrimSpace(p.Roles[strings.ToUpper(w)]))
+			if r != "blank" && r != "edge_pbs" {
 				allBlank = false
 				break
 			}
@@ -792,4 +798,364 @@ func ApplyStagedPlateLayoutPatch(doc *Document, plateID, expectedSourceHash stri
 		return "", fmt.Errorf("文档已变更，原排布预览已过期，请重新预览后确认")
 	}
 	return doc.UpdateModule(plateID, patch)
+}
+
+// RandomizePlateLayout deterministically permutes unpinned experimental sample wells on a cloned Plate
+// using the explicit seed and strategy:
+//   - "crd": complete randomization across all movable sample wells.
+//   - "rcbd_row": randomized complete block design blocked by plate row (balances groups across rows).
+//   - "rcbd_col": randomized complete block design blocked by plate column (balances groups across columns).
+//
+// Strictly preserves all p.EffectivePinnedWellSet() wells, all "edge_pbs" wells, all "blank" wells,
+// and all excluded wells in place. Reassigns Groups, Roles, Samples, Replicates (and Factors/Layers)
+// consistently with every moved well.
+func RandomizePlateLayout(p *Plate, seed int64, strategy string) (*Plate, error) {
+	if p == nil {
+		return nil, fmt.Errorf("未找到孔板")
+	}
+	strat := strings.ToLower(strings.TrimSpace(strategy))
+	if strat == "" {
+		strat = "crd"
+	}
+	switch strat {
+	case "crd", "rcbd_row", "rcbd_col":
+	default:
+		return nil, fmt.Errorf("不支持的随机化策略 %q（仅支持 crd / rcbd_row / rcbd_col）", strategy)
+	}
+
+	// Deep-clone Plate so input is never mutated.
+	out := &Plate{
+		Kind:          p.Kind,
+		ID:            p.ID,
+		Schema:        p.Schema,
+		Title:         p.Title,
+		Format:        p.Format,
+		Topology:      p.Topology,
+		Rows:          p.Rows,
+		Columns:       p.Columns,
+		Assay:         p.Assay,
+		Timepoint:     p.Timepoint,
+		SampleLinkage: p.SampleLinkage,
+		Groups:        map[string][]string{},
+		ExcludedWells: append([]string(nil), p.ExcludedWells...),
+		PinnedWells:   append([]string(nil), p.PinnedWells...),
+		FillOps:       append([]FillOp(nil), p.FillOps...),
+		Overrides:     append([]CellOverride(nil), p.Overrides...),
+	}
+	if p.CacheMeta != nil {
+		cm := *p.CacheMeta
+		out.CacheMeta = &cm
+	}
+	if p.Samples != nil {
+		out.Samples = make(map[string]string, len(p.Samples))
+		for k, v := range p.Samples {
+			out.Samples[normWell(k)] = v
+		}
+	}
+	if p.Replicates != nil {
+		out.Replicates = make(map[string]int, len(p.Replicates))
+		for k, v := range p.Replicates {
+			out.Replicates[normWell(k)] = v
+		}
+	}
+	if p.Roles != nil {
+		out.Roles = make(map[string]string, len(p.Roles))
+		for k, v := range p.Roles {
+			out.Roles[normWell(k)] = v
+		}
+	}
+	if p.Factors != nil {
+		out.Factors = make(map[string]map[string]string, len(p.Factors))
+		for fk, m := range p.Factors {
+			cp := make(map[string]string, len(m))
+			for w, v := range m {
+				cp[normWell(w)] = v
+			}
+			out.Factors[fk] = cp
+		}
+	}
+	if p.Layers != nil {
+		out.Layers = make(map[string]map[string]string, len(p.Layers))
+		for lk, m := range p.Layers {
+			cp := make(map[string]string, len(m))
+			for w, v := range m {
+				cp[normWell(w)] = v
+			}
+			out.Layers[lk] = cp
+		}
+	}
+
+	pinnedSet := p.EffectivePinnedWellSet()
+	excludedSet := map[string]bool{}
+	for _, w := range p.ExcludedWells {
+		if uw := normWell(w); uw != "" {
+			excludedSet[uw] = true
+		}
+	}
+	isLocked := func(uw string) bool {
+		if pinnedSet[uw] || excludedSet[uw] {
+			return true
+		}
+		if out.Roles != nil {
+			r := strings.ToLower(strings.TrimSpace(out.Roles[uw]))
+			if r == "edge_pbs" || r == "blank" {
+				return true
+			}
+		}
+		return false
+	}
+
+	type wellPayload struct {
+		groupID   string
+		role      string
+		hasRole   bool
+		sample    string
+		hasSample bool
+		replicate int
+		hasRep    bool
+		factors   map[string]string
+		layers    map[string]string
+	}
+
+	capturePayload := func(uw, gid string) wellPayload {
+		pl := wellPayload{groupID: gid}
+		if out.Roles != nil {
+			if rv, ok := out.Roles[uw]; ok {
+				pl.role, pl.hasRole = rv, true
+			}
+		}
+		if out.Samples != nil {
+			if sv, ok := out.Samples[uw]; ok {
+				pl.sample, pl.hasSample = sv, true
+			}
+		}
+		if out.Replicates != nil {
+			if rep, ok := out.Replicates[uw]; ok {
+				pl.replicate, pl.hasRep = rep, true
+			}
+		}
+		for fk, m := range out.Factors {
+			if v, ok := m[uw]; ok {
+				if pl.factors == nil {
+					pl.factors = map[string]string{}
+				}
+				pl.factors[fk] = v
+			}
+		}
+		for lk, m := range out.Layers {
+			if v, ok := m[uw]; ok {
+				if pl.layers == nil {
+					pl.layers = map[string]string{}
+				}
+				pl.layers[lk] = v
+			}
+		}
+		return pl
+	}
+
+	sortWells := func(ws []string) {
+		sort.Slice(ws, func(i, j int) bool {
+			r1, c1, ok1 := parseWell(ws[i])
+			r2, c2, ok2 := parseWell(ws[j])
+			if ok1 && ok2 {
+				if r1 != r2 {
+					return r1 < r2
+				}
+				return c1 < c2
+			}
+			return ws[i] < ws[j]
+		})
+	}
+
+	// Partition wells into locked vs movable in deterministic order.
+	groupIDs := make([]string, 0, len(p.Groups))
+	for gid := range p.Groups {
+		groupIDs = append(groupIDs, gid)
+	}
+	sort.Strings(groupIDs)
+
+	seenWell := map[string]bool{}
+	var movableWells []string
+	movableByWell := map[string]wellPayload{}
+	for _, gid := range groupIDs {
+		for _, rawW := range p.Groups[gid] {
+			uw := normWell(rawW)
+			if uw == "" || seenWell[uw] {
+				continue
+			}
+			seenWell[uw] = true
+			if isLocked(uw) {
+				out.Groups[gid] = append(out.Groups[gid], uw)
+				continue
+			}
+			movableWells = append(movableWells, uw)
+			movableByWell[uw] = capturePayload(uw, gid)
+		}
+	}
+
+	if len(movableWells) <= 1 {
+		for _, gid := range groupIDs {
+			if len(out.Groups[gid]) > 0 {
+				sortWells(out.Groups[gid])
+			} else if len(p.Groups[gid]) > 0 {
+				out.Groups[gid] = nil
+			}
+		}
+		return out, nil
+	}
+
+	sortWells(movableWells)
+	rng := rand.New(rand.NewSource(seed))
+	assigned := make(map[string]wellPayload, len(movableWells))
+
+	switch strat {
+	case "crd":
+		payloads := make([]wellPayload, len(movableWells))
+		for i, uw := range movableWells {
+			payloads[i] = movableByWell[uw]
+		}
+		rng.Shuffle(len(payloads), func(i, j int) {
+			payloads[i], payloads[j] = payloads[j], payloads[i]
+		})
+		for i, uw := range movableWells {
+			assigned[uw] = payloads[i]
+		}
+	case "rcbd_row", "rcbd_col":
+		blockMap := map[int][]string{}
+		var blockKeys []int
+		for _, uw := range movableWells {
+			r, c, ok := parseWell(uw)
+			bk := 0
+			if ok {
+				if strat == "rcbd_row" {
+					bk = r
+				} else {
+					bk = c
+				}
+			}
+			if _, exists := blockMap[bk]; !exists {
+				blockKeys = append(blockKeys, bk)
+			}
+			blockMap[bk] = append(blockMap[bk], uw)
+		}
+		sort.Ints(blockKeys)
+
+		// Group movable payloads deterministically by groupID and shuffle within each group.
+		byGroup := map[string][]wellPayload{}
+		var activeGroups []string
+		for _, uw := range movableWells {
+			pl := movableByWell[uw]
+			if _, exists := byGroup[pl.groupID]; !exists {
+				activeGroups = append(activeGroups, pl.groupID)
+			}
+			byGroup[pl.groupID] = append(byGroup[pl.groupID], pl)
+		}
+		sort.Strings(activeGroups)
+
+		nBlocks := len(blockKeys)
+		blockLoads := make([][]wellPayload, nBlocks)
+		blockGroupCount := make([]map[string]int, nBlocks)
+		for bi := 0; bi < nBlocks; bi++ {
+			blockGroupCount[bi] = map[string]int{}
+		}
+
+		// Deal each group's payloads evenly across blocks with remaining capacity (true RCBD balance).
+		for _, gid := range activeGroups {
+			plist := byGroup[gid]
+			rng.Shuffle(len(plist), func(i, j int) {
+				plist[i], plist[j] = plist[j], plist[i]
+			})
+			for _, pl := range plist {
+				bestIdx := -1
+				for bi := 0; bi < nBlocks; bi++ {
+					capB := len(blockMap[blockKeys[bi]])
+					if len(blockLoads[bi]) >= capB {
+						continue
+					}
+					if bestIdx == -1 {
+						bestIdx = bi
+						continue
+					}
+					gcCur := blockGroupCount[bi][gid]
+					gcBest := blockGroupCount[bestIdx][gid]
+					if gcCur < gcBest || (gcCur == gcBest && len(blockLoads[bi]) < len(blockLoads[bestIdx])) {
+						bestIdx = bi
+					}
+				}
+				blockLoads[bestIdx] = append(blockLoads[bestIdx], pl)
+				blockGroupCount[bestIdx][gid]++
+			}
+		}
+
+		// Shuffle payload positions within each block.
+		for bi, bk := range blockKeys {
+			wells := blockMap[bk]
+			loads := blockLoads[bi]
+			rng.Shuffle(len(loads), func(i, j int) {
+				loads[i], loads[j] = loads[j], loads[i]
+			})
+			for i, uw := range wells {
+				assigned[uw] = loads[i]
+			}
+		}
+	}
+
+	// Clear old movable well metadata before writing permuted payloads.
+	for _, uw := range movableWells {
+		delete(out.Roles, uw)
+		delete(out.Samples, uw)
+		delete(out.Replicates, uw)
+		for _, m := range out.Factors {
+			delete(m, uw)
+		}
+		for _, m := range out.Layers {
+			delete(m, uw)
+		}
+	}
+
+	for _, uw := range movableWells {
+		pl := assigned[uw]
+		out.Groups[pl.groupID] = append(out.Groups[pl.groupID], uw)
+		if pl.hasRole {
+			if out.Roles == nil {
+				out.Roles = map[string]string{}
+			}
+			out.Roles[uw] = pl.role
+		}
+		if pl.hasSample {
+			if out.Samples == nil {
+				out.Samples = map[string]string{}
+			}
+			out.Samples[uw] = pl.sample
+		}
+		if pl.hasRep {
+			if out.Replicates == nil {
+				out.Replicates = map[string]int{}
+			}
+			out.Replicates[uw] = pl.replicate
+		}
+		for fk, v := range pl.factors {
+			if out.Factors == nil {
+				out.Factors = map[string]map[string]string{}
+			}
+			if out.Factors[fk] == nil {
+				out.Factors[fk] = map[string]string{}
+			}
+			out.Factors[fk][uw] = v
+		}
+		for lk, v := range pl.layers {
+			if out.Layers == nil {
+				out.Layers = map[string]map[string]string{}
+			}
+			if out.Layers[lk] == nil {
+				out.Layers[lk] = map[string]string{}
+			}
+			out.Layers[lk][uw] = v
+		}
+	}
+
+	for gid := range out.Groups {
+		sortWells(out.Groups[gid])
+	}
+	return out, nil
 }

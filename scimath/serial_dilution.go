@@ -20,6 +20,10 @@ type SerialDilutionInput struct {
 	Replicates         int
 	Mode               string // "" | "minimal_waste" | "equal_volume_discard"
 	TargetWells        []string
+	StockSolvent       string  `json:"stockSolvent,omitempty"`
+	StockSolventPct    float64 `json:"stockSolventPct,omitempty"`
+	DiluentSolventPct  float64 `json:"diluentSolventPct,omitempty"`
+	MaxSolventPct      float64 `json:"maxSolventPct,omitempty"`
 }
 
 // SerialDilutionStep is one tube/well level.
@@ -38,6 +42,7 @@ type SerialDilutionStep struct {
 	DiscardUL           float64
 	MicroPipetteWarn    bool
 	MappedWells         []string
+	FinalSolventPct     float64 `json:"finalSolventPct,omitempty"`
 }
 
 // SerialDilutionResult is the reverse-calculated plan.
@@ -51,6 +56,7 @@ type SerialDilutionResult struct {
 	Warnings              []string
 	Valid                 bool
 	ErrorMsg              string
+	SolventDriftWarn      bool `json:"solventDriftWarn,omitempty"`
 }
 
 func sdFinite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
@@ -161,6 +167,27 @@ func ComputeSerialDilution(in SerialDilutionInput) SerialDilutionResult {
 		}
 		res.Steps = append(res.Steps, zero)
 		res.TotalDiluentUL += retained
+	}
+	if in.StockSolventPct > 0 {
+		sc := ComputeSolventCarryover(
+			in.TopConc*in.DilutionFactor,
+			in.TopConc,
+			in.DilutionFactor,
+			in.Steps,
+			in.StockSolventPct,
+			in.DiluentSolventPct,
+			in.MaxSolventPct,
+		)
+		if sc.Active {
+			for i := 0; i < len(sc.Steps) && i < n; i++ {
+				res.Steps[i].FinalSolventPct = sc.Steps[i].FinalSolventPct
+			}
+			if in.IncludeZero && len(res.Steps) > n {
+				res.Steps[n].FinalSolventPct = in.DiluentSolventPct
+			}
+			res.SolventDriftWarn = sc.SolventDriftDetected
+			res.Warnings = append(res.Warnings, sc.Warnings...)
+		}
 	}
 	if len(in.TargetWells) > 0 && wellIdx < len(in.TargetWells) {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("%d TargetWells unused: more wells supplied than steps*Replicates", len(in.TargetWells)-wellIdx))

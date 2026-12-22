@@ -75,3 +75,39 @@ func TestWave6Components_AllTenDesktopAndMobileAndBrowser(t *testing.T) {
 		t.Fatalf("expected 10 wave6 and 35 total items, got w6=%d all=%d", len(DefaultWave6BrowserItems()), len(DefaultAllBrowserItems()))
 	}
 }
+
+func TestRandomizationInlineUnblindAndAudit(t *testing.T) {
+	tok := tokens.LightTokens()
+	mod := asterdoc.BlankRandomizationModel()
+	if err := asterdoc.PermutedBlockRandomize(&mod, []string{"U1", "U2", "U3", "U4"}, nil); err != nil {
+		t.Fatalf("randomize: %v", err)
+	}
+	var cbCalled bool
+	st := &RandomizationState{
+		ID:        "r-audit",
+		Model:     mod,
+		Rev:       ui.NewSignal(uint64(1)),
+		OnUnblind: func() { cbCalled = true },
+	}
+	tt := ui.NewTesterWith(func() { RenderRandomizationBlock(tok, st, false) }, 1180, 900, ui.TesterOptions{})
+	tt.Frame()
+	assertHas(t, tt, "盲码脱敏投影中", "解盲", "[BLINDED]")
+	if err := tt.Click("解盲"); err != nil {
+		t.Fatalf("click unblind blank: %v", err)
+	}
+	tt.Frame()
+	assertHas(t, tt, "解盲必须填写审计原因")
+	if !st.Model.Blinded || cbCalled {
+		t.Fatal("blank reason must block unblinding")
+	}
+	st.UnblindActor.Set("PI Alice")
+	st.UnblindReason.Set("Analysis freeze complete")
+	if err := tt.Click("解盲"); err != nil {
+		t.Fatalf("click unblind valid: %v", err)
+	}
+	tt.Frame()
+	if st.Model.Blinded || !cbCalled {
+		t.Fatal("expected randomization to unblind and fire callback")
+	}
+	assertHas(t, tt, "已审计解盲", "PI Alice", "Analysis freeze complete")
+}

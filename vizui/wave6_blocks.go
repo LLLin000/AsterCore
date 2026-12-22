@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterCore/scimath"
@@ -293,12 +294,16 @@ func RenderAnimalCageContent(tok tokens.Tokens, st *AnimalCageState, mobile bool
 
 // --- SC-10 Stratified Permuted-Block Randomization & Blinding ---
 type RandomizationState struct {
-	ID        string
-	Model     asterdoc.RandomizationModel
-	ReadOnly  bool
-	Rev       *ui.Signal[uint64]
-	OnChange  func()
-	OnUnblind func()
+	ID             string
+	Model          asterdoc.RandomizationModel
+	ReadOnly       bool
+	Rev            *ui.Signal[uint64]
+	UnblindActor   *ui.Signal[string]
+	UnblindReason  *ui.Signal[string]
+	UnblindErr     *ui.Signal[string]
+	OnChange       func()
+	OnUnblind      func()
+	OnUnblindAudit func(actor, reason string)
 }
 
 func RenderRandomizationBlock(tok tokens.Tokens, st *RandomizationState, mobile bool) ui.Element {
@@ -315,6 +320,15 @@ func RenderRandomizationContent(tok tokens.Tokens, st *RandomizationState, mobil
 	if st.Rev == nil {
 		st.Rev = ui.NewSignal(uint64(1))
 	}
+	if st.UnblindActor == nil {
+		st.UnblindActor = ui.NewSignal("")
+	}
+	if st.UnblindReason == nil {
+		st.UnblindReason = ui.NewSignal("")
+	}
+	if st.UnblindErr == nil {
+		st.UnblindErr = ui.NewSignal("")
+	}
 	wave1Show(st.Rev, func() {
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			if st.Model.Blinded {
@@ -330,6 +344,64 @@ func RenderRandomizationContent(tok tokens.Tokens, st *RandomizationState, mobil
 				wave1StatusBadge(tok, "已审计解盲 ✓", "success")
 			}
 		})
+		if st.Model.Blinded && !st.ReadOnly && (st.OnUnblind != nil || st.OnUnblindAudit != nil) {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				wave1CompactInput("rnd-unblind-actor:"+st.ID, st.UnblindActor, "操作人", float32(tok.Spacing48)*2, tok, nil)
+				wave1CompactInput("rnd-unblind-reason:"+st.ID, st.UnblindReason, "解盲原因（必填）", float32(tok.Spacing48)*3, tok, func(v string) {
+					if strings.TrimSpace(v) != "" && st.UnblindErr.Peek() != "" {
+						st.UnblindErr.Set("")
+					}
+				})
+				wave1PillKey(tok, "rnd-unblind:"+st.ID, "解盲", false, func() {
+					reason := strings.TrimSpace(st.UnblindReason.Peek())
+					if reason == "" {
+						st.UnblindErr.Set("解盲必须填写审计原因")
+						bumpRev(st.Rev)
+						return
+					}
+					actor := strings.TrimSpace(st.UnblindActor.Peek())
+					if actor == "" {
+						actor = defaultAuditActor()
+					}
+					st.UnblindErr.Set("")
+					if st.OnUnblindAudit != nil {
+						st.OnUnblindAudit(actor, reason)
+						bumpRev(st.Rev)
+						if st.OnChange != nil {
+							st.OnChange()
+						}
+						return
+					}
+					if err := asterdoc.UnblindRandomization(&st.Model, actor, reason, time.Now().UTC().Format(time.RFC3339)); err != nil {
+						st.UnblindErr.Set(err.Error())
+						bumpRev(st.Rev)
+						return
+					}
+					if st.OnUnblind != nil {
+						st.OnUnblind()
+					}
+					bumpRev(st.Rev)
+					if st.OnChange != nil {
+						st.OnChange()
+					}
+				})
+			})
+			if st.UnblindErr.Peek() != "" {
+				wave1StatusBadge(tok, st.UnblindErr.Peek(), "danger")
+			}
+		}
+		if len(st.Model.UnblindAudit) > 0 {
+			latest := st.Model.UnblindAudit[len(st.Model.UnblindAudit)-1]
+			actor := latest.Operator
+			if actor == "" {
+				actor = "—"
+			}
+			auditTxt := fmt.Sprintf("解盲审计：%s · %s", actor, latest.Reason)
+			if strings.TrimSpace(latest.UnblindedAt) != "" {
+				auditTxt += " · " + latest.UnblindedAt
+			}
+			ui.Text(auditTxt).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
+		}
 		rows := st.Model.RedactedAssignments()
 		if len(rows) == 0 {
 			ui.Text("尚无随机化独立实验单位 — 添加 UnitID 后生成区组随机表").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))

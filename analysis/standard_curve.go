@@ -23,6 +23,21 @@ type StandardPoint struct {
 	Excluded      bool
 }
 
+// CurveSample is one evaluated (X, Y) point along a fitted curve for smooth rendering.
+type CurveSample struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
+// ReplicateCV summarizes technical replicates sharing the same nominal concentration.
+type ReplicateCV struct {
+	Conc  float64 `json:"conc"`
+	N     int     `json:"n"`
+	Mean  float64 `json:"mean"`
+	SD    float64 `json:"sd"`
+	CVPct float64 `json:"cv_pct"`
+}
+
 // StandardCurveFitResult holds a fit. Residuals, BackCalculated and
 // RelativeErrorsPct are aligned with the non-excluded finite points
 // used for fitting, in input order.
@@ -49,6 +64,10 @@ type StandardCurveFitResult struct {
 	Residuals          []float64
 	BackCalculated     []float64
 	RelativeErrorsPct  []float64
+	CurveSamples       []CurveSample
+	ReplicateCVs       []ReplicateCV
+	AmbiguousFit       bool
+	FitWarnings        []string
 }
 
 // UnknownSampleInput is a diluted unknown to back-calculate.
@@ -349,6 +368,117 @@ func finalizeFit(fit *StandardCurveFitResult, xs, ys []float64, predict func(flo
 		fit.AcceptedPointCount = 0
 		fit.LLOQ, fit.ULOQ = 0, 0
 	}
+
+	// Replicate CV summary for concentrations with >= 2 included standards.
+	byConc := map[float64][]float64{}
+	var concs []float64
+	minX, maxX := xs[0], xs[0]
+	minY, maxY := ys[0], ys[0]
+	for i, x := range xs {
+		if x < minX {
+			minX = x
+		}
+		if x > maxX {
+			maxX = x
+		}
+		if ys[i] < minY {
+			minY = ys[i]
+		}
+		if ys[i] > maxY {
+			maxY = ys[i]
+		}
+		if _, ok := byConc[x]; !ok {
+			concs = append(concs, x)
+		}
+		byConc[x] = append(byConc[x], ys[i])
+	}
+	sort.Float64s(concs)
+	for _, c := range concs {
+		vals := byConc[c]
+		if len(vals) < 2 {
+			continue
+		}
+		m := mean(vals)
+		sd := sampleSD(vals)
+		cvPct := 0.0
+		if m != 0 && scFinite(sd) {
+			cvPct = math.Abs(sd/m) * 100
+		}
+		fit.ReplicateCVs = append(fit.ReplicateCVs, ReplicateCV{
+			Conc: c, N: len(vals), Mean: m, SD: sd, CVPct: cvPct,
+		})
+	}
+
+	// Dense fitted curve samples (80 points: log-spaced for 4PL, linear-spaced for OLS/WLS).
+	const nSamples = 80
+	if fit.Model == StandardCurve4PL {
+		if hasP && maxP > minP {
+			fit.CurveSamples = sampleCurveLog(minP, maxP, nSamples, predict)
+		}
+		// Prism-grade honesty flags for 4PL curve ambiguity.
+		span := math.Abs(fit.Top - fit.Bottom)
+		obsSpan := maxY - minY
+		maxAbsAsym := math.Max(math.Abs(fit.Top), math.Abs(fit.Bottom))
+		if span <= 1e-9 || (maxAbsAsym > 0 && span < 0.05*maxAbsAsym) {
+			fit.AmbiguousFit = true
+			fit.FitWarnings = append(fit.FitWarnings, "4PL top/bottom span is degenerate or nearly flat; fit may be ambiguous")
+		} else if obsSpan > 0 && span > 10*obsSpan {
+			fit.AmbiguousFit = true
+			fit.FitWarnings = append(fit.FitWarnings, fmt.Sprintf("4PL fitted span (%.4g) greatly exceeds observed signal range (%.4g); asymptotes poorly constrained", span, obsSpan))
+		}
+		if hasP && (fit.EC50 < minP || fit.EC50 > maxP) {
+			fit.AmbiguousFit = true
+			fit.FitWarnings = append(fit.FitWarnings, fmt.Sprintf("4PL EC50 (%.4g) lies outside calibration range [%.4g, %.4g]; curve fit may be ambiguous", fit.EC50, minP, maxP))
+		}
+		if math.Abs(fit.HillSlope) > 5 {
+			fit.AmbiguousFit = true
+			fit.FitWarnings = append(fit.FitWarnings, fmt.Sprintf("4PL |HillSlope| (%.4g) > 5; transition is very steep and fit may be ambiguous", math.Abs(fit.HillSlope)))
+		}
+	} else if maxX > minX {
+		fit.CurveSamples = sampleCurveLinear(minX, maxX, nSamples, predict)
+	}
+}
+
+func sampleCurveLinear(minX, maxX float64, n int, predict func(float64) float64) []CurveSample {
+	if n < 2 || maxX <= minX || !scFinite(minX) || !scFinite(maxX) {
+		return nil
+	}
+	out := make([]CurveSample, 0, n)
+	step := (maxX - minX) / float64(n-1)
+	for i := 0; i < n; i++ {
+		x := minX + step*float64(i)
+		if i == n-1 {
+			x = maxX
+		}
+		y := predict(x)
+		if scFinite(x) && scFinite(y) {
+			out = append(out, CurveSample{X: x, Y: y})
+		}
+	}
+	return out
+}
+
+func sampleCurveLog(minPosX, maxPosX float64, n int, predict func(float64) float64) []CurveSample {
+	if n < 2 || minPosX <= 0 || maxPosX <= minPosX || !scFinite(minPosX) || !scFinite(maxPosX) {
+		return nil
+	}
+	out := make([]CurveSample, 0, n)
+	logMin := math.Log(minPosX)
+	logMax := math.Log(maxPosX)
+	step := (logMax - logMin) / float64(n-1)
+	for i := 0; i < n; i++ {
+		x := math.Exp(logMin + step*float64(i))
+		if i == 0 {
+			x = minPosX
+		} else if i == n-1 {
+			x = maxPosX
+		}
+		y := predict(x)
+		if scFinite(x) && scFinite(y) {
+			out = append(out, CurveSample{X: x, Y: y})
+		}
+	}
+	return out
 }
 
 func invert4PL(fit StandardCurveFitResult, y float64) float64 {

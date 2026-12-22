@@ -38,23 +38,38 @@ type UnknownReadoutSpec struct {
 	Flag   string
 }
 
+// CurvePlotPoint is a sampled point along a fitted smooth curve (4PL, WLS, or OLS).
+type CurvePlotPoint struct {
+	X float64
+	Y float64
+}
+
 type StandardCurveBlockState struct {
-	Title          string
-	Metric         string
-	Unit           string
-	Model          string
-	Converged      bool
-	ConvergenceErr string
-	R2               float64
-	RMSE             float64
-	CalibrationMin   float64
-	CalibrationMax   float64
-	HasAcceptedRange *bool
-	LLOQ             float64
-	ULOQ             float64
-	EquationText   string
-	Points         []StandardPointSpec
-	Unknowns       []UnknownReadoutSpec
+	Title               string
+	Metric              string
+	Unit                string
+	Model               string
+	Converged           bool
+	ConvergenceErr      string
+	R2                  float64
+	RMSE                float64
+	CalibrationMin      float64
+	CalibrationMax      float64
+	HasAcceptedRange    *bool
+	LLOQ                float64
+	ULOQ                float64
+	EquationText        string
+	Points              []StandardPointSpec
+	Unknowns            []UnknownReadoutSpec
+	CurveSamples        []CurvePlotPoint
+	Residuals           []float64
+	RelativeErrorsPct   []float64
+	Top                 float64
+	Bottom              float64
+	EC50                float64
+	HillSlope           float64
+	AmbiguousFit        bool
+	FitWarnings         []string
 	ReadOnly            bool
 	Compact             bool
 	Expanded            *ui.Signal[bool]
@@ -63,10 +78,10 @@ type StandardCurveBlockState struct {
 	ReplaceCompactBadge bool
 	CompactHeaderExtra  func()
 	CompactFooter       func()
-	Rev            *ui.Signal[uint64]
-	OnModelChange  func(string)
-	OnTogglePoint  func(idx int)
-	OnChange       func()
+	Rev                 *ui.Signal[uint64]
+	OnModelChange       func(string)
+	OnTogglePoint       func(idx int)
+	OnChange            func()
 
 	interactCtrl *interact.SessionController
 	pointSigs    []*ui.Signal[interact.CurvePoint]
@@ -147,6 +162,15 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 		maxX = math.Max(maxX, p.X)
 		minY = math.Min(minY, p.Y)
 		maxY = math.Max(maxY, p.Y)
+	}
+	for _, cp := range st.CurveSamples {
+		if math.IsNaN(cp.X) || math.IsInf(cp.X, 0) || math.IsNaN(cp.Y) || math.IsInf(cp.Y, 0) {
+			continue
+		}
+		minX = math.Min(minX, cp.X)
+		maxX = math.Max(maxX, cp.X)
+		minY = math.Min(minY, cp.Y)
+		maxY = math.Max(maxY, cp.Y)
 	}
 	for _, u := range st.Unknowns {
 		if u.Conc != nil {
@@ -290,7 +314,17 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 				} else {
 					wave1StatusBadge(tok, "未建立有效定量区间", "warning")
 				}
+				if st.AmbiguousFit {
+					wave1StatusBadge(tok, "拟合存在歧义", "warning")
+				}
+				for _, fw := range st.FitWarnings {
+					if trimmed := strings.TrimSpace(fw); trimmed != "" {
+						wave1StatusBadge(tok, trimmed, "warning")
+					}
+				}
 			})
+			hasSamples := len(st.CurveSamples) >= 2
+			hasProvidedRes := len(st.Residuals) == len(st.Points) && len(st.Points) > 0
 			ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing4)*0.25), s.Background(tok.HairlineDivider))
 
 			// Combined Scatter + Residual instrument well (single borderless RecessedWell separated by HairlineDivider)
@@ -326,19 +360,68 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 						ts := p.ShapeText(formatAxisTick(yt), s.FontSize(float32(tok.TextMeta)), 0)
 						p.Text(ts, r.X+padL-float32(ts.Width)-float32(tok.Spacing4), yy-float32(ts.Height)*0.5, tok.TextMuted)
 					}
-					// LLOQ/ULOQ bands (x)
+					// LLOQ-ULOQ shaded acceptance corridor + dashed limits + tucked edge labels
+					if st.LLOQ > 0 && st.ULOQ > st.LLOQ {
+						lxRaw := toX(st.LLOQ)
+						uxRaw := toX(st.ULOQ)
+						xLeft := r.X + padL
+						xRight := r.X + padL + pw
+						lx := min(max(lxRaw, xLeft), xRight)
+						ux := min(max(uxRaw, xLeft), xRight)
+						if ux > lx {
+							p.Fill(ui.Rect{X: lx, Y: r.Y + padT, W: ux - lx, H: ph}, tok.Fill2, 0)
+						}
+					}
+					var lloqLabelEnd float32 = -1
 					if st.LLOQ > minX && st.LLOQ < maxX {
 						xx := toX(st.LLOQ)
-						p.StrokePath((&ui.Path{}).MoveTo(xx, r.Y+padT).LineTo(xx, r.Y+padT+ph), 1.2, tok.Warning)
+						drawDashedSegment(p, xx, r.Y+padT, xx, r.Y+padT+ph, tok.Warning, 1.2)
+						ts := p.ShapeText("LLOQ", s.FontSize(float32(tok.TextMeta)), 0)
+						lblX := xx + float32(tok.Spacing4)*0.5
+						if lblX+float32(ts.Width) > r.X+padL+pw {
+							lblX = xx - float32(ts.Width) - float32(tok.Spacing4)*0.5
+						}
+						p.Text(ts, lblX, r.Y+padT+float32(tok.Spacing4)*0.5, tok.WarningText)
+						lloqLabelEnd = lblX + float32(ts.Width) + float32(tok.Spacing4)
 					}
 					if st.ULOQ > minX && st.ULOQ < maxX {
 						xx := toX(st.ULOQ)
-						p.StrokePath((&ui.Path{}).MoveTo(xx, r.Y+padT).LineTo(xx, r.Y+padT+ph), 1.2, tok.Danger)
+						drawDashedSegment(p, xx, r.Y+padT, xx, r.Y+padT+ph, tok.Danger, 1.2)
+						ts := p.ShapeText("ULOQ", s.FontSize(float32(tok.TextMeta)), 0)
+						lblX := xx - float32(ts.Width) - float32(tok.Spacing4)*0.5
+						if lblX < r.X+padL {
+							lblX = xx + float32(tok.Spacing4)*0.5
+						}
+						if lloqLabelEnd > 0 && lblX < lloqLabelEnd {
+							lblX = xx + float32(tok.Spacing4)*0.5
+						}
+						if lblX+float32(ts.Width) <= r.X+padL+pw {
+							p.Text(ts, lblX, r.Y+padT+float32(tok.Spacing4)*0.5, tok.DangerText)
+						}
 					}
 					// axes
 					p.StrokePath((&ui.Path{}).MoveTo(r.X+padL, r.Y+padT).LineTo(r.X+padL, r.Y+padT+ph).LineTo(r.X+padL+pw, r.Y+padT+ph), 1.2, tok.BorderStrong)
-					// fit line (ONLY for linear/OLS models — never fake nonlinear curves with a straight line)
-					if isLinearModel && n >= 2 {
+					// smooth fitted curve from real CurveSamples (4PL / WLS / OLS), or linear OLS fallback
+					if hasSamples {
+						curvePath := &ui.Path{}
+						started := false
+						for _, cp := range st.CurveSamples {
+							if math.IsNaN(cp.X) || math.IsInf(cp.X, 0) || math.IsNaN(cp.Y) || math.IsInf(cp.Y, 0) {
+								started = false
+								continue
+							}
+							px, py := toX(cp.X), toY(cp.Y)
+							if !started {
+								curvePath.MoveTo(px, py)
+								started = true
+							} else {
+								curvePath.LineTo(px, py)
+							}
+						}
+						if started {
+							p.StrokePath(curvePath, 1.8, mid)
+						}
+					} else if isLinearModel && n >= 2 {
 						p.StrokePath((&ui.Path{}).MoveTo(toX(minX), toY(slope*minX+intercept)).LineTo(toX(maxX), toY(slope*maxX+intercept)), 1.8, mid)
 					}
 					// points
@@ -380,7 +463,7 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 					}
 				})
 
-				if !isLinearModel {
+				if !isLinearModel && !hasSamples {
 					ui.Text("4PL / 加权拟合结果以顶部方程与 R² 为准，此处展示实测标准点").Style(
 						s.FontSize(float32(tok.TextMeta)),
 						s.TextColor(tok.TextMuted),
@@ -477,45 +560,86 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 
 				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
 
-				// Residual strip inside the same instrument well (linear OLS residuals only)
-				if isLinearModel {
-					ui.Text("残差").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				// Residual strip inside the same instrument well (supports real non-OLS Residuals and keeps excluded points visible)
+				if isLinearModel || hasProvidedRes {
+					resTitle := "残差"
+					if len(st.RelativeErrorsPct) == len(st.Points) && len(st.Points) > 0 {
+						resTitle = "残差（含 %RE 校准审计）"
+					}
+					ui.Text(resTitle).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 					ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing24)+float32(tok.Spacing8))).Draw(func(p *ui.Painter, r ui.Rect) {
 						padL := float32(tok.Spacing48)
 						padR := float32(tok.Spacing16)
 						pw := r.W - padL - padR
-						if pw <= 20 || n < 2 {
-							midY := r.Y + r.H*0.5
+						midY := r.Y + r.H*0.5
+						if pw <= 20 || (!hasProvidedRes && n < 2) {
 							p.StrokePath((&ui.Path{}).MoveTo(r.X+padL, midY).LineTo(r.X+padL+pw, midY), 1, tok.BorderStrong)
 							return
 						}
 						var maxRes float64
-						res := map[int]float64{}
+						res := make(map[int]float64, len(st.Points))
 						for i, pt := range st.Points {
-							if !pt.isIncluded() {
+							var rv float64
+							if hasProvidedRes {
+								rv = st.Residuals[i]
+							} else {
+								rv = pt.Y - (slope*pt.X + intercept)
+							}
+							if math.IsNaN(rv) || math.IsInf(rv, 0) {
 								continue
 							}
-							res[i] = pt.Y - (slope*pt.X + intercept)
-							if math.Abs(res[i]) > maxRes {
-								maxRes = math.Abs(res[i])
+							res[i] = rv
+							// Scale exclusively by included points so huge excluded outliers never crush valid residuals.
+							if pt.isIncluded() && math.Abs(rv) > maxRes {
+								maxRes = math.Abs(rv)
+							}
+						}
+						if maxRes == 0 {
+							for _, rv := range res {
+								if math.Abs(rv) > maxRes {
+									maxRes = math.Abs(rv)
+								}
 							}
 						}
 						if maxRes == 0 {
 							maxRes = 1
 						}
-						midY := r.Y + r.H*0.5
 						p.StrokePath((&ui.Path{}).MoveTo(r.X+padL, midY).LineTo(r.X+padL+pw, midY), 1, tok.BorderStrong)
 						toX := func(x float64) float32 { return r.X + padL + float32((x-minX)/(maxX-minX))*pw }
+						amp := r.H*0.5 - float32(tok.Spacing4)
+						rad := float32(tok.Spacing4) * 0.75
 						for i, pt := range st.Points {
-							if !pt.isIncluded() {
+							rv, ok := res[i]
+							if !ok {
 								continue
 							}
-							rv := res[i]
+							clamped := false
+							scaled := rv / maxRes
+							if scaled > 1 {
+								scaled = 1
+								clamped = true
+							} else if scaled < -1 {
+								scaled = -1
+								clamped = true
+							}
 							cx := toX(pt.X)
-							cy := midY - float32(rv/maxRes)*(r.H*0.5-float32(tok.Spacing4))
-							// stem
-							p.StrokePath((&ui.Path{}).MoveTo(cx, midY).LineTo(cx, cy), 1.2, mid)
-							p.Fill(ui.Rect{X: cx - float32(tok.Spacing4)*0.75, Y: cy - float32(tok.Spacing4)*0.75, W: float32(tok.Spacing4) * 1.5, H: float32(tok.Spacing4) * 1.5}, deep, float32(tok.Spacing4)*0.75)
+							cy := midY - float32(scaled)*amp
+							if pt.isIncluded() {
+								p.StrokePath((&ui.Path{}).MoveTo(cx, midY).LineTo(cx, cy), 1.2, mid)
+								p.Fill(ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, deep, rad)
+							} else {
+								// Prism auditability: keep excluded points visible as hollow crossed circles.
+								p.StrokePath((&ui.Path{}).MoveTo(cx, midY).LineTo(cx, cy), 1, tok.TextMuted.Alpha(0.55))
+								p.Fill(ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, tok.RecessedWell, rad)
+								p.Border(ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, tok.TextMuted, 1.2, rad)
+								p.StrokePath((&ui.Path{}).MoveTo(cx-rad, cy-rad).LineTo(cx+rad, cy+rad), 1.1, tok.TextMuted)
+								p.StrokePath((&ui.Path{}).MoveTo(cx+rad, cy-rad).LineTo(cx-rad, cy+rad), 1.1, tok.TextMuted)
+								if clamped {
+									// Edge tick marks an off-scale excluded outlier cleanly at ±maxRes.
+									tickW := float32(tok.Spacing4)
+									p.StrokePath((&ui.Path{}).MoveTo(cx-tickW, cy).LineTo(cx+tickW, cy), 1.4, tok.Danger)
+								}
+							}
 						}
 					})
 				} else {

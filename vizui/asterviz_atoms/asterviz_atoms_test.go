@@ -504,6 +504,57 @@ func TestInteractiveDispatchAndDragHooks(t *testing.T) {
 	}
 }
 
+func TestUnresolvedTemplatePlaceholderAndColumnPriorityAndMotionOff(t *testing.T) {
+	doc := &ir.DocumentIR{
+		SchemaVersion: ir.SchemaVersionV1,
+		ID:            "tern_micro",
+		Root:          "root",
+		Nodes: map[string]*ir.ComponentInstance{
+			"root": {
+				ID:           "root",
+				DefID:        "column",
+				SlotChildren: map[string][]string{"children": {"tpl_txt", "prio_tbl", "m_off"}},
+			},
+			"tpl_txt": {
+				ID:    "tpl_txt",
+				DefID: "text",
+				Props: map[string]any{"text": "IC50={{state.missing_ic50}}"},
+			},
+			"prio_tbl": {
+				ID:    "prio_tbl",
+				DefID: "table",
+				Props: map[string]any{
+					"columns": []string{"Sample", "Notes", "Value", "Timestamp", "Status"},
+					"rows":    []any{[]any{"S-01", "long memo", 42.5, "2026-12-22", "OK"}},
+				},
+			},
+			"m_off": {
+				ID:    "m_off",
+				DefID: "metric",
+				Props: map[string]any{"label": "MotionOff", "value": 99.1, "unit": "%"},
+			},
+		},
+	}
+
+	tt := ui.NewTesterWith(func() {
+		asterviz_atoms.RenderDocumentIR(doc, tokens.LightTokens(), &mockReader{}, nil,
+			asterviz_atoms.WithDensity(asterviz_atoms.DensityCompact),
+			asterviz_atoms.WithMotion(false),
+		)
+	}, 720, 480, ui.TesterOptions{})
+	tt.Frame()
+
+	if !tt.HasText("IC50=—") {
+		t.Fatalf("expected unresolved template token to render em-dash placeholder, got %v", tt.Texts())
+	}
+	if !tt.HasText("Sample") || !tt.HasText("Value") || !tt.HasText("Status") {
+		t.Fatalf("expected primary/numeric/status columns kept at compact density, got %v", tt.Texts())
+	}
+	if tt.HasText("Notes") || tt.HasText("Timestamp") {
+		t.Fatalf("expected Notes and Timestamp columns dropped first at compact density, got %v", tt.Texts())
+	}
+}
+
 func buildFullShowcaseDoc() *ir.DocumentIR {
 	return &ir.DocumentIR{
 		SchemaVersion: ir.SchemaVersionV1,

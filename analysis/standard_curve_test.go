@@ -154,3 +154,61 @@ func TestStandardCurveNoAcceptedRangeRejectsFallback(t *testing.T) {
 		t.Fatalf("expected no_accepted_range with nil concentrations, got %+v", out)
 	}
 }
+
+func TestStandardCurveSamplesReplicateCVAndAmbiguousFlags(t *testing.T) {
+	// OLS with duplicate standards -> 80 linear-spaced CurveSamples + exact ReplicateCVs.
+	pts := []StandardPoint{
+		{Concentration: 0, Signal: 2},
+		{Concentration: 0, Signal: 2},
+		{Concentration: 10, Signal: 20},
+		{Concentration: 10, Signal: 24},
+		{Concentration: 20, Signal: 42},
+	}
+	ols := FitStandardCurve(pts, StandardCurveOLS)
+	if !ols.Converged {
+		t.Fatalf("ols failed: %+v", ols)
+	}
+	if len(ols.CurveSamples) != 80 {
+		t.Fatalf("expected 80 OLS CurveSamples, got %d", len(ols.CurveSamples))
+	}
+	scApprox(t, "ols sample[0].X", ols.CurveSamples[0].X, 0, 1e-9)
+	scApprox(t, "ols sample[79].X", ols.CurveSamples[79].X, 20, 1e-9)
+	// Linear spacing check
+	d0 := ols.CurveSamples[1].X - ols.CurveSamples[0].X
+	dLast := ols.CurveSamples[79].X - ols.CurveSamples[78].X
+	scApprox(t, "ols linear spacing", d0, dLast, 1e-9)
+	if len(ols.ReplicateCVs) != 2 {
+		t.Fatalf("expected 2 ReplicateCVs entries, got %+v", ols.ReplicateCVs)
+	}
+	scApprox(t, "cv@10 mean", ols.ReplicateCVs[1].Mean, 22, 1e-9)
+	scApprox(t, "cv@10 sd", ols.ReplicateCVs[1].SD, math.Sqrt(8), 1e-9)
+	scApprox(t, "cv@10 pct", ols.ReplicateCVs[1].CVPct, math.Sqrt(8)/22*100, 1e-9)
+
+	// 4PL -> 80 log-spaced CurveSamples; well-constrained curve is NOT ambiguous.
+	gen := func(x float64) float64 { return 10 + (110-10)/(1+math.Pow(x/5, 1.5)) }
+	var p4 []StandardPoint
+	for _, x := range []float64{0.1, 0.5, 1, 5, 10, 50} {
+		p4 = append(p4, StandardPoint{Concentration: x, Signal: gen(x)})
+	}
+	fit4 := FitStandardCurve(p4, StandardCurve4PL)
+	if !fit4.Converged || fit4.AmbiguousFit {
+		t.Fatalf("expected clean 4PL fit, got Ambiguous=%v warnings=%+v err=%s", fit4.AmbiguousFit, fit4.FitWarnings, fit4.ErrorMsg)
+	}
+	if len(fit4.CurveSamples) != 80 {
+		t.Fatalf("expected 80 4PL CurveSamples, got %d", len(fit4.CurveSamples))
+	}
+	r0 := fit4.CurveSamples[1].X / fit4.CurveSamples[0].X
+	rLast := fit4.CurveSamples[79].X / fit4.CurveSamples[78].X
+	scApprox(t, "4pl log spacing ratio", r0, rLast, 1e-9)
+
+	// 4PL with EC50 outside calibration range -> AmbiguousFit + FitWarnings.
+	oobGen := func(x float64) float64 { return 5 + (100-5)/(1+math.Pow(x/0.01, 0.5)) }
+	var oob []StandardPoint
+	for _, x := range []float64{1, 10, 100, 1000} {
+		oob = append(oob, StandardPoint{Concentration: x, Signal: oobGen(x)})
+	}
+	fitOOB := FitStandardCurve(oob, StandardCurve4PL)
+	if fitOOB.Converged && (!fitOOB.AmbiguousFit || len(fitOOB.FitWarnings) == 0) {
+		t.Fatalf("expected AmbiguousFit & FitWarnings for out-of-range EC50, got %+v", fitOOB)
+	}
+}

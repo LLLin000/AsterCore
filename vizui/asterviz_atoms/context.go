@@ -502,7 +502,7 @@ func interpolateTemplate(raw string, ctx RenderCtx) string {
 			break
 		}
 		expr := strings.TrimSpace(out[start+2 : start+2+end])
-		repl := ""
+		repl := "—"
 		if v, ok := resolveRef(expr, ctx); ok {
 			repl = formatAny(v)
 		}

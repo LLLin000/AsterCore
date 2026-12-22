@@ -3,6 +3,7 @@ package vizui
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 
 	"github.com/LLLin000/AsterUI/geo"
@@ -32,11 +33,22 @@ type DoseResponseArm struct {
 }
 
 type DoseResponseBlockState struct {
-	Title         string
-	Mode          string // "dose_response" | "kinetic"
-	XLabel        string
-	YLabel        string
-	Arms          []DoseResponseArm
+	Title               string
+	Mode                string // "dose_response" | "kinetic"
+	XLabel              string
+	YLabel              string
+	Arms                []DoseResponseArm
+	CurveSamples        []CurvePlotPoint
+	Bottom              float64
+	Top                 float64
+	HillSlope           float64
+	HasParams           bool
+	IC50Type            string
+	ExtrapolatedIC50    bool
+	IncompletePlateau   bool
+	AmbiguousFit        bool
+	ZPrime              *float64
+	ZPrimeGrade         string
 	ReadOnly            bool
 	Compact             bool
 	Expanded            *ui.Signal[bool]
@@ -45,8 +57,8 @@ type DoseResponseBlockState struct {
 	ReplaceCompactBadge bool
 	CompactHeaderExtra  func()
 	CompactFooter       func()
-	Rev           *ui.Signal[uint64]
-	OnToggleMode  func(string)
+	Rev                 *ui.Signal[uint64]
+	OnToggleMode        func(string)
 }
 
 func (st *DoseResponseBlockState) ensure() {
@@ -95,12 +107,29 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 	}
 	isDose := st.Mode != "kinetic"
 
-	// bounds
+	// bounds (true log10(dose) axis in dose_response mode; linear in kinetic mode)
 	minX, maxX, minY, maxY := math.Inf(1), math.Inf(-1), math.Inf(1), math.Inf(-1)
+	hasNonPositiveDose := false
+	mapDomainX := func(x float64) (float64, bool) {
+		if !isDose {
+			if math.IsNaN(x) || math.IsInf(x, 0) {
+				return 0, false
+			}
+			return x, true
+		}
+		if x <= 0 || math.IsNaN(x) || math.IsInf(x, 0) {
+			return 0, false
+		}
+		return math.Log10(x), true
+	}
 	for _, a := range st.Arms {
 		for _, p := range a.Points {
-			minX = math.Min(minX, p.XVal)
-			maxX = math.Max(maxX, p.XVal)
+			if mx, ok := mapDomainX(p.XVal); ok {
+				minX = math.Min(minX, mx)
+				maxX = math.Max(maxX, mx)
+			} else if isDose && p.XVal <= 0 {
+				hasNonPositiveDose = true
+			}
 			lo := p.Mean - p.SD
 			hi := p.Mean + p.SD
 			if p.FittedY != nil {
@@ -111,8 +140,25 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 			maxY = math.Max(maxY, hi)
 		}
 	}
+	for _, cp := range st.CurveSamples {
+		if mx, ok := mapDomainX(cp.X); ok {
+			minX = math.Min(minX, mx)
+			maxX = math.Max(maxX, mx)
+		}
+		if !math.IsNaN(cp.Y) && !math.IsInf(cp.Y, 0) {
+			minY = math.Min(minY, cp.Y)
+			maxY = math.Max(maxY, cp.Y)
+		}
+	}
 	if math.IsInf(minX, 1) {
-		minX, maxX, minY, maxY = 0, 1, 0, 1
+		if isDose {
+			minX, maxX = -1, 1
+		} else {
+			minX, maxX = 0, 1
+		}
+	}
+	if math.IsInf(minY, 1) {
+		minY, maxY = 0, 1
 	}
 	if maxX <= minX {
 		maxX = minX + 1
@@ -120,10 +166,25 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 	if maxY <= minY {
 		maxY = minY + 1
 	}
-	minX -= (maxX - minX) * 0.06
-	maxX += (maxX - minX) * 0.06
+	spanX := maxX - minX
+	zeroAnchorX := minX - spanX*0.18
+	if isDose && hasNonPositiveDose {
+		minX = zeroAnchorX - spanX*0.04
+	} else {
+		minX -= spanX * 0.06
+	}
+	maxX += spanX * 0.06
 	minY -= (maxY - minY) * 0.12
 	maxY += (maxY - minY) * 0.12
+	resolvePlotX := func(x float64) (float64, bool) {
+		if mx, ok := mapDomainX(x); ok {
+			return mx, true
+		}
+		if isDose && x <= 0 && hasNonPositiveDose {
+			return zeroAnchorX, true
+		}
+		return 0, false
+	}
 
 	return ui.Column().Key("w2-dose-response").Style(
 		s.Width(s.Fill), s.Radius(float32(tok.PanelRadius)), s.Background(tok.Surface),
@@ -202,30 +263,77 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 				for k := 0; k <= 4; k++ {
 					xt := minX + (maxX-minX)*float64(k)/4
 					xx := toX(xt)
-					ts := p.ShapeText(formatAxisTick(xt), s.FontSize(float32(tok.TextMeta)), 0)
+					var tickLbl string
+					if isDose {
+						if hasNonPositiveDose && k == 0 {
+							tickLbl = "0"
+						} else {
+							tickLbl = formatAxisTick(math.Pow(10, xt))
+						}
+					} else {
+						tickLbl = formatAxisTick(xt)
+					}
+					ts := p.ShapeText(tickLbl, s.FontSize(float32(tok.TextMeta)), 0)
 					p.Text(ts, xx-float32(ts.Width)*0.5, r.Y+padT+ph+float32(tok.Spacing4), tok.TextMuted)
 				}
+				if isDose && hasNonPositiveDose {
+					divX := toX(zeroAnchorX + spanX*0.09)
+					drawDashedSegment(p, divX, r.Y+padT, divX, r.Y+padT+ph, tok.BorderSubtle, 1)
+				}
 				p.StrokePath((&ui.Path{}).MoveTo(r.X+padL, r.Y+padT).LineTo(r.X+padL, r.Y+padT+ph).LineTo(r.X+padL+pw, r.Y+padT+ph), 1.2, tok.BorderStrong)
-				// fitted lines first (under points)
-				for _, a := range st.Arms {
-					col := doseArmColor(tok, a.ColorIdx)
-					path := &ui.Path{}
-					started := false
-					for _, pt := range a.Points {
-						if pt.FittedY == nil {
-							started = false
-							continue
-						}
-						x, y := toX(pt.XVal), toY(*pt.FittedY)
-						if !started {
-							path.MoveTo(x, y)
-							started = true
-						} else {
-							path.LineTo(x, y)
+				// smooth fitted curve from st.CurveSamples (primary sigmoid in true log10 space)
+				if len(st.CurveSamples) >= 2 {
+					type plotXY struct{ x, y float64 }
+					samples := make([]plotXY, 0, len(st.CurveSamples))
+					for _, cp := range st.CurveSamples {
+						if mx, ok := mapDomainX(cp.X); ok && !math.IsNaN(cp.Y) && !math.IsInf(cp.Y, 0) {
+							samples = append(samples, plotXY{x: mx, y: cp.Y})
 						}
 					}
-					if started {
+					sort.Slice(samples, func(i, j int) bool { return samples[i].x < samples[j].x })
+					if len(samples) >= 2 {
+						col := tok.Accent
+						if len(st.Arms) > 0 {
+							col = doseArmColor(tok, st.Arms[0].ColorIdx)
+						}
+						path := &ui.Path{}
+						for i, pt := range samples {
+							x, y := toX(pt.x), toY(pt.y)
+							if i == 0 {
+								path.MoveTo(x, y)
+							} else {
+								path.LineTo(x, y)
+							}
+						}
 						p.StrokePath(path, 1.8, col)
+					}
+				} else {
+					// fallback: per-arm FittedY sorted by mapped log10(dose) / linear X
+					type plotXY struct{ x, y float64 }
+					for _, a := range st.Arms {
+						col := doseArmColor(tok, a.ColorIdx)
+						pts := make([]plotXY, 0, len(a.Points))
+						for _, pt := range a.Points {
+							if pt.FittedY == nil {
+								continue
+							}
+							if mx, ok := resolvePlotX(pt.XVal); ok {
+								pts = append(pts, plotXY{x: mx, y: *pt.FittedY})
+							}
+						}
+						sort.Slice(pts, func(i, j int) bool { return pts[i].x < pts[j].x })
+						if len(pts) >= 2 {
+							path := &ui.Path{}
+							for i, pt := range pts {
+								x, y := toX(pt.x), toY(pt.y)
+								if i == 0 {
+									path.MoveTo(x, y)
+								} else {
+									path.LineTo(x, y)
+								}
+							}
+							p.StrokePath(path, 1.8, col)
+						}
 					}
 				}
 				// mean ± SD error bars
@@ -233,7 +341,11 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 				for _, a := range st.Arms {
 					col := doseArmColor(tok, a.ColorIdx)
 					for _, pt := range a.Points {
-						cx := toX(pt.XVal)
+						mx, ok := resolvePlotX(pt.XVal)
+						if !ok {
+							continue
+						}
+						cx := toX(mx)
 						yMean := toY(pt.Mean)
 						yLo := toY(pt.Mean - pt.SD)
 						yHi := toY(pt.Mean + pt.SD)
@@ -258,11 +370,15 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 				if xl == "" {
 					xl = "浓度"
 				}
+				xAxisCaption := fmt.Sprintf("%s →", xl)
+				if isDose && !strings.Contains(strings.ToLower(xl), "log") {
+					xAxisCaption = fmt.Sprintf("log₁₀(%s) →", xl)
+				}
 				yl := st.YLabel
 				if yl == "" {
 					yl = "响应"
 				}
-				ui.Text(fmt.Sprintf("%s →", xl)).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
+				ui.Text(xAxisCaption).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
 				ui.Text(fmt.Sprintf("↑ %s（均值 ± SD）", yl)).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
 				ui.Spacer()
 				for _, a := range st.Arms {
@@ -273,6 +389,35 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 					})
 				}
 			})
+
+			// Prism 4PL parameter & quality strip (only rendered when supplied/flagged)
+			if st.HasParams || st.ZPrime != nil || st.ExtrapolatedIC50 || st.IncompletePlateau || st.AmbiguousFit {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+					if st.HasParams {
+						ui.Text(fmt.Sprintf("HillSlope = %s", formatFloatCleanZero(st.HillSlope))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.SingleLine(true))
+						ui.Text(fmt.Sprintf("Top–Bottom = %s", formatFloatCleanZero(st.Top-st.Bottom))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+						if strings.TrimSpace(st.IC50Type) != "" {
+							ui.Text(st.IC50Type).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
+						}
+					}
+					if st.ZPrime != nil {
+						zpTxt := fmt.Sprintf("Z' = %.3f", *st.ZPrime)
+						if strings.TrimSpace(st.ZPrimeGrade) != "" {
+							zpTxt += " · " + st.ZPrimeGrade
+						}
+						ui.Text(zpTxt).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.FontWeight(s.Semibold), s.TextColor(tok.InfoText), s.SingleLine(true))
+					}
+					if st.ExtrapolatedIC50 {
+						wave1StatusBadge(tok, "外推 IC50", "warning")
+					}
+					if st.IncompletePlateau {
+						wave1StatusBadge(tok, "平台未完全收敛", "warning")
+					}
+					if st.AmbiguousFit {
+						wave1StatusBadge(tok, "拟合存在歧义", "warning")
+					}
+				})
+			}
 
 			// Summary table with aligned columns and hairline dividers
 			if len(st.Arms) > 0 {

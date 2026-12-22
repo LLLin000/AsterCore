@@ -62,11 +62,23 @@ func TestWave5Components_AllSixDesktopAndMobileAndBrowser(t *testing.T) {
 		ttGC := ui.NewTesterWith(func() { RenderGroupCompareBlock(tok, stGC, sz.mobile) }, sz.w, sz.h, ui.TesterOptions{})
 		ttGC.Frame()
 		assertHas(t, ttGC, "盲态显示遮罩", "Blind-A", "Blind-B")
+		// Blank reason must be refused (ALCOA+ guard)
+		if err := ttGC.Click("记录原因并解盲"); err != nil {
+			t.Fatalf("%s unblind blank guard: %v", sz.name, err)
+		}
+		ttGC.Frame()
+		assertHas(t, ttGC, "解盲必须填写审计原因")
+		if !stGC.Model.Blinded {
+			t.Fatalf("%s expected blank reason to stay blinded", sz.name)
+		}
+		// Valid actor + reason reveals labels and displays audit record
+		stGC.UnblindActor.Set("Dr. Lin")
+		stGC.UnblindReason.Set("Primary endpoint locked")
 		if err := ttGC.Click("记录原因并解盲"); err != nil {
 			t.Fatalf("%s unblind: %v", sz.name, err)
 		}
 		ttGC.Frame()
-		assertHas(t, ttGC, "已审计解盲", "DrugX")
+		assertHas(t, ttGC, "已审计解盲", "DrugX", "Dr. Lin", "Primary endpoint locked")
 	}
 
 	if len(DefaultWave5BrowserItems()) != 6 || len(DefaultAllBrowserItems()) < 25 {

@@ -147,4 +147,54 @@ func TestDoseResponseKnown4PLAndOutOfRangeIdentifiability(t *testing.T) {
 	if oob.Converged || oob.IC50 != nil {
 		t.Fatalf("expected out-of-range unidentifiable IC50 rejection, got %+v", oob)
 	}
+	if !oob.ExtrapolatedIC50 || !oob.AmbiguousFit || oob.IC50Type != "relative" {
+		t.Fatalf("expected ExtrapolatedIC50 & AmbiguousFit flags with IC50Type=relative, got %+v", oob)
+	}
+}
+
+func TestDoseResponseCurveSamplesAndHonestyFlags(t *testing.T) {
+	// Well-sampled 4PL -> 100 log-spaced CurveSamples, IC50Type="relative", no ambiguity flags.
+	gen := func(d float64) float64 { return 5 + (105-5)/(1+math.Pow(d/3, 1.2)) }
+	var pts []DosePoint
+	for _, d := range []float64{0.03, 0.1, 0.3, 1, 3, 10, 30, 100, 300} {
+		pts = append(pts, DosePoint{Dose: d, Response: gen(d), Group: "g"})
+	}
+	r := AnalyzeDoseResponse(pts, "g")
+	if !r.Converged || r.IC50Type != "relative" {
+		t.Fatalf("expected converged relative IC50, got %+v", r)
+	}
+	if len(r.CurveSamples) != 100 {
+		t.Fatalf("expected 100 CurveSamples, got %d", len(r.CurveSamples))
+	}
+	if r.IncompletePlateau || r.AmbiguousFit || r.ExtrapolatedIC50 {
+		t.Fatalf("unexpected honesty flags on clean curve: %+v", r)
+	}
+	r0 := r.CurveSamples[1].X / r.CurveSamples[0].X
+	rLast := r.CurveSamples[99].X / r.CurveSamples[98].X
+	drApprox(t, "log spacing ratio", r0, rLast, 1e-9)
+
+	// Truncated range -> IncompletePlateau flagged.
+	truncGen := func(d float64) float64 { return 0 + 100/(1+math.Pow(d/5, 1.0)) }
+	var truncPts []DosePoint
+	for _, d := range []float64{1, 2, 5, 10, 20} {
+		truncPts = append(truncPts, DosePoint{Dose: d, Response: truncGen(d), Group: "g"})
+	}
+	tr := AnalyzeDoseResponse(truncPts, "g")
+	if !tr.Converged {
+		t.Fatalf("expected truncated 4PL convergence, got %+v", tr)
+	}
+	if !tr.IncompletePlateau {
+		t.Fatalf("expected IncompletePlateau=true on truncated curve, got %+v", tr)
+	}
+
+	// Steep Hill slope (> 5) -> AmbiguousFit flagged.
+	steepGen := func(d float64) float64 { return 5 + 95/(1+math.Pow(d/10, 6.5)) }
+	var steepPts []DosePoint
+	for _, d := range []float64{1, 5, 8, 10, 12, 20, 100} {
+		steepPts = append(steepPts, DosePoint{Dose: d, Response: steepGen(d), Group: "g"})
+	}
+	sr := AnalyzeDoseResponse(steepPts, "g")
+	if !sr.Converged || !sr.AmbiguousFit {
+		t.Fatalf("expected AmbiguousFit=true for HillSlope>5, got %+v", sr)
+	}
 }

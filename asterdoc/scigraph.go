@@ -22,10 +22,12 @@ type SciContainer struct {
 	Columns       int
 	Assigned      bool // false when plate has zero assigned group wells (unassigned blank plate!)
 	TotalWells    int
-	SampleWells   int // Assigned wells excluding role == "blank" AND excluded_wells
-	BlankWells    int
+	SampleWells   int // Assigned wells excluding role == "blank", role == "edge_pbs", AND excluded_wells
+	BlankWells    int // Analytical assay blanks (role == "blank" only; excludes "edge_pbs")
+	EdgePBSWells  int // Physical perimeter PBS evaporation-guard wells (role == "edge_pbs")
 	ExcludedWells int
 	BlankSet      map[string]bool
+	EdgePBSSet    map[string]bool
 	ExcludedSet   map[string]bool
 	SampleByWell  map[string]string
 	GroupWells    map[string][]string
@@ -730,9 +732,12 @@ func populateSciUnitsWithMeta(g *SciGraph, meta unitDesignMeta) {
 				}
 				groupedWellByPlate[c.ID][uw] = true
 				isBlank := c.BlankSet != nil && c.BlankSet[uw]
+				isEdgePBS := c.EdgePBSSet != nil && c.EdgePBSSet[uw]
 				isExcl := c.ExcludedSet != nil && c.ExcludedSet[uw]
 				role := gRole
-				if isBlank {
+				if isEdgePBS {
+					role = "edge_pbs"
+				} else if isBlank {
 					role = "blank"
 				} else if isExcl {
 					role = "excluded"
@@ -753,7 +758,7 @@ func populateSciUnitsWithMeta(g *SciGraph, meta unitDesignMeta) {
 				idx := len(g.Units)
 				g.Units = append(g.Units, u)
 				g.UnitByPlateWell[c.ID+":"+uw] = u
-				if !isBlank && !isExcl {
+				if !isBlank && !isEdgePBS && !isExcl {
 					activeUnitIdxByGroup[gid] = append(activeUnitIdxByGroup[gid], idx)
 				}
 			}
@@ -949,7 +954,7 @@ func populateSciUnitsWithMeta(g *SciGraph, meta unitDesignMeta) {
 		var unassignedWells []string
 		for w := range c.SampleByWell {
 			uw := strings.ToUpper(strings.TrimSpace(w))
-			if uw == "" || grouped[uw] || c.BlankSet[uw] || c.ExcludedSet[uw] {
+			if uw == "" || grouped[uw] || c.BlankSet[uw] || c.EdgePBSSet[uw] || c.ExcludedSet[uw] {
 				continue
 			}
 			unassignedWells = append(unassignedWells, uw)
@@ -1231,7 +1236,7 @@ func populatePlateVarsFromSciGraph(g *SciGraph, vars map[string]float64, varUnit
 		for gk, ws := range pl.GroupWells {
 			active := 0
 			for _, w := range ws {
-				if !pl.BlankSet[w] && !pl.ExcludedSet[w] {
+				if !pl.BlankSet[w] && !pl.EdgePBSSet[w] && !pl.ExcludedSet[w] {
 					active++
 				}
 			}
@@ -1257,7 +1262,7 @@ func populatePlateVarsFromSciGraph(g *SciGraph, vars map[string]float64, varUnit
 		for gk, ws := range c.GroupWells {
 			active := 0
 			for _, w := range ws {
-				if !c.BlankSet[w] && !c.ExcludedSet[w] {
+				if !c.BlankSet[w] && !c.EdgePBSSet[w] && !c.ExcludedSet[w] {
 					active++
 				}
 			}
@@ -1295,7 +1300,7 @@ func (g *SciGraph) ResolvePlateGroupWellsCount(plateID string, groupIDs []string
 		}
 		for _, w := range cont.GroupWells[tg] {
 			uw := strings.ToUpper(strings.TrimSpace(w))
-			if uw == "" || cont.BlankSet[uw] || cont.ExcludedSet[uw] {
+			if uw == "" || cont.BlankSet[uw] || cont.EdgePBSSet[uw] || cont.ExcludedSet[uw] {
 				continue
 			}
 			seen[uw] = true
@@ -1682,6 +1687,7 @@ func compilePlateContainer(m Module) SciContainer {
 		Rows:         int(numOrZero(m.Data["rows"])),
 		Columns:      int(numOrZero(m.Data["columns"])),
 		BlankSet:     map[string]bool{},
+		EdgePBSSet:   map[string]bool{},
 		ExcludedSet:  map[string]bool{},
 		SampleByWell: map[string]string{},
 		GroupWells:   map[string][]string{},
@@ -1715,6 +1721,7 @@ func compilePlateContainer(m Module) SciContainer {
 		}
 	}
 	blankSet := sc.BlankSet
+	edgePBSSet := sc.EdgePBSSet
 	excludedSet := sc.ExcludedSet
 	for _, w := range calcStringSlice(m.Data["excluded_wells"]) {
 		if uw := strings.ToUpper(strings.TrimSpace(w)); uw != "" {
@@ -1728,11 +1735,26 @@ func compilePlateContainer(m Module) SciContainer {
 			}
 		}
 	}
+	classifyRole := func(w, rv string) {
+		uw := strings.ToUpper(strings.TrimSpace(w))
+		if uw == "" {
+			return
+		}
+		switch strings.ToLower(strings.TrimSpace(rv)) {
+		case "blank":
+			blankSet[uw] = true
+		case "edge_pbs":
+			edgePBSSet[uw] = true
+		}
+	}
 	if rolesMap, ok := m.Data["roles"].(map[string]any); ok {
 		for w, rv := range rolesMap {
-			if strings.EqualFold(strings.TrimSpace(fmt.Sprint(rv)), "blank") {
-				blankSet[strings.ToUpper(strings.TrimSpace(w))] = true
-			}
+			classifyRole(w, fmt.Sprint(rv))
+		}
+	}
+	if m.Plate != nil {
+		for w, rv := range m.Plate.Roles {
+			classifyRole(w, rv)
 		}
 	}
 	assignedSet := map[string]bool{}
@@ -1769,7 +1791,9 @@ func compilePlateContainer(m Module) SciContainer {
 	}
 	for w := range assignedSet {
 		sc.TotalWells++
-		if blankSet[w] {
+		if edgePBSSet[w] {
+			sc.EdgePBSWells++
+		} else if blankSet[w] {
 			sc.BlankWells++
 		} else if excludedSet[w] {
 			sc.ExcludedWells++

@@ -183,6 +183,71 @@ func TestStandardCurve4PLHonestDisplay(t *testing.T) {
 	if strings.Contains(joined, "y = ") {
 		t.Fatalf("4PL without EquationText must not fabricate OLS equation, got: %s", joined)
 	}
+
+	// Real 4PL curve samples + real residuals + excluded outlier + fit warnings
+	stReal := wave2StdFixture()
+	stReal.Model = "4pl"
+	stReal.Converged = true
+	stReal.Points[0].Included = false
+	stReal.Points[0].Excluded = true
+	stReal.CurveSamples = []CurvePlotPoint{{0, 0.05}, {50, 0.12}, {200, 0.35}, {500, 0.65}, {1000, 0.98}}
+	stReal.Residuals = []float64{2.5, 0.01, -0.01, 0.005, -0.008}
+	stReal.RelativeErrorsPct = []float64{99, 1.2, -0.8, 0.4, -0.5}
+	stReal.AmbiguousFit = true
+	stReal.FitWarnings = []string{"高浓度平台斜率偏弱"}
+	ttReal := ui.NewTesterWith(func() { RenderStandardCurveBlock(tok, stReal, false) }, 1120, 900, ui.TesterOptions{})
+	ttReal.Frame()
+	assertHas(t, ttReal, "残差（含 %RE 校准审计）", "拟合存在歧义", "高浓度平台斜率偏弱")
+	joinedReal := strings.Join(ttReal.Texts(), "\n")
+	if strings.Contains(joinedReal, "非 OLS 模型未提供采样残差数据") {
+		t.Fatalf("must render real residuals when Residuals slice matches Points:\n%s", joinedReal)
+	}
+	if strings.Contains(joinedReal, "此处展示实测标准点") {
+		t.Fatalf("must hide scatter-only fallback when CurveSamples provided:\n%s", joinedReal)
+	}
+}
+
+func TestDoseResponseLog10AndPrismMetrics(t *testing.T) {
+	tok := tokens.LightTokens()
+	zp := 0.72
+	st := wave2DoseFixture()
+	st.Arms[1].Converged = true
+	st.Arms[1].IC50Text = "1.8 µM"
+	st.CurveSamples = []CurvePlotPoint{{0.1, 99}, {1, 80}, {10, 35}, {100, 12}}
+	st.HasParams = true
+	st.Top = 100
+	st.Bottom = 10
+	st.HillSlope = -1.25
+	st.IC50Type = "Absolute IC50"
+	st.ExtrapolatedIC50 = true
+	st.IncompletePlateau = true
+	st.AmbiguousFit = true
+	st.ZPrime = &zp
+	st.ZPrimeGrade = "Excellent"
+
+	tt := ui.NewTesterWith(func() { RenderDoseResponseBlock(tok, st, false) }, 1120, 900, ui.TesterOptions{})
+	tt.Frame()
+	assertHas(t, tt, "log₁₀(浓度 µM) →", "HillSlope = -1.25", "Top–Bottom = 90", "Absolute IC50", "Z' = 0.720 · Excellent", "外推 IC50", "平台未完全收敛", "拟合存在歧义")
+}
+
+func TestSerialDilutionBlankLabelAndDiscard(t *testing.T) {
+	st := NewSerialDilutionBlockState("空白与弃液", 100, 2, 4, 50)
+	st.IncludeZero = true
+	st.Replicates = 2
+	st.Recompute()
+	if len(st.Steps) != 5 {
+		t.Fatalf("expected 5 steps with blank, got %d", len(st.Steps))
+	}
+	if !isBlankStepLabel(st.Steps[4].Label) {
+		t.Fatalf("expected scimath blank label to match isBlankStepLabel, got %q", st.Steps[4].Label)
+	}
+	// Render with DiscardUL populated
+	st.Steps[3].DiscardUL = 15
+	st.TotalDiscardUL = 15
+	tok := tokens.LightTokens()
+	tt := ui.NewTesterWith(func() { RenderSerialDilutionBlock(tok, st, false) }, 1120, 900, ui.TesterOptions{})
+	tt.Frame()
+	assertHas(t, tt, "弃液 15 µL", "0 ng/mL")
 }
 
 func TestWave2DoseResponseDesktopAndMobile(t *testing.T) {

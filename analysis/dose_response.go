@@ -27,19 +27,24 @@ type DoseResponseSummaryPoint struct {
 
 // DoseResponseResult holds aggregate + 4PL fit (never fabricated).
 type DoseResponseResult struct {
-	Group            string
-	Converged        bool
-	ConvergenceError string
-	IC50             *float64
-	Bottom           float64
-	Top              float64
-	HillSlope        float64
-	R2               float64
-	MinDose          float64
-	MaxDose          float64
-	Residuals        []float64
-	Summary          []DoseResponseSummaryPoint
-	Warnings         []string
+	Group             string
+	Converged         bool
+	ConvergenceError  string
+	IC50              *float64
+	IC50Type          string // "relative"
+	ExtrapolatedIC50  bool
+	IncompletePlateau bool
+	AmbiguousFit      bool
+	Bottom            float64
+	Top               float64
+	HillSlope         float64
+	R2                float64
+	MinDose           float64
+	MaxDose           float64
+	Residuals         []float64
+	Summary           []DoseResponseSummaryPoint
+	CurveSamples      []CurveSample
+	Warnings          []string
 }
 
 // TimeSeriesPoint is one kinetic observation.
@@ -74,7 +79,7 @@ func drSEM(sd float64, n int) float64 {
 // (range of dose means relative to largest absolute dose mean).
 // Otherwise Converged=false, IC50=nil, ConvergenceError set.
 func AnalyzeDoseResponse(points []DosePoint, group string) DoseResponseResult {
-	res := DoseResponseResult{Group: group}
+	res := DoseResponseResult{Group: group, IC50Type: "relative"}
 	byDose := map[float64][]float64{}
 	var doses []float64
 	var fitX, fitY []float64
@@ -148,12 +153,57 @@ func AnalyzeDoseResponse(points []DosePoint, group string) DoseResponseResult {
 		return fail(msg)
 	}
 	if prm.ec50 < minPosDose || prm.ec50 > maxPosDose {
+		res.ExtrapolatedIC50 = true
+		res.AmbiguousFit = true
 		return fail(fmt.Sprintf("IC50 (%.4g) outside tested dose range [%.4g, %.4g]: not reliably identifiable", prm.ec50, minPosDose, maxPosDose))
 	}
 	res.Converged = true
 	res.Bottom, res.Top, res.HillSlope = prm.bottom, prm.top, prm.hill
 	ic50 := prm.ec50
 	res.IC50 = &ic50
+	// Dense log-spaced curve samples (100 points across [minPosDose, maxPosDose]).
+	res.CurveSamples = sampleCurveLog(minPosDose, maxPosDose, 100, func(x float64) float64 {
+		return predict4PL(prm.bottom, prm.top, prm.ec50, prm.hill, x)
+	})
+	// Prism-grade honesty flags: incomplete plateau and ambiguous fit checks.
+	span := math.Abs(prm.top - prm.bottom)
+	obsSpan := maxMean - minMean
+	maxAbsAsym := math.Max(math.Abs(prm.top), math.Abs(prm.bottom))
+	var lowPosMean, highPosMean float64
+	gotLowPos := false
+	for _, s := range res.Summary {
+		if s.Dose <= 0 {
+			continue
+		}
+		if !gotLowPos {
+			lowPosMean = s.Mean
+			gotLowPos = true
+		}
+		highPosMean = s.Mean
+	}
+	if span > 0 && gotLowPos {
+		lowAsym, highAsym := prm.top, prm.bottom
+		if prm.hill < 0 {
+			lowAsym, highAsym = prm.bottom, prm.top
+		}
+		lowGap := math.Abs(lowPosMean-lowAsym) / span
+		highGap := math.Abs(highPosMean-highAsym) / span
+		if lowGap > 0.15 || highGap > 0.15 {
+			res.IncompletePlateau = true
+			res.Warnings = append(res.Warnings, fmt.Sprintf("incomplete plateau: lowest-dose gap %.1f%% / highest-dose gap %.1f%% from fitted asymptotes (>15%%)", lowGap*100, highGap*100))
+		}
+	}
+	if math.Abs(prm.hill) > 5 {
+		res.AmbiguousFit = true
+		res.Warnings = append(res.Warnings, fmt.Sprintf("ambiguous fit: |HillSlope| (%.4g) > 5 indicates overly steep transition", math.Abs(prm.hill)))
+	}
+	if span <= 1e-9 || (maxAbsAsym > 0 && span < 0.05*maxAbsAsym) {
+		res.AmbiguousFit = true
+		res.Warnings = append(res.Warnings, "ambiguous fit: flat or degenerate Top/Bottom span")
+	} else if obsSpan > 0 && span > 10*obsSpan {
+		res.AmbiguousFit = true
+		res.Warnings = append(res.Warnings, fmt.Sprintf("ambiguous fit: fitted span (%.4g) greatly exceeds observed range (%.4g)", span, obsSpan))
+	}
 	// R2 and residuals on individual points + fitted responses on summary.
 	meanY := mean(fitY)
 	ssRes, ssTot := 0.0, 0.0

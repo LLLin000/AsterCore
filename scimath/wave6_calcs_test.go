@@ -40,4 +40,19 @@ func TestComputeMolarity_Stoichiometry(t *testing.T) {
 	if !pct.Valid || math.Abs(pct.MassG-10.0) > 0.001 || math.Abs(pct.ConcMGPerML-50.0) > 0.001 {
 		t.Fatalf("percent_wv mismatch: %+v", pct)
 	}
+	// Optional purity (95%), salt factor (1.2), and density (1.1 g/mL):
+	// effMW = 100 * 1.2 = 120; pureMass = 10 * 50 * 120 * 1e-3 = 60 mg; weighed = 60 / 0.95; volUL = weighed / 1.1.
+	adj := ComputeMolarity(MolarityInput{
+		Mode: "mass_from_molarity", MWGPerMol: 100, MolarityMM: 10, VolumeML: 50,
+		PurityPct: 95, SaltFactor: 1.2, DensityGPerML: 1.1,
+	})
+	wantMass := 60.0 / 0.95
+	wantVol := wantMass / 1.1
+	if !adj.Valid || math.Abs(adj.MassMG-wantMass) > 1e-6 || math.Abs(adj.LiquidVolumeUL-wantVol) > 1e-6 {
+		t.Fatalf("purity/salt/density mismatch: got mass=%v vol=%v want mass=%v vol=%v", adj.MassMG, adj.LiquidVolumeUL, wantMass, wantVol)
+	}
+	// Backward compatibility when DensityGPerML == 0
+	if res.LiquidVolumeUL != 0 {
+		t.Fatalf("expected 0 LiquidVolumeUL when density omitted, got %v", res.LiquidVolumeUL)
+	}
 }
