@@ -1152,6 +1152,33 @@ func DiagnoseDocument(doc *Document, graph *SciGraph) []ScientificDiagnostic {
 		}
 	}
 
+	// Soft advisory diagnostics for non-UCUM display units in param_table rows.
+	// param_table no longer hard-fails document parsing for display labels like "视野" or "倍".
+	for _, m := range flat {
+		if m.Kind != "param_table" {
+			continue
+		}
+		for rIdx, row := range mapSlice(m.Data["rows"]) {
+			u := textValue(row, "unit")
+			if u == "" {
+				continue
+			}
+			if _, ok := unitFor(u); !ok {
+				rKey := firstNonEmpty(textValue(row, "key"), textValue(row, "label"), fmt.Sprintf("rows[%d]", rIdx))
+				add(ScientificDiagnostic{
+					Code:        "PARAM_DISPLAY_UNIT",
+					TargetID:    m.ID,
+					FieldPath:   fmt.Sprintf("param_table.%s.rows[%d].unit", m.ID, rIdx),
+					Severity:    SeverityAdvisory,
+					Summary:     fmt.Sprintf("参数「%s」使用非 UCUM 显示单位 %q（仅作展示，不参与量纲换算）", rKey, u),
+					Evidence:    fmt.Sprintf("param_table %s row %s unit=%q is not in UCUM subset", m.ID, rKey, u),
+					AffectedIDs: []string{m.ID},
+					NextAction:  "如需参与计算器单位换算，请改为标准 UCUM 单位（如 um、mL、kV、px）",
+				})
+			}
+		}
+	}
+
 	return out
 }
 

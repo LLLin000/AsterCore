@@ -403,11 +403,10 @@ func specValidatorFor(kind string, schema int) func(map[string]any) error {
 					if row["value"] == nil {
 						return fmt.Errorf("param_table row needs value")
 					}
-					if u := textValue(row, "unit"); u != "" {
-						if _, ok := unitFor(u); !ok {
-							return fmt.Errorf("param_table unit %q is not in UCUM subset", u)
-						}
-					}
+					// Non-UCUM display units (e.g. "视野", "倍") are preserved for display
+					// and surfaced as soft advisory diagnostics in DiagnoseDocument rather
+					// than aborting document parsing; strict dimensional checks remain on
+					// calculator/scimath evaluations and typed quantity fields.
 				}
 			case "figure-fields":
 				src := textValue(data, "src")
@@ -442,6 +441,10 @@ func specValidatorFor(kind string, schema int) func(map[string]any) error {
 						return fmt.Errorf("data_table repeats column %q", ckey)
 					}
 					seenKeys[ckey] = true
+					if vkind == "" {
+						vkind = "text"
+						col["value_kind"] = vkind
+					}
 					switch vkind {
 					case "text", "number", "categorical", "formula":
 					default:

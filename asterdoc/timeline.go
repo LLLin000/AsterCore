@@ -31,6 +31,54 @@ type TimelineInterval struct {
 	LiveElapsedSec      int      `json:"liveElapsedSec,omitempty"`
 	OvertimeMin         float64  `json:"overtimeMin,omitempty"`
 	WindowStatus        string   `json:"windowStatus,omitempty"` // "within_window" | "under_min" | "overtime"
+	NightWarning        bool     `json:"nightWarning,omitempty"`
+}
+
+// NightWindowStartMin / NightWindowEndMin define the default overnight warning band
+// (22:00–07:00) for hands-on (active) tasks. Passive "wait" spans never warn.
+const (
+	NightWindowStartMin = 22 * 60
+	NightWindowEndMin   = 7 * 60
+)
+
+// IsNightWorkMinute reports whether minute-of-day falls inside the night-work band (22:00–07:00).
+func IsNightWorkMinute(minOfDay int) bool {
+	m := ((minOfDay % 1440) + 1440) % 1440
+	return m >= NightWindowStartMin || m < NightWindowEndMin
+}
+
+// IntervalHasNightWorkWarning reports whether a timeline interval should raise a night-work
+// warning. ONLY hands-on/active tasks overlapping night hours (22:00–07:00) warn; passive
+// "wait" intervals (e.g. overnight 4°C fixation or incubation) always return false.
+func IntervalHasNightWorkWarning(actionKind string, startOffsetMin, durationMin float64, baseStart time.Time) bool {
+	if strings.EqualFold(strings.TrimSpace(actionKind), "wait") || durationMin <= 0 || baseStart.IsZero() {
+		return false
+	}
+	startT := baseStart.Add(time.Duration(startOffsetMin * float64(time.Minute)))
+	endT := startT.Add(time.Duration(durationMin * float64(time.Minute)))
+	startMinOfDay := startT.Hour()*60 + startT.Minute()
+	endMinOfDay := endT.Hour()*60 + endT.Minute()
+	if IsNightWorkMinute(startMinOfDay) {
+		return true
+	}
+	if durationMin >= 1440 {
+		return true
+	}
+	// Check interior / end crossing into night window (e.g. 21:30–22:30 or 18:00–08:00).
+	if endT.After(startT) {
+		if IsNightWorkMinute(endMinOfDay - 1) {
+			return true
+		}
+		// Walk day-level night starts between startT and endT (bounded).
+		d := time.Date(startT.Year(), startT.Month(), startT.Day(), NightWindowStartMin/60, NightWindowStartMin%60, 0, 0, startT.Location())
+		if d.Before(startT) {
+			d = d.AddDate(0, 0, 1)
+		}
+		if d.Before(endT) {
+			return true
+		}
+	}
+	return false
 }
 
 // TimelineCrossDayMark marks a midnight day boundary crossed by the timeline.
@@ -59,9 +107,10 @@ type ProportionalTimelineModel struct {
 	HandsOnMin      float64                `json:"handsOnMin"`
 	WaitMin         float64                `json:"waitMin"`
 	ActualTotalMin  float64                `json:"actualTotalMin,omitempty"`
-	HasOvertime     bool                   `json:"hasOvertime,omitempty"`
-	CrossDayMarks   []TimelineCrossDayMark `json:"crossDayMarks,omitempty"`
-	Diagnostics     []TimelineDiagnostic   `json:"diagnostics,omitempty"`
+	HasOvertime       bool                   `json:"hasOvertime,omitempty"`
+	NightWarningCount int                    `json:"nightWarningCount,omitempty"`
+	CrossDayMarks     []TimelineCrossDayMark `json:"crossDayMarks,omitempty"`
+	Diagnostics       []TimelineDiagnostic   `json:"diagnostics,omitempty"`
 }
 
 // IsProportionalTimelineTimer reports whether a timer@1 module encodes an SC-21 proportional timeline.
@@ -302,7 +351,7 @@ func BuildProportionalTimelineFromDoc(doc *Document, now time.Time) Proportional
 			}
 		}
 		ak := "hands_on"
-		if st.ActionKind == ActionWait {
+		if st.ActionKind == ActionWait || (st.HandsOnSec == 0 && st.DurationSec > 0) {
 			ak = "wait"
 		}
 		out.Intervals = append(out.Intervals, TimelineInterval{
@@ -344,8 +393,15 @@ func ComputeTimelineMetrics(m *ProportionalTimelineModel, now time.Time) {
 	m.TotalSpanMin = 0
 	m.ActualTotalMin = 0
 	m.HasOvertime = false
+	m.NightWarningCount = 0
 	m.CrossDayMarks = nil
 	m.Diagnostics = nil
+	var baseStart time.Time
+	if strings.TrimSpace(m.BaseStartRFC333) != "" {
+		if parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(m.BaseStartRFC333)); err == nil {
+			baseStart = parsed
+		}
+	}
 
 	laneSeen := map[string]bool{}
 	m.Lanes = nil
@@ -448,6 +504,10 @@ func ComputeTimelineMetrics(m *ProportionalTimelineModel, now time.Time) {
 		iv.WidthFrac = dur / m.TotalSpanMin
 		iv.EndFrac = (start + dur) / m.TotalSpanMin
 		iv.NeedsExternalLabel = iv.WidthFrac < 0.09
+		iv.NightWarning = IntervalHasNightWorkWarning(iv.ActionKind, start, dur, baseStart)
+		if iv.NightWarning {
+			m.NightWarningCount++
+		}
 	}
 
 	// Detect midnight boundaries if BaseStartRFC333 is provided

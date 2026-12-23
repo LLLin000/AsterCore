@@ -216,7 +216,7 @@ func ParseHeadingStepLine(line string) (ParsedHeadingStep, bool) {
 				out.Status = StepPending
 			case low == "wait" || low == "action=wait":
 				out.ActionKind = ActionWait
-			case low == "action=active":
+			case low == "action=active" || low == "action=hands_on":
 				out.ActionKind = ActionActive
 			case strings.HasPrefix(low, "at="):
 				out.FixedTimeHHMM = NormalizeStartTimeHHMM(strings.TrimSpace(tok[3:]))
@@ -385,7 +385,7 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 			switch strings.ToLower(strings.TrimSpace(textValue(fm.mod.Data, "action"))) {
 			case "wait":
 				actionKind = ActionWait
-			case "active":
+			case "active", "hands_on":
 				actionKind = ActionActive
 			}
 			var dayOffset *int

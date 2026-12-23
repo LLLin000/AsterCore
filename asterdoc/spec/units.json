@@ -113,6 +113,10 @@
     {"symbol": "mbar", "dimension": "pressure", "factor": 0.001},
     {"symbol": "L/min", "dimension": "flow_rate", "factor": 1000},
     {"symbol": "sccm", "dimension": "gas_flow_rate", "factor": 1},
-    {"symbol": "mm/min", "dimension": "linear_speed", "factor": 1}
+    {"symbol": "mm/min", "dimension": "linear_speed", "factor": 1},
+    {"symbol": "kV", "dimension": "electric_potential", "factor": 1000},
+    {"symbol": "W", "dimension": "power", "factor": 1},
+    {"symbol": "mW", "dimension": "power", "factor": 0.001},
+    {"symbol": "px", "dimension": "pixels", "factor": 1}
   ]
 }

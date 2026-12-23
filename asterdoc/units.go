@@ -52,6 +52,7 @@ type unitDim struct {
 	decade       int // dec
 	cv           int // CV
 	ph           int // pH
+	pixels       int // px
 }
 
 func (d *unitDim) add(other unitDim, mult int) {
@@ -73,6 +74,7 @@ func (d *unitDim) add(other unitDim, mult int) {
 	d.decade += other.decade * mult
 	d.cv += other.cv * mult
 	d.ph += other.ph * mult
+	d.pixels += other.pixels * mult
 }
 
 func (d unitDim) signature() string {
@@ -99,6 +101,7 @@ func (d unitDim) signature() string {
 		{"dec", d.decade},
 		{"cv", d.cv},
 		{"ph", d.ph},
+		{"px", d.pixels},
 	}
 	var parts []string
 	for _, a := range axes {
@@ -178,6 +181,7 @@ var baseUnitAtoms = map[string]unitAtom{
 	"dec":    {dim: unitDim{decade: 1}, scale: 1, scalable: false},
 	"CV":     {dim: unitDim{cv: 1}, scale: 1, scalable: false},
 	"pH":     {dim: unitDim{ph: 1}, scale: 1, scalable: false},
+	"px":     {dim: unitDim{pixels: 1}, scale: 1, scalable: false},
 	"equiv":  {dim: unitDim{}, scale: 1, scalable: false},
 	"X":      {dim: unitDim{}, scale: 1, scalable: false},
 	"ppm":    {dim: unitDim{}, scale: 1e-6, scalable: false},
@@ -213,6 +217,8 @@ var canonicalDimRefs = []struct {
 	{"radiant_exposure", "J/cm2"},
 	{"electric_potential", "V"},
 	{"electric_current", "A"},
+	{"power", "W"},
+	{"pixels", "px"},
 	{"scan_rate", "mV/s"},
 	{"resistance", "ohm"},
 	{"current_density", "mA/cm2"},

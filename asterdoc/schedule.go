@@ -332,7 +332,7 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 		var winTimerOffSec int
 		var winTimerParam string
 		var hasWinTimer bool
-		var hasNonWindowTimer bool
+		var hasActiveTimer bool
 		var hasExplicitWaitTimer bool
 
 		for _, te := range stepTimers {
@@ -360,7 +360,8 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 				}
 			}
 			h, sp, _, pRef, _ := resolveTimerBudget(doc, te.data)
-			if strings.EqualFold(textValue(te.data, "action"), "wait") {
+			isWaitTimer := strings.EqualFold(textValue(te.data, "action"), "wait")
+			if isWaitTimer {
 				hasExplicitWaitTimer = true
 			}
 			if strings.EqualFold(textValue(te.data, "mode"), "window") {
@@ -371,14 +372,16 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 			} else {
 				handsOnSum += h
 				spanSum += sp
-				hasNonWindowTimer = true
+				if !isWaitTimer {
+					hasActiveTimer = true
+				}
 				if pRef != "" && winTimerParam == "" {
 					winTimerParam = pRef
 				}
 			}
 		}
 		stepDurationSec := spanSum
-		if !hasNonWindowTimer && hasWinTimer {
+		if !hasActiveTimer && !hasExplicitWaitTimer && hasWinTimer {
 			stepDurationSec = winTimerOffSec
 		}
 		if !stepMeta.explicitActual.IsZero() && (stepActual.IsZero() || stepMeta.explicitActual.Before(stepActual)) {
@@ -399,7 +402,7 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 			}
 		}
 
-		// Orthogonal ActionKind (P1-05: window != passive wait; stay unspecified unless explicit)
+		// Orthogonal ActionKind (P1-05: window != passive wait; passive wait timers do NOT mark step active)
 		ak := sn.ActionKind
 		if ak == ActionUnspecified {
 			hasActionItems := sn.OwnChecksTotal > 0
@@ -411,7 +414,7 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 					}
 				}
 			}
-			if sn.WindowSpec != "" || hasActionItems || hasNonWindowTimer {
+			if sn.WindowSpec != "" || hasActionItems || hasActiveTimer {
 				ak = ActionActive
 			} else if hasExplicitWaitTimer {
 				ak = ActionWait
@@ -668,17 +671,26 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 							title = fmt.Sprintf("%s · %s", prefix, trimmedName)
 						}
 					}
+					isEvWait := strings.EqualFold(ev.Action, "wait") ||
+						strings.EqualFold(ev.EventKind, "wait") ||
+						strings.EqualFold(ev.EventKind, "incubation")
+					evAction := ActionActive
+					evHandsOn := durSec
+					if isEvWait {
+						evAction = ActionWait
+						evHandsOn = 0
+					}
 					proj.Steps = append(proj.Steps, ScheduledStep{
 						StepID:         stepID,
 						Number:         fmt.Sprintf("D%d", dd),
 						Title:          title,
-						ActionKind:     ActionActive,
+						ActionKind:     evAction,
 						TimeConstraint: TimeRelative,
 						Status:         stStatus,
 						PlannedAt:      plannedAt,
 						DayOffset:      &dd,
 						DurationSec:    durSec,
-						HandsOnSec:     durSec,
+						HandsOnSec:     evHandsOn,
 					})
 				}
 			}

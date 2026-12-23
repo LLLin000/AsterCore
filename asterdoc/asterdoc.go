@@ -53,11 +53,26 @@ type Plate struct {
 	CacheMeta *MaterializeMeta `yaml:"cache_meta,omitempty" json:"cache_meta,omitempty"`
 }
 
+// BlockParseError records a single malformed or invalid `asterlab` block while
+// allowing the rest of the document to finish parsing in resilient mode.
+type BlockParseError struct {
+	Index   int    `json:"index"`              // 0-based asterlab fence index in document order
+	Line    int    `json:"line"`               // 1-based start line of the block body
+	Start   int    `json:"start"`              // byte offset of block body start in Source
+	End     int    `json:"end"`                // byte offset of block body end in Source
+	ID      string `json:"id,omitempty"`       // best-effort extracted module id (may be empty)
+	Kind    string `json:"kind,omitempty"`     // best-effort extracted module kind (may be empty)
+	Message string `json:"message"`            // human-readable error message
+	RawBody string `json:"raw_body,omitempty"` // raw YAML body of the broken fence
+}
+
 // Document is a parsed AsterML source. Source is always the canonical text;
-// Modules are derived from it.
+// Modules are derived from it. In resilient mode, BlockErrors records blocks
+// that failed parsing/validation while valid blocks remain in Modules.
 type Document struct {
-	Source  string
-	Modules []Module
+	Source      string
+	Modules     []Module
+	BlockErrors []BlockParseError
 }
 
 var rows = "ABCDEFGH"
@@ -70,6 +85,177 @@ func Parse(source string) (*Document, error) {
 
 // ParseWith reads fenced asterlab blocks and validates them against registry.
 func ParseWith(source string, registry *Registry) (*Document, error) {
+	doc, _, err := parseWithMode(source, registry, false)
+	return doc, err
+}
+
+// ParseResilient reads every fenced asterlab block without aborting on individual
+// block errors, broken inline step blocks, duplicate IDs, unclosed trailing fences,
+// or broken cross-references. Valid blocks remain in doc.Modules; failed blocks are
+// captured in doc.BlockErrors and returned as the second value.
+func ParseResilient(source string) (*Document, []BlockParseError) {
+	return ParseResilientWith(source, BuiltinRegistry())
+}
+
+// ParseResilientWith is the registry-aware fault-tolerant counterpart to ParseWith.
+func ParseResilientWith(source string, registry *Registry) (*Document, []BlockParseError) {
+	doc, errs, _ := parseWithMode(source, registry, true)
+	return doc, errs
+}
+
+func peekModuleHeader(raw string) (kind, id string) {
+	var hdr struct {
+		Kind string `yaml:"kind"`
+		ID   string `yaml:"id"`
+	}
+	if err := yaml.Unmarshal([]byte(raw), &hdr); err == nil {
+		return strings.TrimSpace(hdr.Kind), strings.TrimSpace(hdr.ID)
+	}
+	for _, ln := range strings.Split(raw, "\n") {
+		t := strings.TrimSpace(ln)
+		if kind == "" && strings.HasPrefix(t, "kind:") {
+			kind = strings.Trim(strings.TrimSpace(strings.TrimPrefix(t, "kind:")), `"'`)
+		} else if id == "" && strings.HasPrefix(t, "id:") {
+			id = strings.Trim(strings.TrimSpace(strings.TrimPrefix(t, "id:")), `"'`)
+		}
+	}
+	return kind, id
+}
+
+func lineNumberAtOffset(source string, offset int) int {
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > len(source) {
+		offset = len(source)
+	}
+	return 1 + strings.Count(source[:offset], "\n")
+}
+
+func parseResilientStep(body string, start, end int, registry *Registry, blockIdx, line int) (Module, []BlockParseError, bool) {
+	var header struct {
+		Kind   string `yaml:"kind"`
+		ID     string `yaml:"id"`
+		Schema int    `yaml:"schema"`
+	}
+	if err := yaml.Unmarshal([]byte(body), &header); err != nil {
+		return Module{}, nil, false
+	}
+	header.Kind = strings.TrimSpace(header.Kind)
+	header.ID = strings.TrimSpace(header.ID)
+	if header.Kind != "step" || header.ID == "" || header.Schema <= 0 {
+		return Module{}, nil, false
+	}
+	stepSpec, ok := registry.Lookup(header.Kind, header.Schema)
+	if !ok {
+		return Module{}, nil, false
+	}
+	var data map[string]any
+	if err := yaml.Unmarshal([]byte(body), &data); err != nil {
+		return Module{}, nil, false
+	}
+	if normalized, ok := normalizeYAMLValue(data).(map[string]any); ok {
+		data = normalized
+	}
+	rawBlocks, hasBlocks := data["blocks"].([]any)
+	if !hasBlocks {
+		return Module{}, nil, false
+	}
+	kept := make([]any, 0, len(rawBlocks))
+	var inlineErrs []BlockParseError
+	for _, rawItem := range rawBlocks {
+		itemMap, ok := rawItem.(map[string]any)
+		if !ok {
+			inlineErrs = append(inlineErrs, BlockParseError{
+				Index:   blockIdx,
+				Line:    line,
+				Start:   start,
+				End:     end,
+				Message: "step.blocks item must be a mapping",
+				RawBody: body,
+			})
+			continue
+		}
+		ik := textValue(itemMap, "kind")
+		bid := textValue(itemMap, "id")
+		switch ik {
+		case "prose", "group_table", "param_table", "figure", "data_table",
+			"checklist", "calculator", "timer", "attachment", "subflow", "plate":
+		default:
+			inlineErrs = append(inlineErrs, BlockParseError{
+				Index:   blockIdx,
+				Line:    line,
+				Start:   start,
+				End:     end,
+				ID:      bid,
+				Kind:    ik,
+				Message: fmt.Sprintf("step.blocks cannot embed module kind %q", ik),
+				RawBody: body,
+			})
+			continue
+		}
+		isch, hasSchema := numericValue(itemMap["schema"])
+		if !hasSchema || isch <= 0 {
+			inlineErrs = append(inlineErrs, BlockParseError{
+				Index:   blockIdx,
+				Line:    line,
+				Start:   start,
+				End:     end,
+				ID:      bid,
+				Kind:    ik,
+				Message: fmt.Sprintf("step.blocks item %q needs positive schema", ik),
+				RawBody: body,
+			})
+			continue
+		}
+		itemSpec, specExists := registry.Lookup(ik, int(isch))
+		if !specExists {
+			inlineErrs = append(inlineErrs, BlockParseError{
+				Index:   blockIdx,
+				Line:    line,
+				Start:   start,
+				End:     end,
+				ID:      bid,
+				Kind:    ik,
+				Message: fmt.Sprintf("step.blocks embeds unsupported module %s@%d", ik, int(isch)),
+				RawBody: body,
+			})
+			continue
+		}
+		if err := itemSpec.Validate(itemMap); err != nil {
+			inlineErrs = append(inlineErrs, BlockParseError{
+				Index:   blockIdx,
+				Line:    line,
+				Start:   start,
+				End:     end,
+				ID:      bid,
+				Kind:    ik,
+				Message: fmt.Sprintf("%s %q: %v", ik, bid, err),
+				RawBody: body,
+			})
+			continue
+		}
+		kept = append(kept, itemMap)
+	}
+	if len(inlineErrs) == 0 {
+		return Module{}, nil, false
+	}
+	data["blocks"] = kept
+	if err := stepSpec.Validate(data); err != nil {
+		return Module{}, nil, false
+	}
+	return Module{
+		Kind:   header.Kind,
+		ID:     header.ID,
+		Schema: header.Schema,
+		Body:   body,
+		Start:  start,
+		End:    end,
+		Data:   data,
+	}, inlineErrs, true
+}
+
+func parseWithMode(source string, registry *Registry, resilient bool) (*Document, []BlockParseError, error) {
 	if registry == nil {
 		registry = BuiltinRegistry()
 	}
@@ -82,6 +268,7 @@ func ParseWith(source string, registry *Registry) (*Document, error) {
 	fenceTicks := 0
 	fenceLang := ""
 	bodyStart := 0
+	blockIdx := 0
 	var body strings.Builder
 	seen := map[string]bool{}
 	for _, line := range lines {
@@ -113,26 +300,101 @@ func ParseWith(source string, registry *Registry) (*Document, error) {
 		}
 		if isClosingBacktickFence(trimmed, fenceTicks) {
 			bodyEnd := offset
-			module, err := parseModuleWith(body.String(), bodyStart, bodyEnd, registry)
+			rawBody := body.String()
+			curIdx := blockIdx
+			blockIdx++
+			curLine := lineNumberAtOffset(source, bodyStart)
+			module, err := parseModuleWith(rawBody, bodyStart, bodyEnd, registry)
 			if err != nil {
-				return nil, err
+				if !resilient {
+					return nil, nil, err
+				}
+				if recovered, inlineErrs, ok := parseResilientStep(rawBody, bodyStart, bodyEnd, registry, curIdx, curLine); ok {
+					doc.BlockErrors = append(doc.BlockErrors, inlineErrs...)
+					module = recovered
+				} else {
+					gk, gid := peekModuleHeader(rawBody)
+					doc.BlockErrors = append(doc.BlockErrors, BlockParseError{
+						Index:   curIdx,
+						Line:    curLine,
+						Start:   bodyStart,
+						End:     bodyEnd,
+						ID:      gid,
+						Kind:    gk,
+						Message: err.Error(),
+						RawBody: rawBody,
+					})
+					inFence = false
+					fenceTicks = 0
+					fenceLang = ""
+					offset += len(line)
+					continue
+				}
 			}
 			if seen[module.ID] {
-				return nil, fmt.Errorf("asterlab module id %q is duplicated", module.ID)
+				if !resilient {
+					return nil, nil, fmt.Errorf("asterlab module id %q is duplicated", module.ID)
+				}
+				doc.BlockErrors = append(doc.BlockErrors, BlockParseError{
+					Index:   curIdx,
+					Line:    curLine,
+					Start:   bodyStart,
+					End:     bodyEnd,
+					ID:      module.ID,
+					Kind:    module.Kind,
+					Message: fmt.Sprintf("asterlab module id %q is duplicated", module.ID),
+					RawBody: rawBody,
+				})
+				inFence = false
+				fenceTicks = 0
+				fenceLang = ""
+				offset += len(line)
+				continue
 			}
 			seen[module.ID] = true
 			if module.Kind == "step" {
 				if blocks, ok := module.Data["blocks"].([]any); ok {
+					keptBlocks := blocks[:0]
 					for _, rawBlock := range blocks {
 						bm, _ := rawBlock.(map[string]any)
 						bid := textValue(bm, "id")
+						bkind := textValue(bm, "kind")
 						if bid == "" {
-							return nil, fmt.Errorf("inline step block needs a stable id")
+							if !resilient {
+								return nil, nil, fmt.Errorf("inline step block needs a stable id")
+							}
+							doc.BlockErrors = append(doc.BlockErrors, BlockParseError{
+								Index:   curIdx,
+								Line:    curLine,
+								Start:   bodyStart,
+								End:     bodyEnd,
+								Kind:    bkind,
+								Message: "inline step block needs a stable id",
+								RawBody: rawBody,
+							})
+							continue
 						}
 						if seen[bid] {
-							return nil, fmt.Errorf("asterlab module id %q is duplicated", bid)
+							if !resilient {
+								return nil, nil, fmt.Errorf("asterlab module id %q is duplicated", bid)
+							}
+							doc.BlockErrors = append(doc.BlockErrors, BlockParseError{
+								Index:   curIdx,
+								Line:    curLine,
+								Start:   bodyStart,
+								End:     bodyEnd,
+								ID:      bid,
+								Kind:    bkind,
+								Message: fmt.Sprintf("asterlab module id %q is duplicated", bid),
+								RawBody: rawBody,
+							})
+							continue
 						}
 						seen[bid] = true
+						keptBlocks = append(keptBlocks, rawBlock)
+					}
+					if resilient {
+						module.Data["blocks"] = keptBlocks
 					}
 				}
 			}
@@ -147,12 +409,35 @@ func ParseWith(source string, registry *Registry) (*Document, error) {
 		offset += len(line)
 	}
 	if inFence {
-		return nil, fmt.Errorf("asterlab block opened with %q is not closed", fenceLang)
+		msg := fmt.Sprintf("asterlab block opened with %q is not closed", fenceLang)
+		if !resilient {
+			return nil, nil, fmt.Errorf("%s", msg)
+		}
+		gk, gid := peekModuleHeader(body.String())
+		doc.BlockErrors = append(doc.BlockErrors, BlockParseError{
+			Index:   blockIdx,
+			Line:    lineNumberAtOffset(source, bodyStart),
+			Start:   bodyStart,
+			End:     len(source),
+			ID:      gid,
+			Kind:    gk,
+			Message: msg,
+			RawBody: body.String(),
+		})
 	}
 	if err := validateDocumentRefs(doc.Modules); err != nil {
-		return nil, err
+		if !resilient {
+			return nil, nil, err
+		}
+		doc.BlockErrors = append(doc.BlockErrors, BlockParseError{
+			Index:   -1,
+			Line:    1,
+			Start:   0,
+			End:     0,
+			Message: err.Error(),
+		})
 	}
-	return doc, nil
+	return doc, doc.BlockErrors, nil
 }
 
 func countLeadingBackticks(trimmed string) int {

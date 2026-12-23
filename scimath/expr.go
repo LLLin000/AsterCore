@@ -170,6 +170,11 @@ func tokenizeLatex(src string) ([]ltxTok, error) {
 				i++
 				continue
 			}
+			if s[i] == '_' {
+				out = append(out, ltxTok{kind: ltxUnder, text: "_"})
+				i++
+				continue
+			}
 			start := i
 			for i < len(s) && ((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z')) {
 				i++
