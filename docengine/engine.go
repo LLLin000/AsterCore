@@ -255,13 +255,9 @@ func (e *Engine) extractEntities(doc *asterdoc.Document, env *asterdoc.Envelope)
 				e.plates[m.ID] = clonePlate(m.Plate)
 				e.plateOwners[m.ID] = owner
 			} else if m.Data != nil {
-				raw, err := json.Marshal(m.Data)
-				if err == nil {
-					var p asterdoc.Plate
-					if json.Unmarshal(raw, &p) == nil && p.ID != "" {
-						e.plates[p.ID] = &p
-						e.plateOwners[p.ID] = owner
-					}
+				if p := decodePlateFromMap(m.Data); p != nil && p.ID != "" {
+					e.plates[p.ID] = p
+					e.plateOwners[p.ID] = owner
 				}
 			}
 		case "calculator":
@@ -307,6 +303,312 @@ func (e *Engine) extractEntities(doc *asterdoc.Document, env *asterdoc.Envelope)
 			}
 		}
 	}
+}
+
+func decodePlateFromMap(data map[string]any) *asterdoc.Plate {
+	if data == nil {
+		return nil
+	}
+	p := &asterdoc.Plate{
+		Kind:          mapString(data, "kind"),
+		ID:            mapString(data, "id"),
+		Schema:        mapInt(data, "schema"),
+		Title:         mapString(data, "title"),
+		Format:        mapInt(data, "format"),
+		Topology:      mapString(data, "topology"),
+		Rows:          mapInt(data, "rows"),
+		Columns:       mapInt(data, "columns"),
+		Assay:         mapString(data, "assay"),
+		Timepoint:     mapString(data, "timepoint"),
+		SampleLinkage: mapString(data, "sample_linkage"),
+		Groups:        mapStringSliceMap(data["groups"]),
+		Samples:       mapStringMap(data["samples"]),
+		Replicates:    mapStringIntMap(data["replicates"]),
+		Roles:         mapStringMap(data["roles"]),
+		Factors:       mapNestedStringMap(data["factors"]),
+		Layers:        mapNestedStringMap(data["layers"]),
+		ExcludedWells: mapStringSlice(data["excluded_wells"]),
+		PinnedWells:   mapStringSlice(data["pinned_wells"]),
+		FillOps:       decodeFillOpsFromAny(data["fill_ops"]),
+		Overrides:     decodeCellOverridesFromAny(data["overrides"]),
+		CacheMeta:     decodeMaterializeMetaFromAny(data["cache_meta"]),
+	}
+	return p
+}
+
+func mapString(m map[string]any, key string) string {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fmt.Sprint(v)
+}
+
+func mapInt(m map[string]any, key string) int {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0
+	}
+	if n, ok := asterdoc.NumericValue(v); ok {
+		return int(n)
+	}
+	return 0
+}
+
+func mapBool(m map[string]any, key string) (bool, bool) {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return false, false
+	}
+	if b, ok := v.(bool); ok {
+		return b, true
+	}
+	return false, false
+}
+
+func mapStringSlice(raw any) []string {
+	if raw == nil {
+		return nil
+	}
+	switch s := raw.(type) {
+	case []string:
+		out := make([]string, len(s))
+		copy(out, s)
+		return out
+	case []any:
+		out := make([]string, 0, len(s))
+		for _, item := range s {
+			if item == nil {
+				out = append(out, "")
+				continue
+			}
+			if str, ok := item.(string); ok {
+				out = append(out, str)
+			} else {
+				out = append(out, fmt.Sprint(item))
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func mapStringMap(raw any) map[string]string {
+	if raw == nil {
+		return nil
+	}
+	switch m := raw.(type) {
+	case map[string]string:
+		out := make(map[string]string, len(m))
+		for k, v := range m {
+			out[k] = v
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]string, len(m))
+		for k, v := range m {
+			if v == nil {
+				out[k] = ""
+			} else if str, ok := v.(string); ok {
+				out[k] = str
+			} else {
+				out[k] = fmt.Sprint(v)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func mapStringIntMap(raw any) map[string]int {
+	if raw == nil {
+		return nil
+	}
+	switch m := raw.(type) {
+	case map[string]int:
+		out := make(map[string]int, len(m))
+		for k, v := range m {
+			out[k] = v
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]int, len(m))
+		for k, v := range m {
+			if n, ok := asterdoc.NumericValue(v); ok {
+				out[k] = int(n)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func mapStringSliceMap(raw any) map[string][]string {
+	if raw == nil {
+		return nil
+	}
+	switch m := raw.(type) {
+	case map[string][]string:
+		out := make(map[string][]string, len(m))
+		for k, v := range m {
+			cp := make([]string, len(v))
+			copy(cp, v)
+			out[k] = cp
+		}
+		return out
+	case map[string]any:
+		out := make(map[string][]string, len(m))
+		for k, v := range m {
+			out[k] = mapStringSlice(v)
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func mapNestedStringMap(raw any) map[string]map[string]string {
+	if raw == nil {
+		return nil
+	}
+	switch m := raw.(type) {
+	case map[string]map[string]string:
+		out := make(map[string]map[string]string, len(m))
+		for k, v := range m {
+			out[k] = mapStringMap(v)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]map[string]string, len(m))
+		for k, v := range m {
+			if sub := mapStringMap(v); sub != nil {
+				out[k] = sub
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func decodeFillOpsFromAny(raw any) []asterdoc.FillOp {
+	slice, ok := raw.([]any)
+	if !ok {
+		if typed, ok := raw.([]asterdoc.FillOp); ok {
+			out := make([]asterdoc.FillOp, len(typed))
+			copy(out, typed)
+			return out
+		}
+		return nil
+	}
+	out := make([]asterdoc.FillOp, 0, len(slice))
+	for _, item := range slice {
+		m, ok := item.(map[string]any)
+		if !ok {
+			if op, ok := item.(asterdoc.FillOp); ok {
+				out = append(out, op)
+			}
+			continue
+		}
+		op := asterdoc.FillOp{
+			ID:      mapString(m, "id"),
+			Kind:    mapString(m, "kind"),
+			Wells:   mapStringSlice(m["wells"]),
+			GroupID: mapString(m, "group_id"),
+			Layer:   mapString(m, "layer"),
+			TopRef:  mapString(m, "top_ref"),
+			Unit:    mapString(m, "unit"),
+		}
+		if f, ok := asterdoc.NumericValue(m["factor"]); ok {
+			op.Factor = f
+		}
+		if b, ok := mapBool(m, "include_zero"); ok {
+			op.Include0 = b
+		}
+		if b, ok := mapBool(m, "enabled"); ok {
+			op.Enabled = &b
+		}
+		if tv, ok := m["top_val"].(map[string]any); ok {
+			q := &asterdoc.QuantityVal{Unit: mapString(tv, "unit")}
+			if n, ok := asterdoc.NumericValue(tv["value"]); ok {
+				q.Value = n
+			}
+			op.TopVal = q
+		}
+		if pm, ok := m["params"].(map[string]any); ok {
+			cp := make(map[string]any, len(pm))
+			for k, v := range pm {
+				cp[k] = v
+			}
+			op.Params = cp
+		}
+		out = append(out, op)
+	}
+	return out
+}
+
+func decodeCellOverridesFromAny(raw any) []asterdoc.CellOverride {
+	slice, ok := raw.([]any)
+	if !ok {
+		if typed, ok := raw.([]asterdoc.CellOverride); ok {
+			out := make([]asterdoc.CellOverride, len(typed))
+			copy(out, typed)
+			return out
+		}
+		return nil
+	}
+	out := make([]asterdoc.CellOverride, 0, len(slice))
+	for _, item := range slice {
+		m, ok := item.(map[string]any)
+		if !ok {
+			if ov, ok := item.(asterdoc.CellOverride); ok {
+				out = append(out, ov)
+			}
+			continue
+		}
+		ov := asterdoc.CellOverride{
+			Well:      mapString(m, "well"),
+			Layer:     mapString(m, "layer"),
+			Value:     mapString(m, "value"),
+			Reason:    mapString(m, "reason"),
+			Author:    mapString(m, "author"),
+			UpdatedAt: mapString(m, "updated_at"),
+			Supersede: mapString(m, "supersedes_op"),
+		}
+		if b, ok := mapBool(m, "pinned"); ok {
+			ov.Pinned = b
+		}
+		out = append(out, ov)
+	}
+	return out
+}
+
+func decodeMaterializeMetaFromAny(raw any) *asterdoc.MaterializeMeta {
+	if raw == nil {
+		return nil
+	}
+	if mm, ok := raw.(*asterdoc.MaterializeMeta); ok && mm != nil {
+		cp := *mm
+		return &cp
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	meta := &asterdoc.MaterializeMeta{
+		EngineVersion: mapString(m, "engine_version"),
+		SolverDigest:  mapString(m, "solver_digest"),
+	}
+	if b, ok := mapBool(m, "dirty"); ok {
+		meta.Dirty = b
+	}
+	return meta
 }
 
 func (e *Engine) compileDAG() error {

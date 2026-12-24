@@ -1,8 +1,7 @@
 package asterdoc
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"container/list"
 	"fmt"
 	"regexp"
 	"sort"
@@ -10,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unsafe"
 )
 
 // SciContainer represents one live plate/container node in the document's Scientific Graph.
@@ -380,10 +380,66 @@ func needsStepMicroContext(sentence string) bool {
 	return len([]rune(sentence)) <= 12
 }
 
+const sciGraphCacheMaxEntries = 256
+
+type sciGraphCacheKey struct {
+	hash uint64
+	len  int
+}
+
+type sciGraphCacheEntry struct {
+	key   sciGraphCacheKey
+	graph *SciGraph
+}
+
 var (
-	sciGraphMu    sync.RWMutex
-	sciGraphCache = map[string]*SciGraph{}
+	sciGraphMu    sync.Mutex
+	sciGraphLRU   = list.New()
+	sciGraphCache = make(map[sciGraphCacheKey]*list.Element, 64)
+
+	sciHashMemoRing [8]struct {
+		src  string
+		ptr  *byte
+		len  int
+		hash uint64
+	}
+	sciHashMemoNext int
 )
+
+// hashStringFNV64a computes a zero-allocation 64-bit FNV-1a hash of s.
+func hashStringFNV64a(s string) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	var h uint64 = offset64
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= prime64
+	}
+	return h
+}
+
+func sciGraphHashLocked(s string) uint64 {
+	n := len(s)
+	if n == 0 {
+		return 14695981039346656037
+	}
+	ptr := unsafe.StringData(s)
+	for i := range sciHashMemoRing {
+		if sciHashMemoRing[i].ptr == ptr && sciHashMemoRing[i].len == n {
+			return sciHashMemoRing[i].hash
+		}
+	}
+	h := hashStringFNV64a(s)
+	idx := sciHashMemoNext & 7
+	sciHashMemoNext++
+	sciHashMemoRing[idx].src = s
+	sciHashMemoRing[idx].ptr = ptr
+	sciHashMemoRing[idx].len = n
+	sciHashMemoRing[idx].hash = h
+	return h
+}
 
 // BuildSciGraph compiles (or returns cached) the live Scientific Graph for doc in < 0.5 ms.
 func BuildSciGraph(doc *Document) *SciGraph {
@@ -392,29 +448,43 @@ func BuildSciGraph(doc *Document) *SciGraph {
 }
 
 // BuildSciGraphWithStats returns the live Scientific Graph along with whether it hit the
-// SHA256 source cache and the exact wall-clock lookup/compile duration.
+// FNV-1a source cache and the exact wall-clock lookup/compile duration.
 func BuildSciGraphWithStats(doc *Document) (g *SciGraph, cacheHit bool, dur time.Duration) {
 	t0 := time.Now()
 	if doc == nil {
 		return &SciGraph{}, false, time.Since(t0)
 	}
-	sum := sha256.Sum256([]byte(doc.Source))
-	hash := hex.EncodeToString(sum[:12])
-
-	sciGraphMu.RLock()
-	if cached, ok := sciGraphCache[hash]; ok {
-		sciGraphMu.RUnlock()
+	sciGraphMu.Lock()
+	key := sciGraphCacheKey{
+		hash: sciGraphHashLocked(doc.Source),
+		len:  len(doc.Source),
+	}
+	if el, ok := sciGraphCache[key]; ok {
+		sciGraphLRU.MoveToFront(el)
+		cached := el.Value.(*sciGraphCacheEntry).graph
+		sciGraphMu.Unlock()
 		return cached, true, time.Since(t0)
 	}
-	sciGraphMu.RUnlock()
+	sciGraphMu.Unlock()
 
-	g = compileSciGraph(doc, hash)
+	hashStr := strconv.FormatUint(key.hash, 16) + ":" + strconv.Itoa(key.len)
+	g = compileSciGraph(doc, hashStr)
 
 	sciGraphMu.Lock()
-	if len(sciGraphCache) > 32 {
-		sciGraphCache = map[string]*SciGraph{}
+	if el, ok := sciGraphCache[key]; ok {
+		sciGraphLRU.MoveToFront(el)
+		el.Value.(*sciGraphCacheEntry).graph = g
+	} else {
+		if sciGraphLRU.Len() >= sciGraphCacheMaxEntries {
+			if back := sciGraphLRU.Back(); back != nil {
+				old := back.Value.(*sciGraphCacheEntry)
+				delete(sciGraphCache, old.key)
+				sciGraphLRU.Remove(back)
+			}
+		}
+		el := sciGraphLRU.PushFront(&sciGraphCacheEntry{key: key, graph: g})
+		sciGraphCache[key] = el
 	}
-	sciGraphCache[hash] = g
 	sciGraphMu.Unlock()
 	return g, false, time.Since(t0)
 }
@@ -430,6 +500,37 @@ func compileSciGraph(doc *Document, hash string) *SciGraph {
 
 	flat, _ := flattenModules(doc.Modules)
 
+	// Pre-index recorded timer modules sorted by Start once so step-anchor binding runs
+	// in O(steps + modules) / O(steps log timers) instead of O(steps × modules).
+	type timedTimer struct {
+		start int
+		ts    time.Time
+	}
+	var timers []timedTimer
+	timersSorted := true
+	prevStart := -1
+	for _, m := range flat {
+		if m.Kind != "timer" {
+			continue
+		}
+		ts := firstNonEmpty(textValue(m.Data, "started_at"), textValue(m.Data, "completed_at"))
+		if ts == "" {
+			continue
+		}
+		parsed, err := time.Parse(time.RFC3339, ts)
+		if err != nil {
+			continue
+		}
+		if m.Start < prevStart {
+			timersSorted = false
+		}
+		prevStart = m.Start
+		timers = append(timers, timedTimer{start: m.Start, ts: parsed})
+	}
+	if !timersSorted {
+		sort.Slice(timers, func(i, j int) bool { return timers[i].start < timers[j].start })
+	}
+
 	// 1. Collect step anchors ({#t0}, {#obs-6h}, ...) and link any persisted timer timestamp inside that step!
 	var walkSteps func(nodes []*StepNode)
 	walkSteps = func(nodes []*StepNode) {
@@ -443,15 +544,10 @@ func compileSciGraph(doc *Document, hash string) *SciGraph {
 					StepTitle:  sn.Title,
 					ByteOffset: sn.LineStart,
 				}
-				// Check if any timer module inside this anchored step (including step@1.blocks[]) has a recorded started_at / completed_at timestamp
-				for _, m := range flat {
-					if m.Kind == "timer" && m.Start >= sn.LineStart && m.Start <= sn.ScopeEnd {
-						if ts := firstNonEmpty(textValue(m.Data, "started_at"), textValue(m.Data, "completed_at")); ts != "" {
-							if parsed, err := time.Parse(time.RFC3339, ts); err == nil {
-								anc.RecordedAt = parsed
-								break
-							}
-						}
+				if len(timers) > 0 {
+					idx := sort.Search(len(timers), func(i int) bool { return timers[i].start >= sn.LineStart })
+					if idx < len(timers) && timers[idx].start <= sn.ScopeEnd {
+						anc.RecordedAt = timers[idx].ts
 					}
 				}
 				g.Anchors = append(g.Anchors, anc)

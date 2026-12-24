@@ -4,6 +4,7 @@
 package labsticker
 
 import (
+	"container/list"
 	"image"
 	"image/color"
 	"math"
@@ -42,12 +43,56 @@ type cachedSticker struct {
 	metrics StickerMetrics
 }
 
+const maxStickerCacheEntries = 128
+
 var (
-	stickerCacheMu sync.Mutex
-	stickerCache   = map[stickerCacheKey]cachedSticker{}
-	tightBoundsMu  sync.Mutex
-	tightBoundsMap = map[*ui.SVG]normBounds{}
+	stickerCacheMu    sync.Mutex
+	stickerCache      = map[stickerCacheKey]cachedSticker{}
+	stickerCacheLRU   = list.New()
+	stickerCacheNodes = map[stickerCacheKey]*list.Element{}
+	tightBoundsMu     sync.Mutex
+	tightBoundsMap    = map[*ui.SVG]normBounds{}
 )
+
+func stickerCacheGetLocked(key stickerCacheKey) (cachedSticker, bool) {
+	hit, ok := stickerCache[key]
+	if !ok {
+		return cachedSticker{}, false
+	}
+	if el, tracked := stickerCacheNodes[key]; tracked {
+		stickerCacheLRU.MoveToFront(el)
+	} else {
+		stickerCacheNodes[key] = stickerCacheLRU.PushFront(key)
+	}
+	return hit, true
+}
+
+func stickerCachePutLocked(key stickerCacheKey, val cachedSticker) {
+	// Reconcile any keys inserted directly into stickerCache by sibling files.
+	if len(stickerCache) >= maxStickerCacheEntries {
+		for k := range stickerCache {
+			if _, tracked := stickerCacheNodes[k]; !tracked {
+				stickerCacheNodes[k] = stickerCacheLRU.PushFront(k)
+			}
+		}
+	}
+	stickerCache[key] = val
+	if el, tracked := stickerCacheNodes[key]; tracked {
+		stickerCacheLRU.MoveToFront(el)
+	} else {
+		stickerCacheNodes[key] = stickerCacheLRU.PushFront(key)
+	}
+	for len(stickerCache) > maxStickerCacheEntries && stickerCacheLRU.Len() > 0 {
+		back := stickerCacheLRU.Back()
+		if back == nil {
+			break
+		}
+		stickerCacheLRU.Remove(back)
+		evictKey := back.Value.(stickerCacheKey)
+		delete(stickerCacheNodes, evictKey)
+		delete(stickerCache, evictKey)
+	}
+}
 
 type stickerCacheKey struct {
 	id        VesselID
@@ -247,7 +292,7 @@ func StickerFromImage(src image.Image, opts StickerOptions) (*ui.Bitmap, Sticker
 
 	stickerCacheMu.Lock()
 	key := stickerCacheKey{customPtr: src, heightPx: hPx, borderPx: bPx, exhausted: opts.Exhausted}
-	if hit, ok := stickerCache[key]; ok {
+	if hit, ok := stickerCacheGetLocked(key); ok {
 		stickerCacheMu.Unlock()
 		return hit.bmp, hit.metrics
 	}
@@ -289,7 +334,7 @@ func StickerFromImage(src image.Image, opts StickerOptions) (*ui.Bitmap, Sticker
 		RightPadDIP:  float32(padSide),
 	}
 	stickerCacheMu.Lock()
-	stickerCache[key] = cachedSticker{bmp: bmp, metrics: m}
+	stickerCachePutLocked(key, cachedSticker{bmp: bmp, metrics: m})
 	stickerCacheMu.Unlock()
 	return bmp, m
 }
