@@ -210,7 +210,8 @@ func wave1StatusBadge(tok tokens.Tokens, label, tone string) {
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Gap(float32(tok.Spacing4)),
-		s.NoShrink(true),
+		s.MaxWidth(s.Fill),
+		s.MinWidth(0),
 	).Children(func() {
 		geo.StatusGlyph(tok, glyphState, glyphOpts...)
 		ui.Text(label).Style(
@@ -218,6 +219,9 @@ func wave1StatusBadge(tok tokens.Tokens, label, tone string) {
 			s.FontWeight(s.Medium),
 			s.TextColor(fg),
 			s.SingleLine(true),
+			s.Ellipsis("…"),
+			s.MinWidth(0),
+			s.Shrink(1),
 		)
 	})
 }

@@ -491,6 +491,8 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 				s.Background(tok.Elevated),
 				s.BorderWidth(1),
 				s.BorderColor(tok.BorderSubtle),
+				s.MinWidth(0),
+				s.Overflow(s.Clip),
 			}
 			if mobile {
 				inspAttrs = append(inspAttrs, s.Width(s.Fill))
