@@ -183,7 +183,7 @@ func RenderMasterMixContent(tok tokens.Tokens, st *MasterMixState, mobile bool) 
 						s.Grow(3), s.MinWidth(0),
 						s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.TextMuted),
 					)
-					ui.Row().Style(s.Width(210), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+					ui.Row().Style(s.Width(260), s.NoShrink(true), s.Justify(s.End)).Children(func() {
 						ui.Text("单反应 · 总量").Style(
 							s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.TextMuted),
 						)
@@ -276,7 +276,7 @@ func RenderMasterMixContent(tok tokens.Tokens, st *MasterMixState, mobile bool) 
 						)
 						// Column 2: 单反应 · 总量 (right-aligned tnum)
 						ui.Row().Style(
-							s.Width(210),
+							s.Width(260),
 							s.NoShrink(true),
 							s.Align(s.Center),
 							s.Justify(s.End),

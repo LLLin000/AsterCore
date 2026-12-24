@@ -422,6 +422,9 @@ func defaultWave6Preset(doc *asterdoc.Document, stepID, preset string) map[strin
 		id := asterdoc.EnsureUniqueBlockID(doc, prefix+"-mol")
 		m := asterdoc.BlankMolarityModel()
 		m.ID = id
+		m.Title = "摩尔与质量体积配液计算"
+		m.SoluteName = "目标溶质"
+		m.MWGPerMol = 100
 		return m.ToBlockMap(id)
 	case "reagent_budget":
 		id := asterdoc.EnsureUniqueBlockID(doc, prefix+"-budget")

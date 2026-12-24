@@ -176,6 +176,109 @@ func isScientificLockedPort(kind, name string) bool {
 	}
 }
 
+func chinesePortLabel(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "id":
+		return "标识"
+	case "title":
+		return "标题"
+	case "name":
+		return "名称"
+	case "label":
+		return "显示名称"
+	case "kind":
+		return "类型"
+	case "mode":
+		return "模式"
+	case "format":
+		return "容器规格"
+	case "topology":
+		return "拓扑布局"
+	case "rows":
+		return "数据行"
+	case "columns":
+		return "列定义"
+	case "groups":
+		return "分组"
+	case "samples":
+		return "样本"
+	case "replicates":
+		return "复孔映射"
+	case "roles":
+		return "孔位角色"
+	case "factors":
+		return "正交维度"
+	case "excluded_wells":
+		return "排除孔"
+	case "pinned_wells":
+		return "锁定孔"
+	case "unit", "units":
+		return "单位"
+	case "result_unit":
+		return "结果单位"
+	case "formula":
+		return "计算公式"
+	case "inputs":
+		return "输入参数"
+	case "outputs":
+		return "输出结果"
+	case "items":
+		return "条目列表"
+	case "blocks":
+		return "子块列表"
+	case "duration":
+		return "时长"
+	case "target":
+		return "目标"
+	case "plate_ref":
+		return "关联孔板"
+	case "group_ref":
+		return "关联分组"
+	case "source":
+		return "来源"
+	case "origin":
+		return "数据来源"
+	case "reference":
+		return "参考"
+	case "control", "controls":
+		return "对照"
+	case "biological_unit":
+		return "独立生物学单位"
+	case "independent_n":
+		return "独立样本量 n"
+	case "schema_id":
+		return "表结构类型"
+	case "layout":
+		return "展示视图"
+	case "curve_config":
+		return "曲线配置"
+	case "content", "text", "body":
+		return "正文内容"
+	case "caption":
+		return "图注"
+	case "src", "path", "url":
+		return "文件路径"
+	case "solute_name":
+		return "溶质名称"
+	case "mw", "molecular_weight":
+		return "分子量 (g/mol)"
+	case "conc_mm":
+		return "目标浓度 (mM)"
+	case "vol_ml":
+		return "配制体积 (mL)"
+	case "mass_mg":
+		return "称量质量 (mg)"
+	case "percent_wv":
+		return "质量体积比 (% w/v)"
+	case "conv_mode":
+		return "换算模式"
+	case "note", "notes":
+		return "备注"
+	default:
+		return name
+	}
+}
+
 func componentDefFromAsterdocDescriptor(desc asterdoc.Descriptor) *ir.ComponentDef {
 	tier := asterdocKindTier(desc.Kind)
 	ver := desc.Schema
@@ -202,7 +305,7 @@ func componentDefFromAsterdocDescriptor(desc asterdoc.Descriptor) *ir.ComponentD
 		}
 		def.PropsSchema = append(def.PropsSchema, ir.PropSpec{
 			Name:        in.Name,
-			Label:       in.Name,
+			Label:       chinesePortLabel(in.Name),
 			Type:        mapAsterdocPortType(in.Type),
 			Enum:        append([]string(nil), in.Values...),
 			Required:    in.Required,
@@ -409,9 +512,21 @@ func wave36Defs() []waveEntry {
 		makeEntry("centrifuge_calc", "reagent.centrifuge_calc", "SC-15", "calculator@1/centrifuge", "reagent", "离心转速与 RCF 换算",
 			"Bidirectional RPM <-> RCF (xg) centrifuge converter using rotor radius (mm) with max-speed safety alerts.",
 			[]string{"rotor_radius_mm", "max_rpm"}, nil),
-		makeEntry("molarity_calc", "reagent.molarity_calc", "SC-16", "calculator@1/molarity", "reagent", "摩尔与质量体积配液",
-			"Stoichiometric molarity, mass-volume, mg/mL, and % w/v solution calculator.",
-			[]string{"molecular_weight", "unit"}, nil),
+		func() waveEntry {
+			e := makeEntry("molarity_calc", "reagent.molarity_calc", "SC-16", "calculator@1/molarity", "reagent", "摩尔与质量体积配液",
+				"按化学计量精确换算摩尔浓度 (mM/M)、质量体积 (mg/mL) 与质量体积比 (% w/v)，支持自定义溶质名称与分子量。",
+				[]string{"molecular_weight", "unit"}, nil)
+			e.def.PropsSchema = []ir.PropSpec{
+				{Name: "conv_mode", Label: "换算模式", Type: ir.PropEnum, Enum: []string{"mass_from_molarity", "molarity_from_mass", "percent_wv", "mgml_to_mm"}, Mutability: ir.MutabilityParamEditable, Description: "选择摩尔浓度、称量质量或百分比换算方向"},
+				{Name: "solute_name", Label: "溶质名称", Type: ir.PropString, Mutability: ir.MutabilityParamEditable, Description: "自定义目标溶质名称（如缓冲盐、底物或药物）"},
+				{Name: "mw", Label: "分子量 (g/mol)", Type: ir.PropNumber, Required: true, Mutability: ir.MutabilityScientificLocked, Description: "溶质摩尔质量"},
+				{Name: "conc_mm", Label: "目标浓度 (mM)", Type: ir.PropNumber, Mutability: ir.MutabilityParamEditable, Description: "目标摩尔浓度"},
+				{Name: "vol_ml", Label: "配制体积 (mL)", Type: ir.PropNumber, Required: true, Mutability: ir.MutabilityParamEditable, Description: "溶液总配制体积"},
+				{Name: "mass_mg", Label: "称量质量 (mg)", Type: ir.PropNumber, Mutability: ir.MutabilityParamEditable, Description: "待称量或已称量溶质质量"},
+				{Name: "percent_wv", Label: "质量体积比 (% w/v)", Type: ir.PropNumber, Mutability: ir.MutabilityParamEditable, Description: "g / 100 mL 百分比浓度"},
+			}
+			return e
+		}(),
 		makeEntry("reagent_budget", "reagent.budget_check", "SC-17", "data_table@1/reagent_budget", "reagent", "试剂与耗材预算校验",
 			"Verify reagent and consumable demand against pantry:// inventory stock and flag critical shortages.",
 			[]string{"required_qty", "stock_qty"}, nil),
