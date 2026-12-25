@@ -1,5 +1,7 @@
-// Package vizui provides the shared MyGo v1.0.0-beta.4 + AsterUI renderer for
-// AsterCore/asterviz scenes across AsterNous (Chat) and AsterLab (Notebook/Run).
+// Package vizui provides the shared MyGo v1.0.0-beta.14 + AsterUI native
+// scientific block renderer (plate, mastermix, serial dilution, standard curve,
+// gel, WB, PCR, schedule, labsticker SVGs) and chatfence multi-format Markdown
+// pipeline across AsterLab (Notebook/Run) and AsterNous (Chat).
 package vizui
 
 import (
@@ -17,8 +19,11 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// SceneCardState holds reactive signals for a single authoritative AsterViz
-// InteractiveScene across all 4 WidgetSize classes (inline/small/medium/large).
+// SceneCardState holds reactive signals for a legacy AsterViz InteractiveScene.
+//
+// Deprecated: Per AsterCore/docs/asterviz-next-rfc.md (AsterViz v3), chat
+// previews now use native ```asterlab / ```svg / ```diff / ```csv fences via
+// AsterCore/vizui/chatfence instead of LLM-authored InteractiveScene cards.
 type SceneCardState struct {
 	Scene          *asterviz.InteractiveScene
 	Rev            *ui.Signal[uint64]

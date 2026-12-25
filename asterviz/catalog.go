@@ -22,7 +22,11 @@ type ComponentCapability struct {
 	Example          map[string]any `json:"example,omitempty"`
 }
 
-// CapabilityCatalog is the single authoritative manifest of AsterViz capabilities.
+// CapabilityCatalog is the legacy manifest of 69 generative AsterViz scene primitives.
+//
+// Deprecated: Per AsterCore/docs/asterviz-next-rfc.md (AsterViz v3), LLM-authored
+// JSON scene composition is retired from the AsterNous tool surface. Use native
+// .asterml blocks (```asterlab) and AsterCore/vizui/chatfence instead.
 type CapabilityCatalog struct {
 	Version            string                `json:"version"`
 	Actions            []string              `json:"actions"`
