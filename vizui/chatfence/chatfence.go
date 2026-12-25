@@ -298,6 +298,22 @@ func formatCompactValue(v any) string {
 		return ""
 	case string:
 		x = strings.TrimSpace(x)
+		switch strings.ToLower(x) {
+		case "edge_pbs_moat", "edge_pbs":
+			return "外圈 PBS 护城河孔"
+		case "ratio_dilution":
+			return "比例稀释"
+		case "c1v1":
+			return "浓度稀释 (C1V1)"
+		case "mass_conc":
+			return "称量配制"
+		case "molarity":
+			return "摩尔浓度配制"
+		case "minimal_waste":
+			return "最少浪费模式"
+		case "equal_volume_discard":
+			return "等体积弃液模式"
+		}
 		if len(x) > 80 {
 			return x[:77] + "..."
 		}
@@ -310,6 +326,8 @@ func formatCompactValue(v any) string {
 		return fmt.Sprintf("%v", x)
 	}
 }
+
+var reFullCanvasRect = regexp.MustCompile(`(?i)<rect\b[^>]*width\s*=\s*["']100%["'][^>]*>`)
 
 // PrepareSVGSrc normalizes an LLM-emitted SVG snippet (adds xmlns if absent)
 // and validates it via MyGo's native vector SVG parser.
@@ -339,7 +357,7 @@ func NeedsLightBackdrop(svgSrc string, darkMode bool) bool {
 		strings.Contains(low, `fill="#000`) || strings.Contains(low, `fill="black"`) ||
 		strings.Contains(low, `stroke="#1`) || strings.Contains(low, `stroke="#2`) ||
 		strings.Contains(low, `stroke="#3`)
-	hasExplicitBg := strings.Contains(low, `<rect`) && (strings.Contains(low, `width="100%"`) || strings.Contains(low, `fill="#fff`) || strings.Contains(low, `fill="white"`))
+	hasExplicitBg := reFullCanvasRect.MatchString(svgSrc)
 	return hasDarkStroke && !hasExplicitBg
 }
 
@@ -693,6 +711,7 @@ func RenderMediaStrip(tok tokens.Tokens, artifacts []MediaArtifact, onOpen func(
 	}
 	ui.Row().Style(
 		s.Width(s.Fill),
+		s.Wrap(true),
 		s.Gap(float32(tok.Spacing8)),
 	).Children(func() {
 		for _, a := range artifacts {
