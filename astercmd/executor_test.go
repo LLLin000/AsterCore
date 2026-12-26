@@ -361,3 +361,217 @@ func TestWave3To6PresetsAndSchemas(t *testing.T) {
 		}
 	}
 }
+
+func TestLabRunCommandsHardened(t *testing.T) {
+	src := `---
+asterml: "2.1"
+title: Run Closed-Loop Test
+---
+
+` + "```asterlab" + `
+kind: step
+id: step-1
+schema: 1
+title: 01 孵育与核查
+blocks:
+  - kind: checklist
+    id: cl-1
+    schema: 1
+    items:
+      - {id: chk-1, label: 预热培养箱至 37°C, done: false}
+      - {id: chk-2, label: 检查培养基颜色, done: false}
+  - kind: param_table
+    id: pt-1
+    schema: 1
+    rows:
+      - {key: temp, label: 孵育温度, value: 37, unit: Cel, record_actual: true}
+      - {key: co2, label: CO2 浓度, value: 5, unit: "%", record_actual: true}
+` + "```" + `
+
+` + "```asterlab" + `
+kind: group_table
+id: gt-1
+schema: 1
+rows:
+  - {id: ctrl, name: Control, role: control}
+` + "```" + `
+
+` + "```asterlab" + `
+kind: plate
+id: plate-1
+schema: 1
+format: 12
+groups:
+  ctrl: [A1, A2, A3]
+` + "```" + `
+`
+
+	// 1. lab.check: canonical keys + alias keys (step_id, item_index, checked) + explicit false + omitted done default true
+	res := ExecuteBatch(src, BatchRequest{
+		Mode: ModeLab,
+		Operations: []Operation{
+			{CommandID: "lab.check", Args: map[string]any{"module_id": "cl-1", "item_id": "chk-1", "done": true, "note": "37.0°C 稳定"}},
+			{CommandID: "lab.check", Args: map[string]any{"step_id": "step-1", "item_index": 1, "checked": true}},
+		},
+	})
+	if !res.OK {
+		t.Fatalf("lab.check in ModeLab failed: %v", res.Error)
+	}
+	doc, err := asterdoc.Parse(res.NextSource)
+	if err != nil {
+		t.Fatalf("Parse after lab.check failed: %v", err)
+	}
+	clMod, _ := findModuleByID(doc, "cl-1")
+	items := anySliceCopy(clMod.Data["items"])
+	if it0 := items[0].(map[string]any); it0["done"] != true || it0["note"] != "37.0°C 稳定" {
+		t.Fatalf("chk-1 mismatch: %#v", it0)
+	}
+	if it1 := items[1].(map[string]any); it1["done"] != true {
+		t.Fatalf("chk-2 via step_id+item_index+checked mismatch: %#v", it1)
+	}
+
+	// Uncheck explicitly with checked:false, then re-check with omitted done (defaults true).
+	resUncheck := ExecuteBatch(res.NextSource, BatchRequest{
+		Mode: ModeLab,
+		Operations: []Operation{
+			{CommandID: "lab.check", Args: map[string]any{"module_id": "cl-1", "item_id": "chk-1", "checked": false}},
+		},
+	})
+	if !resUncheck.OK {
+		t.Fatalf("lab.check uncheck failed: %v", resUncheck.Error)
+	}
+	docUn, _ := asterdoc.Parse(resUncheck.NextSource)
+	clUn, _ := findModuleByID(docUn, "cl-1")
+	if it0 := anySliceCopy(clUn.Data["items"])[0].(map[string]any); it0["done"] != false {
+		t.Fatalf("expected chk-1 done=false after explicit uncheck, got %#v", it0)
+	}
+	resDefaultTrue := ExecuteBatch(resUncheck.NextSource, BatchRequest{
+		Mode: ModeLab,
+		Operations: []Operation{
+			{CommandID: "lab.check", Args: map[string]any{"module_id": "cl-1", "item_id": "chk-1"}},
+		},
+	})
+	if !resDefaultTrue.OK {
+		t.Fatalf("lab.check omitted done failed: %v", resDefaultTrue.Error)
+	}
+	docDT, _ := asterdoc.Parse(resDefaultTrue.NextSource)
+	clDT, _ := findModuleByID(docDT, "cl-1")
+	if it0 := anySliceCopy(clDT.Data["items"])[0].(map[string]any); it0["done"] != true {
+		t.Fatalf("expected chk-1 done=true when done omitted, got %#v", it0)
+	}
+
+	// 2. lab.param_actual: canonical keys + unit preservation + alias keys (param, actual_value)
+	resParam := ExecuteBatch(resDefaultTrue.NextSource, BatchRequest{
+		Mode: ModeLab,
+		Operations: []Operation{
+			{CommandID: "lab.param_actual", Args: map[string]any{"module_id": "pt-1", "key": "temp", "actual": 37.4, "unit": "Cel", "note": "水浴偏高"}},
+			{CommandID: "lab.param_actual", Args: map[string]any{"step_id": "step-1", "param": "co2", "actual_value": 4.9}},
+		},
+	})
+	if !resParam.OK {
+		t.Fatalf("lab.param_actual in ModeLab failed: %v", resParam.Error)
+	}
+	docP, err := asterdoc.Parse(resParam.NextSource)
+	if err != nil {
+		t.Fatalf("Parse after lab.param_actual failed: %v", err)
+	}
+	ptMod, _ := findModuleByID(docP, "pt-1")
+	rows := anySliceCopy(ptMod.Data["rows"])
+	r0 := rows[0].(map[string]any)
+	if r0["actual"] != 37.4 || r0["unit"] != "Cel" || r0["actual_unit"] != "Cel" || r0["note"] != "水浴偏高" {
+		t.Fatalf("temp actual row mismatch: %#v", r0)
+	}
+	r1 := rows[1].(map[string]any)
+	if r1["actual"] != 4.9 {
+		t.Fatalf("co2 alias actual_value mismatch: %#v", r1)
+	}
+
+	// 3. lab.plate_exclude: omitted excluded defaults to true (NOT false!), sorted, reason persisted, explicit false restores
+	resExcl := ExecuteBatch(resParam.NextSource, BatchRequest{
+		Mode: ModeLab,
+		Operations: []Operation{
+			{CommandID: "lab.plate_exclude", Args: map[string]any{"plate_id": "plate-1", "wells": []string{"a3", "A1"}, "reason": "气泡干扰"}},
+		},
+	})
+	if !resExcl.OK {
+		t.Fatalf("lab.plate_exclude omitted excluded failed: %v", resExcl.Error)
+	}
+	docEx, err := asterdoc.Parse(resExcl.NextSource)
+	if err != nil {
+		t.Fatalf("Parse after lab.plate_exclude failed: %v", err)
+	}
+	plMod, _ := findModuleByID(docEx, "plate-1")
+	gotExcluded := toStringSlice(plMod.Data["excluded_wells"])
+	if strings.Join(gotExcluded, ",") != "A1,A3" {
+		t.Fatalf("expected deterministic sorted excluded_wells [A1 A3] when excluded omitted, got %v", gotExcluded)
+	}
+	gotReasons := copyStringAnyMap(plMod.Data["exclude_reasons"])
+	if gotReasons["A1"] != "气泡干扰" || gotReasons["A3"] != "气泡干扰" {
+		t.Fatalf("expected exclude_reasons recorded, got %#v", gotReasons)
+	}
+
+	// Explicit excluded:false restores A1 and removes its reason while keeping A3 excluded.
+	resRestore := ExecuteBatch(resExcl.NextSource, BatchRequest{
+		Mode: ModeLab,
+		Operations: []Operation{
+			{CommandID: "lab.plate_exclude", Args: map[string]any{"plate_id": "plate-1", "wells": []string{"A1"}, "excluded": false}},
+		},
+	})
+	if !resRestore.OK {
+		t.Fatalf("lab.plate_exclude restore failed: %v", resRestore.Error)
+	}
+	docRes, _ := asterdoc.Parse(resRestore.NextSource)
+	plRes, _ := findModuleByID(docRes, "plate-1")
+	if got := strings.Join(toStringSlice(plRes.Data["excluded_wells"]), ","); got != "A3" {
+		t.Fatalf("expected excluded_wells=[A3] after restoring A1, got %q", got)
+	}
+	if r := copyStringAnyMap(plRes.Data["exclude_reasons"]); r["A1"] != "" || r["A3"] != "气泡干扰" {
+		t.Fatalf("expected A1 reason cleared and A3 kept, got %#v", r)
+	}
+
+	// Empty wells must fail INVALID_ARGS rather than silent no-op.
+	resEmpty := ExecuteBatch(resRestore.NextSource, BatchRequest{
+		Mode: ModeLab,
+		Operations: []Operation{
+			{CommandID: "lab.plate_exclude", Args: map[string]any{"plate_id": "plate-1", "wells": []string{}}},
+		},
+	})
+	if resEmpty.OK || resEmpty.Error == nil || resEmpty.Error.Code != "INVALID_ARGS" {
+		t.Fatalf("expected INVALID_ARGS on empty wells, got %+v", resEmpty)
+	}
+
+	// 4. Iron Law #3: step with multiple checklists must return AMBIGUOUS when targeting step_id by item_index.
+	ambigSrc := `---
+asterml: "2.1"
+title: Ambiguous Step
+---
+
+` + "```asterlab" + `
+kind: step
+id: step-ambig
+schema: 1
+title: 01 双清单步骤
+blocks:
+  - kind: checklist
+    id: cl-a
+    schema: 1
+    items:
+      - {id: a1, label: 清单A项1}
+  - kind: checklist
+    id: cl-b
+    schema: 1
+    items:
+      - {id: b1, label: 清单B项1}
+` + "```" + `
+`
+	resAmbig := ExecuteBatch(ambigSrc, BatchRequest{
+		Mode: ModeLab,
+		Operations: []Operation{
+			{CommandID: "lab.check", Args: map[string]any{"step_id": "step-ambig", "item_index": 0, "done": true}},
+		},
+	})
+	if resAmbig.OK || resAmbig.Error == nil || resAmbig.Error.Code != "AMBIGUOUS" {
+		t.Fatalf("expected AMBIGUOUS when step has multiple checklists and item_index is used, got %+v", resAmbig)
+	}
+}
+

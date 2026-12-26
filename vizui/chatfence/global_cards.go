@@ -87,16 +87,7 @@ func renderGlobalCardHeaderActions(tok tokens.Tokens, parsed ParsedAsterLabFence
 
 	case "timer_plan":
 		target := firstNonEmptyStr(strField(parsed.Data, "source_uri"), "timer://bench")
-		steps := parseTimerSteps(parsed.Data)
-		var totalMin float64
-		for _, st := range steps {
-			totalMin += st.Minutes
-		}
-		params := map[string]any{
-			"title":     parsed.Title,
-			"steps":     len(steps),
-			"total_min": totalMin,
-		}
+		params := buildTimerStartParams(parsed)
 		renderQuietHeaderBtn(tok, lucide.Play(), "启动计时器", false, func() {
 			dispatchCardAction(cfg, "timer.start", target, params)
 		})
@@ -1708,6 +1699,35 @@ type timerPlanStep struct {
 	Temp       string
 }
 
+func buildTimerStartParams(parsed ParsedAsterLabFence) map[string]any {
+	steps := parseTimerSteps(parsed.Data)
+	stepMaps := make([]any, 0, len(steps))
+	var totalMin float64
+	for _, st := range steps {
+		totalMin += st.Minutes
+		stepKind := "hands_on"
+		if !st.IsHandsOn {
+			stepKind = "incubation"
+		}
+		seg := map[string]any{
+			"title":        st.Title,
+			"minutes":      st.Minutes,
+			"duration_min": st.Minutes,
+			"kind":         stepKind,
+			"mode":         stepKind,
+		}
+		if st.Temp != "" {
+			seg["temp"] = st.Temp
+		}
+		stepMaps = append(stepMaps, seg)
+	}
+	return map[string]any{
+		"title":     parsed.Title,
+		"steps":     stepMaps,
+		"total_min": totalMin,
+	}
+}
+
 func parseTimerSteps(data map[string]any) []timerPlanStep {
 	raw := mapSliceField(data, "steps", "segments", "phases")
 	if len(raw) == 0 {
@@ -1723,6 +1743,11 @@ func parseTimerSteps(data map[string]any) []timerPlanStep {
 		durStr := strField(sm, "duration")
 		if mins <= 0 && durStr != "" {
 			mins = parseDurationMinutes(durStr)
+		}
+		if mins <= 0 {
+			if secs := floatField(sm, "duration_sec", floatField(sm, "seconds", 0)); secs > 0 {
+				mins = secs / 60.0
+			}
 		}
 		if mins <= 0 {
 			mins = 5

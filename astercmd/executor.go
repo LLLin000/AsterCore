@@ -778,29 +778,77 @@ func executeSingleOp(source, cmdID string, args map[string]any, plateFormat, exc
 		if err != nil {
 			return "", "", "", "", &CommandError{Code: "VALIDATION_FAILED", Message: err.Error()}
 		}
-		modID := strings.TrimSpace(strArg(args, "module_id"))
+		modID := firstNonEmptyStr(
+			strArg(args, "module_id"),
+			strArg(args, "block_id"),
+			strArg(args, "target_block_id"),
+			strArg(args, "_target_block_id"),
+			strArg(args, "step_id"),
+		)
 		itemID := strings.TrimSpace(strArg(args, "item_id"))
-		done, _ := args["done"].(bool)
-		mod, ownerStep := findModuleByID(doc, modID)
+		idx, hasIdx := optionalIntArg(args, "item_index", "index")
+		if itemID == "" && !hasIdx {
+			return "", "", "", "", &CommandError{Code: "INVALID_ARGS", Message: "需要提供 item_id 或 item_index"}
+		}
+		done := true
+		if v, ok := args["done"].(bool); ok {
+			done = v
+		} else if v, ok := args["checked"].(bool); ok {
+			done = v
+		}
+		mod, ownerStep, resolveErr := resolveLabTargetModule(doc, modID, "checklist", func(m *asterdoc.Module) bool {
+			if itemID == "" {
+				return false
+			}
+			for _, raw := range anySliceCopy(m.Data["items"]) {
+				if im, _ := raw.(map[string]any); im != nil && strings.TrimSpace(fmt.Sprint(im["id"])) == itemID {
+					return true
+				}
+			}
+			return false
+		})
+		if resolveErr != nil {
+			return "", "", "", "", resolveErr
+		}
 		if mod == nil || mod.Kind != "checklist" {
 			return "", "", "", "", &CommandError{Code: "NOT_FOUND", Message: fmt.Sprintf("未找到检查清单 %q", modID)}
 		}
+		modID = mod.ID
 		items := anySliceCopy(mod.Data["items"])
 		found := false
-		for i, raw := range items {
-			im, _ := raw.(map[string]any)
-			if im != nil && strings.TrimSpace(fmt.Sprint(im["id"])) == itemID {
-				im["done"] = done
-				if note, hasNote := args["note"].(string); hasNote {
-					im["note"] = strings.TrimSpace(note)
+		if itemID != "" {
+			for i, raw := range items {
+				im, _ := raw.(map[string]any)
+				if im != nil && strings.TrimSpace(fmt.Sprint(im["id"])) == itemID {
+					im["done"] = done
+					if note, hasNote := args["note"].(string); hasNote {
+						im["note"] = strings.TrimSpace(note)
+					}
+					items[i] = im
+					found = true
+					break
 				}
-				items[i] = im
-				found = true
-				break
 			}
-		}
-		if !found {
-			return "", "", "", "", &CommandError{Code: "NOT_FOUND", Message: fmt.Sprintf("未找到检查项 %q", itemID)}
+			if !found {
+				return "", "", "", "", &CommandError{Code: "NOT_FOUND", Message: fmt.Sprintf("未找到检查项 %q", itemID)}
+			}
+		} else {
+			if idx < 0 || idx >= len(items) {
+				return "", "", "", "", &CommandError{Code: "NOT_FOUND", Message: fmt.Sprintf("检查项索引 %d 超出范围（共 %d 项）", idx, len(items))}
+			}
+			im, _ := items[idx].(map[string]any)
+			if im == nil {
+				return "", "", "", "", &CommandError{Code: "VALIDATION_FAILED", Message: fmt.Sprintf("检查项索引 %d 结构无效", idx)}
+			}
+			im["done"] = done
+			if note, hasNote := args["note"].(string); hasNote {
+				im["note"] = strings.TrimSpace(note)
+			}
+			items[idx] = im
+			itemID = strings.TrimSpace(fmt.Sprint(im["id"]))
+			if itemID == "" {
+				itemID = fmt.Sprintf("#%d", idx)
+			}
 		}
 		var next string
 		var uErr error
@@ -819,33 +867,74 @@ func executeSingleOp(source, cmdID string, args map[string]any, plateFormat, exc
 		if err != nil {
 			return "", "", "", "", &CommandError{Code: "VALIDATION_FAILED", Message: err.Error()}
 		}
-		modID := strings.TrimSpace(strArg(args, "module_id"))
-		key := strings.TrimSpace(strArg(args, "key"))
+		modID := firstNonEmptyStr(
+			strArg(args, "module_id"),
+			strArg(args, "block_id"),
+			strArg(args, "target_block_id"),
+			strArg(args, "_target_block_id"),
+			strArg(args, "step_id"),
+		)
+		key := firstNonEmptyStr(strArg(args, "key"), strArg(args, "param"))
 		actual, hasActual := args["actual"]
-		if modID == "" || key == "" || !hasActual {
+		if !hasActual || actual == nil {
+			actual, hasActual = args["actual_value"]
+		}
+		if modID == "" || key == "" || !hasActual || actual == nil {
 			return "", "", "", "", &CommandError{Code: "INVALID_ARGS", Message: "module_id、key 和 actual 为必填"}
 		}
-		mod, ownerStep := findModuleByID(doc, modID)
+		mod, ownerStep, resolveErr := resolveLabTargetModule(doc, modID, "param_table", func(m *asterdoc.Module) bool {
+			for _, raw := range anySliceCopy(m.Data["rows"]) {
+				if rm, _ := raw.(map[string]any); rm != nil {
+					if strings.TrimSpace(fmt.Sprint(rm["key"])) == key || strings.TrimSpace(fmt.Sprint(rm["label"])) == key {
+						return true
+					}
+				}
+			}
+			return false
+		})
+		if resolveErr != nil {
+			return "", "", "", "", resolveErr
+		}
 		if mod == nil || mod.Kind != "param_table" {
 			return "", "", "", "", &CommandError{Code: "NOT_FOUND", Message: fmt.Sprintf("未找到参数表 %q", modID)}
 		}
+		modID = mod.ID
 		rows := anySliceCopy(mod.Data["rows"])
-		found := false
+		matchIdx := -1
 		for i, raw := range rows {
 			rm, _ := raw.(map[string]any)
 			if rm != nil && strings.TrimSpace(fmt.Sprint(rm["key"])) == key {
-				rm["actual"] = actual
-				if note, ok := args["note"].(string); ok {
-					rm["note"] = strings.TrimSpace(note)
-				}
-				rows[i] = rm
-				found = true
+				matchIdx = i
 				break
 			}
 		}
-		if !found {
+		if matchIdx < 0 {
+			labelMatches := make([]int, 0, 2)
+			for i, raw := range rows {
+				rm, _ := raw.(map[string]any)
+				if rm != nil && strings.TrimSpace(fmt.Sprint(rm["label"])) == key {
+					labelMatches = append(labelMatches, i)
+				}
+			}
+			if len(labelMatches) == 1 {
+				matchIdx = labelMatches[0]
+			} else if len(labelMatches) > 1 {
+				return "", "", "", "", &CommandError{Code: "AMBIGUOUS", Message: fmt.Sprintf("参数表 %q 中存在多个同名参数 %q，请改用明确 key", modID, key)}
+			}
+		}
+		if matchIdx < 0 {
 			return "", "", "", "", &CommandError{Code: "NOT_FOUND", Message: fmt.Sprintf("参数表中未找到 key=%q", key)}
 		}
+		rm := rows[matchIdx].(map[string]any)
+		rm["actual"] = actual
+		unit := strings.TrimSpace(strArg(args, "unit"))
+		if unit != "" {
+			rm["actual_unit"] = unit
+		}
+		if note, ok := args["note"].(string); ok {
+			rm["note"] = strings.TrimSpace(note)
+		}
+		rows[matchIdx] = rm
 		var next string
 		var uErr error
 		if ownerStep != "" {
@@ -856,45 +945,77 @@ func executeSingleOp(source, cmdID string, args map[string]any, plateFormat, exc
 		if uErr != nil {
 			return "", "", "", "", &CommandError{Code: "VALIDATION_FAILED", Message: uErr.Error()}
 		}
-		return next, "", modID, fmt.Sprintf("记录参数 %s 实测值 %v", key, actual), nil
+		summary := fmt.Sprintf("记录参数 %s 实测值 %v", key, actual)
+		if unit != "" {
+			summary = fmt.Sprintf("记录参数 %s 实测值 %v %s", key, actual, unit)
+		}
+		return next, "", modID, summary, nil
 
 	case "lab.plate_exclude":
 		doc, err := asterdoc.Parse(source)
 		if err != nil {
 			return "", "", "", "", &CommandError{Code: "VALIDATION_FAILED", Message: err.Error()}
 		}
-		plateID := strings.TrimSpace(strArg(args, "plate_id"))
-		wells := strSliceArg(args, "wells")
-		excluded, _ := args["excluded"].(bool)
+		plateID := firstNonEmptyStr(
+			strArg(args, "plate_id"),
+			strArg(args, "module_id"),
+			strArg(args, "block_id"),
+			strArg(args, "target_block_id"),
+			strArg(args, "_target_block_id"),
+		)
+		rawWells := strSliceArg(args, "wells")
+		wells := make([]string, 0, len(rawWells))
+		for _, w := range rawWells {
+			if nw := strings.ToUpper(strings.TrimSpace(w)); nw != "" {
+				wells = append(wells, nw)
+			}
+		}
+		if plateID == "" || len(wells) == 0 {
+			return "", "", "", "", &CommandError{Code: "INVALID_ARGS", Message: "plate_id 和 wells 为必填"}
+		}
+		excluded := true
+		if v, ok := args["excluded"].(bool); ok {
+			excluded = v
+		}
 		mod, ownerStep := findModuleByID(doc, plateID)
 		if mod == nil || mod.Kind != "plate" {
 			return "", "", "", "", &CommandError{Code: "NOT_FOUND", Message: fmt.Sprintf("未找到孔板 %q", plateID)}
 		}
 		cur := map[string]bool{}
 		for _, w := range toStringSlice(mod.Data["excluded_wells"]) {
-			cur[strings.ToUpper(strings.TrimSpace(w))] = true
-		}
-		for _, w := range wells {
-			nw := strings.ToUpper(strings.TrimSpace(w))
-			if nw == "" {
-				continue
+			if nw := strings.ToUpper(strings.TrimSpace(w)); nw != "" {
+				cur[nw] = true
 			}
+		}
+		reasons := copyStringAnyMap(mod.Data["exclude_reasons"])
+		hasExistingReasons := len(reasons) > 0
+		reason := firstNonEmptyStr(strArg(args, "reason"), strArg(args, "note"))
+		for _, nw := range wells {
 			if excluded {
 				cur[nw] = true
+				if reason != "" {
+					reasons[nw] = reason
+				}
 			} else {
 				delete(cur, nw)
+				delete(reasons, nw)
 			}
 		}
 		nextList := make([]string, 0, len(cur))
 		for w := range cur {
 			nextList = append(nextList, w)
 		}
+		sort.Strings(nextList)
+		patch := map[string]any{"excluded_wells": nextList}
+		if len(reasons) > 0 || hasExistingReasons {
+			patch["exclude_reasons"] = reasons
+		}
 		var next string
 		var uErr error
 		if ownerStep != "" {
-			next, uErr = asterdoc.UpdateStepBlockInSource(source, ownerStep, plateID, map[string]any{"excluded_wells": nextList})
+			next, uErr = asterdoc.UpdateStepBlockInSource(source, ownerStep, plateID, patch)
 		} else {
-			next, uErr = doc.UpdateModule(plateID, map[string]any{"excluded_wells": nextList})
+			next, uErr = doc.UpdateModule(plateID, patch)
 		}
 		if uErr != nil {
 			return "", "", "", "", &CommandError{Code: "VALIDATION_FAILED", Message: uErr.Error()}
@@ -1110,6 +1231,64 @@ func resolveClientRefValue(v any, refs map[string]string) any {
 	}
 }
 
+func resolveLabTargetModule(doc *asterdoc.Document, id, wantKind string, matchFn func(*asterdoc.Module) bool) (*asterdoc.Module, string, *CommandError) {
+	mod, ownerStep := findModuleByID(doc, id)
+	if mod == nil {
+		return nil, "", nil
+	}
+	if mod.Kind == wantKind {
+		return mod, ownerStep, nil
+	}
+	if mod.Kind != "step" {
+		return mod, ownerStep, nil
+	}
+	blks, _ := mod.Data["blocks"].([]any)
+	var allMatches []*asterdoc.Module
+	var specificMatches []*asterdoc.Module
+	for _, raw := range blks {
+		bm, _ := raw.(map[string]any)
+		if bm == nil || fmt.Sprint(bm["kind"]) != wantKind {
+			continue
+		}
+		child := &asterdoc.Module{
+			Kind: wantKind,
+			ID:   strings.TrimSpace(fmt.Sprint(bm["id"])),
+			Data: bm,
+		}
+		allMatches = append(allMatches, child)
+		if matchFn != nil && matchFn(child) {
+			specificMatches = append(specificMatches, child)
+		}
+	}
+	if len(specificMatches) == 1 {
+		return specificMatches[0], mod.ID, nil
+	}
+	if len(specificMatches) > 1 {
+		ids := make([]string, 0, len(specificMatches))
+		for _, m := range specificMatches {
+			ids = append(ids, m.ID)
+		}
+		return nil, "", &CommandError{
+			Code:    "AMBIGUOUS",
+			Message: fmt.Sprintf("步骤 %q 内存在多个匹配的 %s 模块（%s），请显式指定 module_id", mod.ID, wantKind, strings.Join(ids, ", ")),
+		}
+	}
+	if len(allMatches) == 1 {
+		return allMatches[0], mod.ID, nil
+	}
+	if len(allMatches) > 1 {
+		ids := make([]string, 0, len(allMatches))
+		for _, m := range allMatches {
+			ids = append(ids, m.ID)
+		}
+		return nil, "", &CommandError{
+			Code:    "AMBIGUOUS",
+			Message: fmt.Sprintf("步骤 %q 内存在多个 %s 模块（%s），请显式指定 module_id", mod.ID, wantKind, strings.Join(ids, ", ")),
+		}
+	}
+	return nil, "", nil
+}
+
 func findModuleByID(doc *asterdoc.Document, id string) (*asterdoc.Module, string) {
 	if doc == nil || id == "" {
 		return nil, ""
@@ -1135,6 +1314,31 @@ func findModuleByID(doc *asterdoc.Document, id string) (*asterdoc.Module, string
 		}
 	}
 	return nil, ""
+}
+
+func optionalIntArg(args map[string]any, keys ...string) (int, bool) {
+	if args == nil {
+		return 0, false
+	}
+	for _, key := range keys {
+		raw, exists := args[key]
+		if !exists || raw == nil {
+			continue
+		}
+		switch n := raw.(type) {
+		case int:
+			return n, true
+		case int64:
+			return int(n), true
+		case float64:
+			return int(n), true
+		case json.Number:
+			if iv, err := n.Int64(); err == nil {
+				return int(iv), true
+			}
+		}
+	}
+	return 0, false
 }
 
 func findGroupTable(doc *asterdoc.Document, explicitID string) (*asterdoc.Module, string) {

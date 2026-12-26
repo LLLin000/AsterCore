@@ -152,17 +152,33 @@ func TestResolveScientificCodeLink(t *testing.T) {
 		want string
 		ok   bool
 	}{
+		// All 16 supported scientific URI schemes
 		{"doi://10.1038/s41586-024-00001-1", "doi://10.1038/s41586-024-00001-1", true},
+		{"pmid://38123456", "pmid://38123456", true},
+		{"pmc://PMC10987654", "pmc://PMC10987654", true},
+		{"vault://exp/cck8.asterml", "vault://exp/cck8.asterml", true},
 		{"pantry://pbs-10x", "pantry://pbs-10x", true},
+		{"vivarium://cages/C-101", "vivarium://cages/C-101", true},
+		{"calendar://upcoming", "calendar://upcoming", true},
+		{"reagent://ab15580", "reagent://ab15580", true},
+		{"timer://bench", "timer://bench", true},
+		{"krt://rows", "krt://rows", true},
+		{"source://protocol-v2", "source://protocol-v2", true},
+		{"rrid://AB_443209", "rrid://AB_443209", true},
 		{"gallery://photo/20261225_WB_SMP_001", "gallery://photo/20261225_WB_SMP_001", true},
 		{"GALLERY://photos?tags=IF,DAPI", "GALLERY://photos?tags=IF,DAPI", true},
 		{"run://current", "run://current", true},
 		{"ui://state", "ui://state", true},
 		{"cfg://prefs/theme_preset", "cfg://prefs/theme_preset", true},
+		// Workspace file:line paths
 		{"exp/cck8.asterml:L42", "vault://exp/cck8.asterml#L42", true},
 		{"plate.csv", "vault://plate.csv", true},
+		// Rejections: bare prefixes, whitespace/CR, unknown schemes
+		{"doi://", "", false},
+		{"vault://", "", false},
 		{"plain text with spaces", "", false},
 		{"gallery://photo/has space", "", false},
+		{"run://current\r\nextra", "", false},
 	}
 	for _, tc := range cases {
 		got, ok := ResolveScientificCodeLink(tc.in)
@@ -173,7 +189,16 @@ func TestResolveScientificCodeLink(t *testing.T) {
 }
 
 func TestApplyRegistersAllFenceHandlers(t *testing.T) {
-	opts := Apply(&markdown.Options{}, Config{Tokens: tokens.LightTokens()})
+	calledLoad := false
+	calledLink := false
+	opts := Apply(&markdown.Options{}, Config{
+		Tokens:     tokens.LightTokens(),
+		OnOpenLink: func(string) { calledLink = true },
+		LoadImage: func(string) (ui.ImageSource, error) {
+			calledLoad = true
+			return nil, nil
+		},
+	})
 	for _, lang := range []string{"asterlab", "asterml", "svg", "diff", "csv", "tsv"} {
 		if opts.Code[lang] == nil {
 			t.Errorf("missing registered fence handler for %q", lang)
@@ -181,6 +206,40 @@ func TestApplyRegistersAllFenceHandlers(t *testing.T) {
 	}
 	if opts.CodeLink == nil {
 		t.Error("expected CodeLink hook registered")
+	}
+	if opts.LoadImage == nil {
+		t.Fatal("expected Config.LoadImage wired onto markdown.Options.LoadImage")
+	}
+	_, _ = opts.LoadImage("vault://assets/chart.png")
+	if !calledLoad {
+		t.Error("expected wired LoadImage callback to invoke Config.LoadImage")
+	}
+	if opts.OnLink == nil {
+		t.Fatal("expected Config.OnOpenLink wired onto markdown.Options.OnLink")
+	}
+	opts.OnLink("run://current")
+	if !calledLink {
+		t.Error("expected wired OnLink callback to invoke Config.OnOpenLink")
+	}
+
+	// Pre-existing opts.LoadImage / opts.OnLink must NOT be clobbered.
+	existingLoad := false
+	existing := &markdown.Options{
+		LoadImage: func(string) (ui.ImageSource, error) {
+			existingLoad = true
+			return nil, nil
+		},
+	}
+	Apply(existing, Config{
+		Tokens: tokens.LightTokens(),
+		LoadImage: func(string) (ui.ImageSource, error) {
+			t.Error("Apply must not overwrite existing opts.LoadImage")
+			return nil, nil
+		},
+	})
+	_, _ = existing.LoadImage("test.png")
+	if !existingLoad {
+		t.Error("expected pre-existing LoadImage to remain active")
 	}
 }
 
@@ -1121,5 +1180,112 @@ func TestRenderMediaStripThumbnailsAndGracefulFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestTimerPlanStartActionEmitsStructuredSegments(t *testing.T) {
+	tok := tokens.LightTokens()
+	md := "```asterlab\n" +
+		"kind: timer_plan\n" +
+		"title: Western Blot 封闭与孵育\n" +
+		"steps:\n" +
+		"  - title: 配制封闭液并裁膜\n" +
+		"    duration_min: 15\n" +
+		"    mode: hands_on\n" +
+		"  - title: 室温摇床封闭\n" +
+		"    duration_min: 60\n" +
+		"    mode: incubation\n" +
+		"    temp: 室温\n" +
+		"  - title: TBST 洗膜\n" +
+		"    duration_sec: 900\n" +
+		"    kind: hands_on\n" +
+		"  - title: 二抗孵育\n" +
+		"    minutes: 45\n" +
+		"    kind: wait\n" +
+		"    temperature: 37°C\n" +
+		"```\n"
+
+	var gotAction, gotURI string
+	var gotParams map[string]any
+	mdOpts := Apply(&markdown.Options{}, Config{
+		Tokens: tok,
+		OnAct: func(action, targetURI string, params map[string]any) {
+			gotAction = action
+			gotURI = targetURI
+			gotParams = params
+		},
+	})
+
+	tt := ui.NewTesterWith(func() {
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Background(tok.Canvas),
+			s.Padding(12),
+		).Children(func() {
+			markdown.Stream(ui.NewSignal(md), ui.NewSignal(true), mdOpts)
+		})
+	}, 880, 640, ui.TesterOptions{})
+
+	tt.Advance(200 * time.Millisecond)
+	if err := tt.Click("启动计时器"); err != nil {
+		t.Fatalf("Click(启动计时器) failed: %v", err)
+	}
+	tt.Frame()
+
+	if gotAction != "timer.start" || gotURI != "timer://bench" {
+		t.Fatalf("OnAct got (%q, %q), want (timer.start, timer://bench)", gotAction, gotURI)
+	}
+	if gotParams == nil {
+		t.Fatal("expected non-nil timer.start params")
+	}
+	if gotParams["title"] != "Western Blot 封闭与孵育" {
+		t.Errorf("params[title] = %#v, want Western Blot 封闭与孵育", gotParams["title"])
+	}
+	if gotParams["total_min"] != 135.0 {
+		t.Errorf("params[total_min] = %#v, want 135", gotParams["total_min"])
+	}
+	if _, isInt := gotParams["steps"].(int); isInt {
+		t.Fatalf("params[steps] must be []any segment slice, NOT int (%v)", gotParams["steps"])
+	}
+	rawSteps, ok := gotParams["steps"].([]any)
+	if !ok {
+		t.Fatalf("params[steps] has type %T, want []any", gotParams["steps"])
+	}
+	want := []struct {
+		title   string
+		minutes float64
+		kind    string
+		temp    string
+	}{
+		{"配制封闭液并裁膜", 15, "hands_on", ""},
+		{"室温摇床封闭", 60, "incubation", "室温"},
+		{"TBST 洗膜", 15, "hands_on", ""},
+		{"二抗孵育", 45, "incubation", "37°C"},
+	}
+	if len(rawSteps) != len(want) {
+		t.Fatalf("len(steps) = %d, want %d: %#v", len(rawSteps), len(want), rawSteps)
+	}
+	for i, w := range want {
+		seg, ok := rawSteps[i].(map[string]any)
+		if !ok {
+			t.Fatalf("steps[%d] type = %T, want map[string]any", i, rawSteps[i])
+		}
+		if seg["title"] != w.title {
+			t.Errorf("steps[%d].title = %#v, want %q", i, seg["title"], w.title)
+		}
+		if seg["minutes"] != w.minutes || seg["duration_min"] != w.minutes {
+			t.Errorf("steps[%d].minutes/duration_min = (%#v, %#v), want %v", i, seg["minutes"], seg["duration_min"], w.minutes)
+		}
+		if seg["kind"] != w.kind || seg["mode"] != w.kind {
+			t.Errorf("steps[%d].kind/mode = (%#v, %#v), want %q", i, seg["kind"], seg["mode"], w.kind)
+		}
+		if w.temp != "" {
+			if seg["temp"] != w.temp {
+				t.Errorf("steps[%d].temp = %#v, want %q", i, seg["temp"], w.temp)
+			}
+		} else if _, hasTemp := seg["temp"]; hasTemp {
+			t.Errorf("steps[%d] unexpected temp = %#v", i, seg["temp"])
+		}
+	}
+}
+
 
 

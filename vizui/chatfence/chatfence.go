@@ -121,16 +121,17 @@ func Apply(opts *markdown.Options, cfg Config) *markdown.Options {
 // or workspace file:line paths into clickable destinations.
 func ResolveScientificCodeLink(code string) (string, bool) {
 	c := strings.TrimSpace(code)
-	if c == "" || strings.ContainsAny(c, " \t\n") {
+	if c == "" || strings.ContainsAny(c, " \t\r\n") {
 		return "", false
 	}
+	lower := strings.ToLower(c)
 	for _, prefix := range []string{
 		"doi://", "pmid://", "pmc://", "vault://", "pantry://",
 		"vivarium://", "calendar://", "reagent://", "timer://",
 		"krt://", "source://", "rrid://",
 		"gallery://", "run://", "ui://", "cfg://",
 	} {
-		if strings.HasPrefix(strings.ToLower(c), prefix) {
+		if strings.HasPrefix(lower, prefix) && len(c) > len(prefix) {
 			return c, true
 		}
 	}
@@ -1029,7 +1030,9 @@ func renderMediaAttachmentChip(
 			ui.Text(lbl).Style(
 				s.FontSize(float32(tok.TextMeta)),
 				s.TextColor(tok.Text),
+				s.MaxWidth(260),
 				s.SingleLine(true),
+				s.Ellipsis("…"),
 			)
 			if sizeStr != "" {
 				ui.Text(sizeStr).Style(

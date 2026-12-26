@@ -325,10 +325,11 @@ func buildDefaultRegistry() *Registry {
 			AllowInLab:  true,
 			Description: "在实验模式或编辑模式下更新检查清单勾选状态与备注",
 			InputSchema: map[string]FieldSpec{
-				"module_id": {Type: "string", Required: true, Description: "checklist 模块 ID"},
-				"item_id":   {Type: "string", Required: true, Description: "检查项 ID"},
-				"done":      {Type: "bool", Required: true, Description: "是否完成"},
-				"note":      {Type: "string", Description: "可选执行备注"},
+				"module_id":  {Type: "string", Required: true, Description: "checklist 模块 ID（或仅含单个 checklist 的 step ID）"},
+				"item_id":    {Type: "string", Description: "检查项 ID（与 item_index 二选一）"},
+				"item_index": {Type: "int", Description: "检查项 0 基索引（item_id 缺省时使用）"},
+				"done":       {Type: "bool", Description: "是否完成（默认 true，亦兼容 checked）"},
+				"note":       {Type: "string", Description: "可选执行备注"},
 			},
 		},
 		{
@@ -340,8 +341,9 @@ func buildDefaultRegistry() *Registry {
 			Description: "在不修改计划值的前提下记录 param_table 某行的实测值 actual 与备注",
 			InputSchema: map[string]FieldSpec{
 				"module_id": {Type: "string", Required: true, Description: "param_table 模块 ID"},
-				"key":       {Type: "string", Required: true, Description: "参数行 key"},
-				"actual":    {Type: "any", Required: true, Description: "实测数值或字符串"},
+				"key":       {Type: "string", Required: true, Description: "参数行 key（亦兼容 param）"},
+				"actual":    {Type: "any", Required: true, Description: "实测数值或字符串（亦兼容 actual_value）"},
+				"unit":      {Type: "string", Description: "可选实测单位（记入 actual_unit，不覆写计划 unit）"},
 				"note":      {Type: "string", Description: "可选偏离说明"},
 			},
 		},
@@ -355,7 +357,8 @@ func buildDefaultRegistry() *Registry {
 			InputSchema: map[string]FieldSpec{
 				"plate_id": {Type: "string", Required: true, Description: "孔板 ID"},
 				"wells":    {Type: "string[]", Required: true, Description: "孔位列表"},
-				"excluded": {Type: "bool", Required: true, Description: "true 标记异常，false 恢复正常"},
+				"excluded": {Type: "bool", Description: "默认 true 标记异常，false 恢复正常"},
+				"reason":   {Type: "string", Description: "可选异常排除原因（写入 exclude_reasons）"},
 			},
 		},
 	}
