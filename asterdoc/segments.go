@@ -46,7 +46,7 @@ func SplitDocumentSegmentsExcludingLine(source string, doc *Document, activeByte
 		bodyStart = len(source)
 	}
 	if doc == nil {
-		doc, _ = Parse(source)
+		doc, _ = ParseResilient(source)
 	}
 
 	// Build fence byte ranges [fenceStart, fenceEnd) for every top-level asterlab module

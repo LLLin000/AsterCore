@@ -54,6 +54,12 @@ func InspectExperiment(source string, coreErrors []string) ExperimentMeta {
 			break
 		}
 	}
+	if meta.Title == "" {
+		meta.Title = strings.TrimSpace(doc.Title)
+	}
+	if meta.ScheduledDate == "" && doc.HasFrontmatter {
+		meta.ScheduledDate = NormalizeDateYMD(doc.Frontmatter.ScheduledDate)
+	}
 
 	if len(coreErrors) > 0 && strings.TrimSpace(coreErrors[0]) != "" {
 		meta.Complete = false
@@ -76,6 +82,9 @@ func InspectExperiment(source string, coreErrors []string) ExperimentMeta {
 
 	for i := range doc.Modules {
 		m := &doc.Modules[i]
+		if m.CardPreview {
+			continue
+		}
 		switch m.Kind {
 		case "step":
 			execMode := firstNonEmpty(textValue(m.Data, "execution"), "executable")

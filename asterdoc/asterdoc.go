@@ -15,15 +15,20 @@ import (
 
 // Module is one parsed `asterlab` fence. Start and End bound the YAML body in
 // Source, excluding the fence lines, so a change can replace only that body.
+// CardPreview is true when ParseResilient gracefully accepted a chat-card
+// shorthand block (such as protocol_brief, mass_volume, plate_layout,
+// schedule_calendar, timer_plan, vivarium, krt_table, or antibody) so preview
+// surfaces can render it cleanly instead of failing the document.
 type Module struct {
-	Kind   string
-	ID     string
-	Schema int
-	Body   string
-	Start  int
-	End    int
-	Plate  *Plate
-	Data   map[string]any
+	Kind        string
+	ID          string
+	Schema      int
+	Body        string
+	Start       int
+	End         int
+	Plate       *Plate
+	Data        map[string]any
+	CardPreview bool
 }
 
 // Plate is the container module payload; topology + format/rows/columns select its geometry.
@@ -67,15 +72,194 @@ type BlockParseError struct {
 }
 
 // Document is a parsed AsterML source. Source is always the canonical text;
-// Modules are derived from it. In resilient mode, BlockErrors records blocks
-// that failed parsing/validation while valid blocks remain in Modules.
+// Modules are derived from it. Title is resolved from YAML frontmatter `title:`,
+// an `experiment@1` module title, or the first top-level Markdown `# H1` heading
+// so pure Markdown `.asterml` files never degrade to blank untitled documents.
+// In resilient mode, BlockErrors records blocks that failed parsing/validation
+// while valid blocks (and tolerated chat-card preview blocks) remain in Modules.
 type Document struct {
-	Source      string
-	Modules     []Module
-	BlockErrors []BlockParseError
+	Source         string
+	Title          string
+	Frontmatter    EnvelopeFrontmatter
+	HasFrontmatter bool
+	Modules        []Module
+	BlockErrors    []BlockParseError
 }
 
 var rows = "ABCDEFGH"
+
+// ExtractTitle returns the canonical title of an `.asterml` source without
+// requiring any structured `asterlab` modules: YAML frontmatter `title:` takes
+// precedence, followed by the first top-level Markdown `# H1` heading outside
+// fenced code blocks.
+func ExtractTitle(source string) string {
+	fm, bodyStart, hasFM := ScanFrontmatter(source)
+	if hasFM && strings.TrimSpace(fm.Title) != "" {
+		return strings.TrimSpace(fm.Title)
+	}
+	if bodyStart < 0 || bodyStart > len(source) {
+		bodyStart = 0
+	}
+	return extractFirstH1Heading(source[bodyStart:])
+}
+
+// MarkdownBody returns the lossless Markdown body of an `.asterml` source after
+// stripping any leading UTF-8 BOM and YAML frontmatter control plane.
+func MarkdownBody(source string) string {
+	_, bodyStart, hasFM := ScanFrontmatter(source)
+	if hasFM && bodyStart > 0 && bodyStart <= len(source) {
+		return strings.TrimLeft(source[bodyStart:], "\r\n")
+	}
+	return strings.TrimPrefix(source, "\ufeff")
+}
+
+// DisplayTitle returns the resolved document title, checking doc.Title,
+// frontmatter title, experiment@1 module title, and the first `# H1` heading.
+func (d *Document) DisplayTitle() string {
+	if d == nil {
+		return ""
+	}
+	if t := strings.TrimSpace(d.Title); t != "" {
+		return t
+	}
+	if d.HasFrontmatter && strings.TrimSpace(d.Frontmatter.Title) != "" {
+		return strings.TrimSpace(d.Frontmatter.Title)
+	}
+	for _, m := range d.Modules {
+		if m.Kind == "experiment" {
+			if t := strings.TrimSpace(textValue(m.Data, "title")); t != "" {
+				return t
+			}
+		}
+	}
+	return ExtractTitle(d.Source)
+}
+
+func extractFirstH1Heading(body string) string {
+	inFence := false
+	fenceChar := byte(0)
+	fenceLen := 0
+	for _, rawLine := range strings.Split(body, "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		trimmed := strings.TrimSpace(line)
+		if !inFence {
+			if n := countLeadingChar(trimmed, '`'); n >= 3 {
+				inFence = true
+				fenceChar = '`'
+				fenceLen = n
+				continue
+			}
+			if n := countLeadingChar(trimmed, '~'); n >= 3 {
+				inFence = true
+				fenceChar = '~'
+				fenceLen = n
+				continue
+			}
+		} else {
+			if isClosingFenceChar(trimmed, fenceChar, fenceLen) {
+				inFence = false
+				fenceChar = 0
+				fenceLen = 0
+			}
+			continue
+		}
+		// Allow up to 3 leading spaces per CommonMark ATX heading rules.
+		lead := 0
+		for lead < len(line) && lead < 3 && line[lead] == ' ' {
+			lead++
+		}
+		rest := line[lead:]
+		if len(rest) < 2 || rest[0] != '#' || (rest[1] != ' ' && rest[1] != '\t') {
+			continue
+		}
+		title := StripHeadingAsterComment(strings.TrimSpace(rest[1:]))
+		title = stripClosingATXHashes(title)
+		if title != "" {
+			return title
+		}
+	}
+	return ""
+}
+
+func countLeadingChar(s string, ch byte) int {
+	n := 0
+	for n < len(s) && s[n] == ch {
+		n++
+	}
+	return n
+}
+
+func isClosingFenceChar(trimmed string, ch byte, minLen int) bool {
+	if minLen < 3 || len(trimmed) < minLen {
+		return false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] != ch {
+			return false
+		}
+	}
+	return true
+}
+
+func stripClosingATXHashes(s string) string {
+	s = strings.TrimSpace(s)
+	end := len(s)
+	for end > 0 && s[end-1] == '#' {
+		end--
+	}
+	if end < len(s) && (end == 0 || s[end-1] == ' ' || s[end-1] == '\t') {
+		return strings.TrimSpace(s[:end])
+	}
+	return s
+}
+
+// IsChatCardKind reports whether kind is a known chat-card shorthand ```asterlab
+// kind (such as protocol_brief, mass_volume, ratio_dilution, plate_layout,
+// schedule_calendar, timer_plan, vivarium, krt_table, antibody, or their aliases)
+// that ParseResilient should gracefully tolerate as a structured preview card.
+func IsChatCardKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "protocol_brief", "design_note",
+		"mass_volume", "solid_prep", "wv_prep", "weigh_prep",
+		"ratio_dilution", "dilution", "serial_dilution", "mastermix", "ratio_prep", "solution_prep", "cell_seeding",
+		"plate_layout", "plate_map",
+		"schedule_calendar", "schedule", "timeline", "calendar_agenda", "calendar",
+		"timer_plan",
+		"vivarium", "animal_cohort", "vivarium_select",
+		"krt_table",
+		"antibody", "datasheet", "reagent_card",
+		"standard_curve", "dose_response", "gel_lanes", "wb_membrane", "thermocycler", "pcr", "qc_gate":
+		return true
+	default:
+		return false
+	}
+}
+
+func isShorthandRegisteredCardKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "plate", "timer", "calculator", "group_table", "param_table", "data_table", "checklist":
+		return true
+	default:
+		return false
+	}
+}
+
+func autoCardFallbackID(kind string, blockIdx int, seen map[string]bool) string {
+	frag := sanitizeIDFrag(kind)
+	if frag == "" {
+		frag = "card"
+	}
+	base := fmt.Sprintf("card-%s-%d", frag, blockIdx+1)
+	if !seen[base] {
+		return base
+	}
+	for n := 2; ; n++ {
+		cand := fmt.Sprintf("%s-%d", base, n)
+		if !seen[cand] {
+			return cand
+		}
+	}
+}
 
 // Parse reads every fenced asterlab block, validates stable IDs and plate
 // assignments, and returns the document. Plain Markdown is left untouched.
@@ -91,8 +275,9 @@ func ParseWith(source string, registry *Registry) (*Document, error) {
 
 // ParseResilient reads every fenced asterlab block without aborting on individual
 // block errors, broken inline step blocks, duplicate IDs, unclosed trailing fences,
-// or broken cross-references. Valid blocks remain in doc.Modules; failed blocks are
-// captured in doc.BlockErrors and returned as the second value.
+// or broken cross-references. Valid blocks (plus tolerated chat-card shorthand
+// blocks) remain in doc.Modules; failed blocks are captured in doc.BlockErrors
+// and returned as the second value.
 func ParseResilient(source string) (*Document, []BlockParseError) {
 	return ParseResilientWith(source, BuiltinRegistry())
 }
@@ -255,12 +440,133 @@ func parseResilientStep(body string, start, end int, registry *Registry, blockId
 	}, inlineErrs, true
 }
 
+func parseResilientCardFallback(rawBody string, start, end int, registry *Registry, blockIdx int, seen map[string]bool) (Module, bool) {
+	var data map[string]any
+	if err := yaml.Unmarshal([]byte(rawBody), &data); err != nil || len(data) == 0 {
+		return Module{}, false
+	}
+	if normalized, ok := normalizeYAMLValue(data).(map[string]any); ok {
+		data = normalized
+	}
+	kind := strings.TrimSpace(textValue(data, "kind"))
+	if kind == "" {
+		kind = strings.TrimSpace(textValue(data, "type"))
+	}
+	if kind == "" {
+		return Module{}, false
+	}
+	origID := strings.TrimSpace(textValue(data, "id"))
+	origSchema := int(numOrZero(data["schema"]))
+	schema := origSchema
+	if schema <= 0 {
+		schema = 1
+	}
+
+	if spec, registered := registry.Lookup(kind, schema); registered {
+		// Explicit registered module (with both id & schema) that failed validation
+		// must remain a strict BlockParseError so malformed scientific modules are surfaced.
+		if origID != "" && origSchema > 0 {
+			return Module{}, false
+		}
+		id := origID
+		if id == "" {
+			id = autoCardFallbackID(kind, blockIdx, seen)
+		}
+		candidate := cloneAnyMap(data)
+		candidate["kind"] = kind
+		candidate["id"] = id
+		candidate["schema"] = schema
+		if err := spec.Validate(candidate); err == nil {
+			mod := Module{
+				Kind:   kind,
+				ID:     id,
+				Schema: schema,
+				Body:   rawBody,
+				Start:  start,
+				End:    end,
+				Data:   candidate,
+			}
+			if kind == "plate" {
+				if p, pErr := plateFromData(candidate); pErr == nil {
+					mod.Plate = &p
+				}
+			}
+			return mod, true
+		}
+		// Shorthand chat-card syntax using a registered kind name (e.g. `kind: plate`
+		// with list-form `groups:` and omitted id/schema) degrades cleanly to a preview card.
+		if origID == "" && origSchema <= 0 && isShorthandRegisteredCardKind(kind) {
+			return Module{
+				Kind:        kind,
+				ID:          id,
+				Schema:      schema,
+				Body:        rawBody,
+				Start:       start,
+				End:         end,
+				Data:        candidate,
+				CardPreview: true,
+			}, true
+		}
+		return Module{}, false
+	}
+
+	if !IsChatCardKind(kind) {
+		return Module{}, false
+	}
+	id := origID
+	if id == "" {
+		id = autoCardFallbackID(kind, blockIdx, seen)
+	}
+	data["kind"] = kind
+	data["id"] = id
+	data["schema"] = schema
+	return Module{
+		Kind:        kind,
+		ID:          id,
+		Schema:      schema,
+		Body:        rawBody,
+		Start:       start,
+		End:         end,
+		Data:        data,
+		CardPreview: true,
+	}, true
+}
+
+func resolveDocumentTitle(fm EnvelopeFrontmatter, hasFM bool, bodyAfterFM string, modules []Module) string {
+	if hasFM && strings.TrimSpace(fm.Title) != "" {
+		return strings.TrimSpace(fm.Title)
+	}
+	for _, m := range modules {
+		if m.Kind == "experiment" {
+			if t := strings.TrimSpace(textValue(m.Data, "title")); t != "" {
+				return t
+			}
+		}
+	}
+	if h1 := extractFirstH1Heading(bodyAfterFM); h1 != "" {
+		return h1
+	}
+	for _, m := range modules {
+		switch strings.ToLower(strings.TrimSpace(m.Kind)) {
+		case "protocol_brief", "design_note":
+			if t := strings.TrimSpace(textValue(m.Data, "title")); t != "" {
+				return t
+			}
+		}
+	}
+	return ""
+}
+
 func parseWithMode(source string, registry *Registry, resilient bool) (*Document, []BlockParseError, error) {
 	if registry == nil {
 		registry = BuiltinRegistry()
 	}
-	doc := &Document{Source: source}
-	_, startOffset, _ := ScanFrontmatter(source)
+	fm, startOffset, hasFM := ScanFrontmatter(source)
+	doc := &Document{
+		Source:         source,
+		Frontmatter:    fm,
+		HasFrontmatter: hasFM,
+	}
 	lines := strings.SplitAfter(source[startOffset:], "\n")
 	offset := startOffset
 	inFence := false
@@ -312,6 +618,8 @@ func parseWithMode(source string, registry *Registry, resilient bool) (*Document
 				if recovered, inlineErrs, ok := parseResilientStep(rawBody, bodyStart, bodyEnd, registry, curIdx, curLine); ok {
 					doc.BlockErrors = append(doc.BlockErrors, inlineErrs...)
 					module = recovered
+				} else if cardMod, ok := parseResilientCardFallback(rawBody, bodyStart, bodyEnd, registry, curIdx, seen); ok {
+					module = cardMod
 				} else {
 					gk, gid := peekModuleHeader(rawBody)
 					doc.BlockErrors = append(doc.BlockErrors, BlockParseError{
@@ -425,6 +733,7 @@ func parseWithMode(source string, registry *Registry, resilient bool) (*Document
 			RawBody: body.String(),
 		})
 	}
+	doc.Title = resolveDocumentTitle(fm, hasFM, source[startOffset:], doc.Modules)
 	if err := validateDocumentRefs(doc.Modules); err != nil {
 		if !resilient {
 			return nil, nil, err
@@ -529,6 +838,9 @@ func validateDocumentRefs(modules []Module) error {
 		}
 	}
 	for _, module := range flat {
+		if module.CardPreview {
+			continue
+		}
 		switch module.Kind {
 		case "assay":
 			for _, ref := range stringList(module.Data, "group_refs") {
@@ -605,6 +917,9 @@ func validateTypedReferences(modules []Module) error {
 		allIDs[module.ID] = true
 	}
 	for _, module := range modules {
+		if module.CardPreview {
+			continue
+		}
 		spec, ok := specByKey[specKey(module.Kind, module.Schema)]
 		if !ok {
 			continue

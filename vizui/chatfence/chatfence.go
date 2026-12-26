@@ -574,6 +574,85 @@ func renderAsterLabFence(b *markdown.CodeBlockView, cfg Config) {
 	})
 }
 
+// RenderAsterLabModuleCard renders a parsed asterdoc chat-card preview module
+// (such as protocol_brief, mass_volume, ratio_dilution, plate_layout,
+// schedule_calendar, timer_plan, vivarium, krt_table, or antibody) inside
+// document preview surfaces using the exact same calm visual renderer as chat.
+func RenderAsterLabModuleCard(kind string, data map[string]any, cfg Config) bool {
+	k := strings.TrimSpace(kind)
+	if k == "" && data != nil {
+		if s, ok := data["kind"].(string); ok {
+			k = strings.TrimSpace(s)
+		} else if s, ok := data["type"].(string); ok {
+			k = strings.TrimSpace(s)
+		}
+	}
+	if k == "" || len(data) == 0 {
+		return false
+	}
+	tok := cfg.Tokens
+	if !tok.Text.IsSet() {
+		tok = tokens.LightTokens()
+		cfg.Tokens = tok
+	}
+	mod := asterdoc.Module{Kind: k, Data: data, CardPreview: true}
+	label := friendlyModuleKindZH(k)
+	rawTitle, _ := data["title"].(string)
+	if strings.TrimSpace(rawTitle) == "" {
+		rawTitle, _ = data["name"].(string)
+	}
+	title := sanitizeDisplayText(rawTitle)
+	if title == "" {
+		title = label
+	}
+	parsed := ParsedAsterLabFence{
+		OK:          true,
+		Kind:        k,
+		KindLabel:   label,
+		Title:       title,
+		Data:        data,
+		SummaryRows: extractModulePreviewRows(&mod),
+		ModuleCount: 1,
+	}
+	headerTitle := parsed.KindLabel
+	if parsed.Title != "" && parsed.Title != parsed.KindLabel {
+		headerTitle = parsed.KindLabel + " · " + parsed.Title
+	}
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Background(tok.Surface),
+		s.Radius(float32(tok.PanelRadius)),
+		s.BorderWidth(1),
+		s.BorderColor(tok.Line2),
+		s.Overflow(s.Clip),
+	).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Wrap(true),
+			s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+			s.Background(tok.Fill1.Alpha(0.35)),
+			s.Align(s.Center),
+			s.Gap(float32(tok.Spacing4)),
+		).Children(func() {
+			if icon := fenceIconForKind(parsed.Kind); icon != nil {
+				components.IconBoxSized(icon, tok.IconSm, tok.TextMuted)
+			}
+			ui.Text(headerTitle).Style(
+				s.FontSize(float32(tok.TextMeta)),
+				s.FontWeight(s.Medium),
+				s.TextColor(tok.Text),
+				s.Grow(1),
+				s.MinWidth(96),
+				s.SingleLine(true),
+				s.Ellipsis("…"),
+			)
+		})
+		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.Line1))
+		renderAsterLabVisualBody(tok, parsed, cfg)
+	})
+	return true
+}
+
 func renderSVGFence(b *markdown.CodeBlockView, cfg Config) {
 	tok := cfg.Tokens
 	showSource := ui.NewSignal(false)

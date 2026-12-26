@@ -462,6 +462,11 @@ func (v *Vault) inspectFileEntry(abs, rel, folder string) FileEntry {
 			fe.Status = normalizeStatus(fm.Stage)
 		}
 	}
+	if fe.Title == baseName {
+		if h1 := strings.TrimSpace(asterdoc.ExtractTitle(raw)); h1 != "" {
+			fe.Title = h1
+		}
+	}
 	if fe.Date == "" && !isTmpl {
 		meta := asterdoc.InspectExperiment(raw, nil)
 		if meta.ScheduledDate != "" {

@@ -158,6 +158,16 @@ func measureMinTokenWidth(text string, attr s.Attr) float32 {
 	return longest
 }
 
+// shouldShowTableEdgeFades determines whether left/right horizontal scroll fade
+// scrims should render. Left fade is strictly suppressed whenever the table does
+// not overflow horizontally (maxX <= 1) or is not scrolled right (scrollX <= 1).
+func shouldShowTableEdgeFades(scrollX, maxX float32) (showLeft, showRight bool) {
+	if math.IsNaN(float64(scrollX)) || math.IsNaN(float64(maxX)) || maxX <= 1 {
+		return false, false
+	}
+	return scrollX > 1, scrollX < maxX-1
+}
+
 // renderScrollableTableShell wraps a bordered table grid inside a horizontal
 // scroll container with TrackScroll-driven left/right edge fade indicators.
 // The child grid uses wrap-first, scroll-second flex sizing: columns shrink
@@ -199,9 +209,10 @@ func renderScrollableTableShell(
 					Children(buildGrid)
 			})
 
-		// Subtle left-edge fade cue when scrolled right (X > 1).
+		// Subtle left-edge fade cue strictly when overflowing AND scrolled right (X > 1).
 		ui.Show(func() bool {
-			return scrollState.MaxX() > 1 && scrollState.X() > 1
+			showLeft, _ := shouldShowTableEdgeFades(scrollState.X(), scrollState.MaxX())
+			return showLeft
 		}, func() {
 			ui.Box().
 				IgnoreInput(true).
@@ -214,13 +225,18 @@ func renderScrollableTableShell(
 					s.Width(tableFadeScrimWidth),
 				).
 				Draw(func(p *ui.Painter, b ui.Rect) {
+					showLeft, _ := shouldShowTableEdgeFades(scrollState.X(), scrollState.MaxX())
+					if !showLeft {
+						return
+					}
 					paintEdgeFadeScrim(p, b, tok.Surface, true)
 				})
 		})
 
 		// Subtle right-edge fade cue whenever content overflows horizontally.
 		ui.Show(func() bool {
-			return scrollState.MaxX() > 1 && scrollState.X() < scrollState.MaxX()-1
+			_, showRight := shouldShowTableEdgeFades(scrollState.X(), scrollState.MaxX())
+			return showRight
 		}, func() {
 			ui.Box().
 				IgnoreInput(true).
@@ -233,6 +249,10 @@ func renderScrollableTableShell(
 					s.Width(tableFadeScrimWidth),
 				).
 				Draw(func(p *ui.Painter, b ui.Rect) {
+					_, showRight := shouldShowTableEdgeFades(scrollState.X(), scrollState.MaxX())
+					if !showRight {
+						return
+					}
 					paintEdgeFadeScrim(p, b, tok.Surface, false)
 				})
 		})
