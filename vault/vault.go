@@ -59,17 +59,36 @@ type Config struct {
 	FeedbackMode        bool              `json:"feedbackMode,omitempty"`
 }
 
-// FileEntry summarizes one `.asterml` experiment or template discovered on disk.
+// IsNoteFileName reports whether name has a supported scientific notebook extension
+// (`.md` or `.asterml`, case-insensitive).
+func IsNoteFileName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return strings.HasSuffix(lower, ".md") || strings.HasSuffix(lower, ".asterml")
+}
+
+func trimNoteExt(p string) string {
+	lower := strings.ToLower(p)
+	if strings.HasSuffix(lower, ".asterml") {
+		return p[:len(p)-len(".asterml")]
+	}
+	if strings.HasSuffix(lower, ".md") {
+		return p[:len(p)-len(".md")]
+	}
+	return p
+}
+
+// FileEntry summarizes one `.md` or `.asterml` experiment or template discovered on disk.
 type FileEntry struct {
 	RelPath    string // slash-separated path relative to VaultRoot
 	AbsPath    string
-	Name       string // base filename without .asterml
+	Name       string // base filename without .md/.asterml
 	Folder     string // parent folder relpath ("" for root)
 	IsTemplate bool
 	IsAsset    bool
 	Title      string
 	Date       string  // YYYY-MM-DD (empty if unscheduled or template)
 	StartTime  string  // HH:MM (empty if all-day / untimed)
+	Duration   string  // optional document duration e.g. "14d"
 	StartHour  float32 // fractional hour for Week Calendar hourly grid (0 if untimed)
 	Status     string  // planned | in_progress | completed
 	ModTime    time.Time
@@ -280,18 +299,18 @@ func (v *Vault) SeedTemplates(seeds map[string]string) error {
 	entries, err := os.ReadDir(v.TemplatesDir())
 	if err == nil {
 		for _, e := range entries {
-			if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".asterml") {
+			if !e.IsDir() && IsNoteFileName(e.Name()) {
 				return nil
 			}
 		}
 	}
 	for name, content := range seeds {
 		fname := SanitizeFileName(name)
-		if !strings.HasSuffix(strings.ToLower(fname), ".asterml") {
+		if !IsNoteFileName(fname) {
 			fname += ".asterml"
 		}
 		target := filepath.Join(v.TemplatesDir(), fname)
-		clean, err := asterdoc.ClearExecutionDataForTemplate(content, strings.TrimSuffix(fname, ".asterml"))
+		clean, err := asterdoc.ClearExecutionDataForTemplate(content, trimNoteExt(fname))
 		if err != nil {
 			clean = content
 		}
@@ -302,7 +321,7 @@ func (v *Vault) SeedTemplates(seeds map[string]string) error {
 	return nil
 }
 
-// ScanTree reads the vault folder hierarchy and all `.asterml` file entries.
+// ScanTree reads the vault folder hierarchy and all `.md` and `.asterml` file entries.
 // `.asterlab/` is always excluded; `assets/` is placed at the bottom (or omitted when HideAssetsInTree).
 func (v *Vault) ScanTree() (*TreeNode, []FileEntry, error) {
 	rootNode := &TreeNode{
@@ -355,7 +374,7 @@ func (v *Vault) walkDir(dirNode *TreeNode, allFiles *[]FileEntry) error {
 			}
 			continue
 		}
-		if !strings.HasSuffix(strings.ToLower(name), ".asterml") {
+		if !IsNoteFileName(name) {
 			continue
 		}
 		fe := v.inspectFileEntry(abs, rel, dirNode.RelPath)
@@ -456,6 +475,7 @@ func (v *Vault) inspectFileEntry(abs, rel, folder string) FileEntry {
 		if !isTmpl {
 			fe.Date = asterdoc.NormalizeDateYMD(fm.ScheduledDate)
 			fe.StartTime = asterdoc.NormalizeStartTimeHHMM(fm.StartTime)
+			fe.Duration = strings.TrimSpace(fm.Duration)
 			fe.StartHour = asterdoc.ParseStartHour(fe.StartTime)
 		}
 		if strings.TrimSpace(fm.Stage) != "" {
@@ -587,7 +607,7 @@ func (v *Vault) SetExperimentStartTime(relPath, startTimeHHMM string) error {
 	return asterdoc.WriteFileAtomic(abs, []byte(updated))
 }
 
-// DuplicateFile creates a non-colliding copy in the same folder (`<Name> 2.asterml`),
+// DuplicateFile creates a non-colliding copy in the same folder (`<Name> 2.md` / `<Name> 2.asterml`),
 // optionally assigning a new target date (for biological repeats).
 func (v *Vault) DuplicateFile(relPath, targetDateYMD string) (FileEntry, error) {
 	abs := v.AbsPath(relPath)
@@ -596,8 +616,12 @@ func (v *Vault) DuplicateFile(relPath, targetDateYMD string) (FileEntry, error) 
 		return FileEntry{}, err
 	}
 	dirAbs := filepath.Dir(abs)
+	ext := filepath.Ext(abs)
+	if !IsNoteFileName("x" + ext) {
+		ext = ".asterml"
+	}
 	base := strings.TrimSuffix(filepath.Base(abs), filepath.Ext(abs))
-	nextAbs := v.uniqueAsterMLPath(dirAbs, base)
+	nextAbs := v.uniqueNotePath(dirAbs, base, ext)
 	newTitle := strings.TrimSuffix(filepath.Base(nextAbs), filepath.Ext(nextAbs))
 	repeatOf := strings.TrimSuffix(filepath.ToSlash(relPath), filepath.Ext(relPath))
 	src, prepErr := asterdoc.PrepareRepeatExperiment(string(rawBytes), newTitle, strings.TrimSpace(targetDateYMD), repeatOf)
@@ -631,7 +655,11 @@ func (v *Vault) SaveAsTemplate(relPath, templateName string) (FileEntry, error) 
 	if err != nil {
 		return FileEntry{}, err
 	}
-	targetAbs := v.uniqueAsterMLPath(v.TemplatesDir(), SanitizeFileName(base))
+	ext := filepath.Ext(abs)
+	if !IsNoteFileName("x" + ext) {
+		ext = ".asterml"
+	}
+	targetAbs := v.uniqueNotePath(v.TemplatesDir(), SanitizeFileName(base), ext)
 	if err := asterdoc.WriteFileAtomic(targetAbs, []byte(clean)); err != nil {
 		return FileEntry{}, err
 	}
@@ -652,8 +680,8 @@ func (v *Vault) Rename(relPath, newName string) (string, error) {
 	}
 	dir := filepath.Dir(oldAbs)
 	targetName := clean
-	if !info.IsDir() && strings.HasSuffix(strings.ToLower(oldAbs), ".asterml") && !strings.HasSuffix(strings.ToLower(clean), ".asterml") {
-		targetName += ".asterml"
+	if !info.IsDir() && IsNoteFileName(oldAbs) && !IsNoteFileName(clean) {
+		targetName += filepath.Ext(oldAbs)
 	}
 	newAbs := filepath.Join(dir, targetName)
 	if strings.EqualFold(oldAbs, newAbs) && oldAbs == newAbs {
@@ -665,7 +693,7 @@ func (v *Vault) Rename(relPath, newName string) (string, error) {
 	if err := os.Rename(oldAbs, newAbs); err != nil {
 		return "", err
 	}
-	if !info.IsDir() && strings.HasSuffix(strings.ToLower(newAbs), ".asterml") {
+	if !info.IsDir() && IsNoteFileName(newAbs) {
 		if raw, rErr := os.ReadFile(newAbs); rErr == nil {
 			titleOnly := strings.TrimSuffix(targetName, filepath.Ext(targetName))
 			fm, _, _ := asterdoc.ScanFrontmatter(string(raw))
@@ -674,7 +702,7 @@ func (v *Vault) Rename(relPath, newName string) (string, error) {
 		}
 	}
 	newRel := v.RelPath(newAbs)
-	if !info.IsDir() && strings.HasSuffix(strings.ToLower(newAbs), ".asterml") {
+	if !info.IsDir() && IsNoteFileName(newAbs) {
 		_, _ = v.RewriteWikiAndRepeatLinks(relPath, newRel)
 	}
 	_, _ = v.rewriteHomePinsPrefix(relPath, newRel)
@@ -699,10 +727,10 @@ func (v *Vault) Move(srcRel, destFolderRel string) (string, error) {
 	if srcAbs == destAbs {
 		return srcRel, nil
 	}
-	if info, err := os.Stat(srcAbs); err == nil && !info.IsDir() && strings.HasSuffix(strings.ToLower(base), ".asterml") {
+	if info, err := os.Stat(srcAbs); err == nil && !info.IsDir() && IsNoteFileName(base) {
 		if _, statErr := os.Stat(destAbs); statErr == nil {
 			stem := strings.TrimSuffix(base, filepath.Ext(base))
-			destAbs = v.uniqueAsterMLPath(destDirAbs, stem)
+			destAbs = v.uniqueNotePath(destDirAbs, stem, filepath.Ext(base))
 		}
 	} else if _, statErr := os.Stat(destAbs); statErr == nil {
 		return "", fmt.Errorf("目标目录已存在同名项 %q", base)
@@ -711,7 +739,7 @@ func (v *Vault) Move(srcRel, destFolderRel string) (string, error) {
 		return "", err
 	}
 	newRel := v.RelPath(destAbs)
-	if info, stErr := os.Stat(destAbs); stErr == nil && !info.IsDir() && strings.HasSuffix(strings.ToLower(destAbs), ".asterml") {
+	if info, stErr := os.Stat(destAbs); stErr == nil && !info.IsDir() && IsNoteFileName(destAbs) {
 		_, _ = v.RewriteWikiAndRepeatLinks(srcRel, newRel)
 	}
 	_, _ = v.rewriteHomePinsPrefix(srcRel, newRel)
@@ -920,16 +948,23 @@ func (v *Vault) UpdateFileDate(relPath, dateYMD string) error {
 }
 
 func (v *Vault) uniqueAsterMLPath(dirAbs, baseStem string) string {
+	return v.uniqueNotePath(dirAbs, baseStem, ".asterml")
+}
+
+func (v *Vault) uniqueNotePath(dirAbs, baseStem, ext string) string {
 	stem := SanitizeFileName(baseStem)
 	if stem == "" {
 		stem = "未命名实验"
 	}
-	cand := filepath.Join(dirAbs, stem+".asterml")
+	if !IsNoteFileName("x" + ext) {
+		ext = ".asterml"
+	}
+	cand := filepath.Join(dirAbs, stem+ext)
 	if _, err := os.Stat(cand); os.IsNotExist(err) {
 		return cand
 	}
 	for n := 2; ; n++ {
-		c := filepath.Join(dirAbs, stem+" "+strconv.Itoa(n)+".asterml")
+		c := filepath.Join(dirAbs, stem+" "+strconv.Itoa(n)+ext)
 		if _, err := os.Stat(c); os.IsNotExist(err) {
 			return c
 		}

@@ -1,6 +1,7 @@
 package asterdoc
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -32,6 +33,7 @@ type EnvelopeFrontmatter struct {
 	Title         string        `yaml:"title,omitempty" json:"title,omitempty"`
 	ScheduledDate string        `yaml:"scheduled_date,omitempty" json:"scheduled_date,omitempty"`
 	StartTime     string        `yaml:"start_time,omitempty" json:"start_time,omitempty"`
+	Duration      string        `yaml:"duration,omitempty" json:"duration,omitempty"`
 	Stage         string        `yaml:"stage,omitempty" json:"stage,omitempty"`
 	Tags          []string      `yaml:"tags,omitempty" json:"tags,omitempty"`
 	RepeatOf      string        `yaml:"repeat_of,omitempty" json:"repeat_of,omitempty"`
@@ -122,7 +124,7 @@ func ScanFrontmatter(raw string) (EnvelopeFrontmatter, int, bool) {
 		return EnvelopeFrontmatter{}, 0, false
 	}
 	hasKnown := false
-	for _, k := range []string{"asterml", "id", "title", "date", "scheduled_date", "status", "stage", "repeat_of", "plan_snapshot", "seal"} {
+	for _, k := range []string{"asterml", "id", "title", "date", "scheduled_date", "start_time", "duration", "status", "stage", "repeat_of", "plan_snapshot", "seal"} {
 		if _, ok := m[k]; ok {
 			hasKnown = true
 			break
@@ -134,13 +136,16 @@ func ScanFrontmatter(raw string) (EnvelopeFrontmatter, int, bool) {
 	if err := yaml.Unmarshal([]byte(yamlBuf.String()), &fm); err != nil {
 		return EnvelopeFrontmatter{}, 0, false
 	}
-	if rawDate, ok := m["scheduled_date"]; ok {
+	if rawDate, ok := m["scheduled_date"]; ok && rawDate != nil {
 		fm.ScheduledDate = NormalizeDateYMD(formatYAMLDateValue(rawDate))
-	} else if rawDate, ok := m["date"]; ok {
+	} else if rawDate, ok := m["date"]; ok && rawDate != nil {
 		fm.ScheduledDate = NormalizeDateYMD(formatYAMLDateValue(rawDate))
 	}
-	if rawST, ok := m["start_time"]; ok {
+	if rawST, ok := m["start_time"]; ok && rawST != nil {
 		fm.StartTime = NormalizeStartTimeHHMM(fmt.Sprint(rawST))
+	}
+	if rawDur, ok := m["duration"]; ok && rawDur != nil {
+		fm.Duration = strings.TrimSpace(fmt.Sprint(rawDur))
 	}
 	if fm.Stage == "" {
 		if st, ok := m["status"].(string); ok {
@@ -184,6 +189,224 @@ func ParseStartHour(raw string) float32 {
 		return 0
 	}
 	return float32(h) + float32(m)/60.0
+}
+
+// ScheduleFrontmatterPatch specifies atomic updates to document-level schedule
+// fields in YAML frontmatter without clobbering any other frontmatter keys or body bytes.
+// When Set* is true and the corresponding string is empty, that key is removed.
+type ScheduleFrontmatterPatch struct {
+	SetDate      bool
+	Date         string
+	SetStartTime bool
+	StartTime    string
+	SetDuration  bool
+	Duration     string
+}
+
+// PatchFrontmatterSchedule surgically updates/adds/clears `date` (or existing `scheduled_date`),
+// `start_time`, and `duration` in YAML frontmatter while preserving all other frontmatter keys,
+// ordering, and untouched body bytes.
+func PatchFrontmatterSchedule(raw string, patch ScheduleFrontmatterPatch) string {
+	if !patch.SetDate && !patch.SetStartTime && !patch.SetDuration {
+		return raw
+	}
+	bom := ""
+	work := raw
+	if strings.HasPrefix(work, "\ufeff") {
+		bom = "\ufeff"
+		work = work[len("\ufeff"):]
+	}
+
+	yamlText, fmEnd, eol, hasFM := scanRawFrontmatterBlock(work)
+	if eol == "" {
+		if strings.Contains(work, "\r\n") {
+			eol = "\r\n"
+		} else {
+			eol = "\n"
+		}
+	}
+
+	var docNode yaml.Node
+	var mapNode *yaml.Node
+	if hasFM {
+		if err := yaml.Unmarshal([]byte(yamlText), &docNode); err == nil &&
+			docNode.Kind == yaml.DocumentNode && len(docNode.Content) > 0 &&
+			docNode.Content[0].Kind == yaml.MappingNode {
+			mapNode = docNode.Content[0]
+		}
+	}
+	if mapNode == nil {
+		mapNode = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	}
+
+	if patch.SetDate {
+		norm := NormalizeDateYMD(patch.Date)
+		if norm == "" {
+			deleteYAMLMappingKey(mapNode, "date")
+			deleteYAMLMappingKey(mapNode, "scheduled_date")
+		} else {
+			if hasYAMLMappingKey(mapNode, "scheduled_date") {
+				setYAMLMappingScalar(mapNode, "scheduled_date", norm, yaml.DoubleQuotedStyle)
+				deleteYAMLMappingKey(mapNode, "date")
+			} else {
+				setYAMLMappingScalar(mapNode, "date", norm, 0)
+			}
+		}
+	}
+	if patch.SetStartTime {
+		norm := NormalizeStartTimeHHMM(patch.StartTime)
+		if norm == "" {
+			deleteYAMLMappingKey(mapNode, "start_time")
+		} else {
+			setYAMLMappingScalar(mapNode, "start_time", norm, yaml.DoubleQuotedStyle)
+		}
+	}
+	if patch.SetDuration {
+		dur := strings.TrimSpace(patch.Duration)
+		if dur == "" {
+			deleteYAMLMappingKey(mapNode, "duration")
+		} else {
+			setYAMLMappingScalar(mapNode, "duration", dur, 0)
+		}
+	}
+
+	if len(mapNode.Content) == 0 {
+		if !hasFM {
+			return raw
+		}
+		return bom + strings.TrimLeft(work[fmEnd:], "\r\n")
+	}
+
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(mapNode); err != nil {
+		return raw
+	}
+	_ = enc.Close()
+
+	encoded := strings.TrimRight(strings.ReplaceAll(buf.String(), "\r\n", "\n"), "\n")
+	if eol == "\r\n" {
+		encoded = strings.ReplaceAll(encoded, "\n", "\r\n")
+	}
+	if hasFM {
+		return bom + "---" + eol + encoded + eol + "---" + eol + work[fmEnd:]
+	}
+	body := strings.TrimLeft(work, "\r\n")
+	if body == "" {
+		return bom + "---" + eol + encoded + eol + "---" + eol
+	}
+	return bom + "---" + eol + encoded + eol + "---" + eol + eol + body
+}
+
+// SetFrontmatterSchedule updates `date`, `start_time`, and/or `duration` in YAML frontmatter
+// without clobbering any other frontmatter fields or body bytes.
+// Passing "" leaves a field untouched; passing "-" explicitly clears that field.
+func SetFrontmatterSchedule(raw, dateYMD, startTime, duration string) string {
+	var p ScheduleFrontmatterPatch
+	if d := strings.TrimSpace(dateYMD); d != "" {
+		p.SetDate = true
+		if d != "-" {
+			p.Date = d
+		}
+	}
+	if st := strings.TrimSpace(startTime); st != "" {
+		p.SetStartTime = true
+		if st != "-" {
+			p.StartTime = st
+		}
+	}
+	if dur := strings.TrimSpace(duration); dur != "" {
+		p.SetDuration = true
+		if dur != "-" {
+			p.Duration = dur
+		}
+	}
+	return PatchFrontmatterSchedule(raw, p)
+}
+
+// ClearFrontmatterStartTime removes `start_time` from YAML frontmatter without altering other fields.
+func ClearFrontmatterStartTime(raw string) string {
+	return PatchFrontmatterSchedule(raw, ScheduleFrontmatterPatch{SetStartTime: true, StartTime: ""})
+}
+
+func scanRawFrontmatterBlock(work string) (yamlText string, fmEnd int, eol string, ok bool) {
+	lines := strings.SplitAfter(work, "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
+		return "", 0, "", false
+	}
+	if strings.HasSuffix(lines[0], "\r\n") {
+		eol = "\r\n"
+	} else {
+		eol = "\n"
+	}
+	var yamlBuf strings.Builder
+	offset := len(lines[0])
+	closed := false
+	for i := 1; i < len(lines); i++ {
+		line := lines[i]
+		tr := strings.TrimSpace(line)
+		offset += len(line)
+		if tr == "---" || tr == "..." {
+			closed = true
+			break
+		}
+		if strings.HasPrefix(tr, "```") {
+			return "", 0, "", false
+		}
+		yamlBuf.WriteString(line)
+	}
+	if !closed {
+		return "", 0, "", false
+	}
+	var m map[string]any
+	if err := yaml.Unmarshal([]byte(yamlBuf.String()), &m); err != nil || len(m) == 0 {
+		return "", 0, "", false
+	}
+	return yamlBuf.String(), offset, eol, true
+}
+
+func hasYAMLMappingKey(m *yaml.Node, key string) bool {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return true
+		}
+	}
+	return false
+}
+
+func setYAMLMappingScalar(m *yaml.Node, key, val string, style yaml.Style) {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			m.Content[i+1].Kind = yaml.ScalarNode
+			m.Content[i+1].Tag = "!!str"
+			m.Content[i+1].Value = val
+			m.Content[i+1].Style = style
+			return
+		}
+	}
+	m.Content = append(m.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: val, Style: style},
+	)
+}
+
+func deleteYAMLMappingKey(m *yaml.Node, key string) {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			m.Content = append(m.Content[:i], m.Content[i+2:]...)
+			return
+		}
+	}
 }
 
 func formatYAMLDateValue(v any) string {

@@ -2458,19 +2458,27 @@ func localizeKRTCategoryZH(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "antibody", "antibodies", "抗体":
 		return "抗体"
-	case "reagent", "chemical", "chemicals", "化学试剂", "试剂":
+	case "material", "materials", "biomaterial", "biomaterials", "hydrogel", "scaffold", "polymer", "材料":
+		return "材料"
+	case "reagent", "reagents", "chemical", "chemicals", "chemicals & reagents", "chemical_reagent", "buffer", "drug", "solvent", "化学试剂", "试剂", "化学与试剂", "试剂与材料":
 		return "化学试剂"
-	case "kit", "assay_kit", "commercial_assay", "商业试剂盒":
+	case "kit", "assay", "assays", "assay_kit", "commercial_assay", "commercial assays", "consumable", "consumables", "商业试剂盒", "试剂盒/耗材":
 		return "商业试剂盒"
-	case "organism", "animal", "cell_line", "experimental_model", "实验模型":
+	case "organism", "animal", "cell", "cell_line", "biosample", "model", "models", "experimental_model", "experimental models", "实验模型":
 		return "实验模型"
-	case "software", "algorithm", "软件与算法":
+	case "software", "algorithm", "instrument", "equipment", "software & instruments", "软件与算法", "软件与仪器":
 		return "软件与算法"
 	case "oligo", "primer", "oligonucleotide", "引物与探针":
 		return "引物与探针"
+	case "", "other", "unknown":
+		return "其他资源"
 	default:
 		if t := sanitizeDisplayText(raw); t != "" {
-			return t
+			for _, r := range t {
+				if r >= 0x4E00 && r <= 0x9FFF {
+					return t
+				}
+			}
 		}
 		return "其他资源"
 	}

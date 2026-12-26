@@ -30,6 +30,7 @@ type ActionKind string
 const (
 	ActionUnspecified ActionKind = ""
 	ActionActive      ActionKind = "active"
+	ActionHandsOn     ActionKind = "hands_on"
 	ActionWait        ActionKind = "wait"
 )
 
@@ -53,20 +54,31 @@ const (
 	StepSkipped    StepStatus = "skipped"
 )
 
-// StepNode represents one unified executable step in an `.asterml` document,
-// derived either from the orthogonal heading syntax (`#@ 主步骤` / `##@ 子步骤`)
-// or from a legacy fenced `step@1` YAML module.
+// StepNode represents one unified executable step in an `.md` or `.asterml` document,
+// derived from the primary paired `<step ...>...</step>` syntax, or legacy explicit
+// `#@` / `<!-- aster:step -->` headings and fenced `step@1` YAML modules.
 type StepNode struct {
 	ID             string      `json:"id"`
 	Anchor         string      `json:"anchor,omitempty"`
 	Title          string      `json:"title"`
 	Number         string      `json:"number"` // Hierarchical display number: "1", "1.1", "2"
-	Level          int         `json:"level"`  // Step syntax depth (1 for `#@`, 2 for `##@`, etc.)
+	Level          int         `json:"level"`  // Step syntax depth (1 for `<step>`/`#@`, 2 for `##@`, etc.)
 	Depth          int         `json:"depth"`  // 0 = root mainline step, 1 = child substep, ...
 	ParentID       string      `json:"parentId,omitempty"`
-	SourceKind     string      `json:"sourceKind"` // "heading" | "module"
-	HeadingSyntax  string      `json:"headingSyntax,omitempty"` // "legacy" | "comment" | "inferred"
+	SourceKind     string      `json:"sourceKind"`              // "step_tag" | "heading" | "module"
+	HeadingSyntax  string      `json:"headingSyntax,omitempty"` // "step_tag" | "legacy" | "comment"
 	RoleProb       float64     `json:"roleProb,omitempty"`
+	IsStepTag      bool        `json:"isStepTag,omitempty"`
+	OpenTagStart   int         `json:"openTagStart,omitempty"`
+	OpenTagEnd     int         `json:"openTagEnd,omitempty"`
+	CloseTagStart  int         `json:"closeTagStart,omitempty"`
+	CloseTagEnd    int         `json:"closeTagEnd,omitempty"`
+	DateYMD        string      `json:"dateYMD,omitempty"`
+	Duration       string      `json:"duration,omitempty"`
+	DurationMin    int         `json:"durationMin,omitempty"`
+	HasDuration    bool        `json:"hasDuration,omitempty"`
+	Mode           ActionKind  `json:"mode,omitempty"`
+	DayInherited   bool        `json:"dayInherited,omitempty"`
 	Optional       bool        `json:"optional,omitempty"`
 	ActionKind     ActionKind  `json:"actionKind,omitempty"`
 	Status         StepStatus  `json:"status,omitempty"`
@@ -75,8 +87,8 @@ type StepNode struct {
 	WindowSpec     string      `json:"windowSpec,omitempty"`
 	DayOffset      *int        `json:"dayOffset,omitempty"`
 	Line           int         `json:"line"`      // 1-based line number
-	LineStart      int         `json:"lineStart"` // Exact byte start of heading/fence
-	LineEnd        int         `json:"lineEnd"`   // Exact byte end of heading line
+	LineStart      int         `json:"lineStart"` // Exact byte start of tag/heading/fence
+	LineEnd        int         `json:"lineEnd"`   // Exact byte end of opening tag/heading line
 	ScopeEnd       int         `json:"scopeEnd"`  // Exact byte end of this step's owned scope
 	OwnChecksDone  int         `json:"ownChecksDone"`
 	OwnChecksTotal int         `json:"ownChecksTotal"`
@@ -149,7 +161,9 @@ var (
 	reStepTaskLine          = regexp.MustCompile(`^[ \t]*[-*+][ \t]+\[([ xX])\][ \t]*(.*)$`)
 	reStepBulletLine        = regexp.MustCompile(`^[ \t]*[-*+][ \t]+(.+)$`)
 	reStepOrderedLine       = regexp.MustCompile(`^[ \t]*\d+[.)][ \t]+(.+)$`)
-	reLeadingStepNumber     = regexp.MustCompile(`^\d+(?:\.\d+)*[\.、\s]+`)
+	reLeadingStepNumPunct   = regexp.MustCompile(`^(?:\d+(?:\.\d+)*[.、:：)）][ \t]*|[一二三四五六七八九十]+[、.：:][ \t]*|(?:步骤[ \t]*[\d一二三四五六七八九十]+|(?i)step[ \t]*\d+)[.、:：\s]+)`)
+	reLeadingStepNumSpaced  = regexp.MustCompile(`^\d+[ \t]+`)
+	reLeadingUnitAfterNum   = regexp.MustCompile(`(?i)^(?:nm|um|μm|mm|cm|ml|ul|μl|l|mg|ug|μg|g|kg|min|mins|h|hr|hrs|s|sec|secs|d|days?|°c|℃|%|rpm|v|ma|kda|bp|kb|m|mm|μm|nm|x|×|次|倍|孔)(?:[\s/·,，。()（）]|$)`)
 )
 
 // ParseHeadingMetaComment locates a trailing `<!-- aster:step ... -->` or
@@ -247,17 +261,23 @@ func applyStepAttrTokens(out *ParsedHeadingStep, attrContent string) {
 }
 
 // LeadingStepNumberPrefixLen returns the byte length of a redundant leading
-// numeric prefix such as "1. ", "01 ", or "1.1 " at the start of a step title
-// (while preserving the entire title if stripping would leave it empty).
+// numeric or Chinese numbering prefix such as "1. ", "01 ", "1.1 ", "一、", or "步骤 1："
+// at the start of a step title (preserving scientific quantities like "405 nm 光交联"
+// and preserving the entire title if stripping would leave it empty).
 func LeadingStepNumberPrefixLen(title string) int {
-	loc := reLeadingStepNumber.FindStringIndex(title)
-	if loc == nil || loc[0] != 0 || loc[1] >= len(strings.TrimSpace(title)) {
-		return 0
+	trimmedLen := len(strings.TrimSpace(title))
+	if loc := reLeadingStepNumPunct.FindStringIndex(title); loc != nil && loc[0] == 0 && loc[1] < trimmedLen {
+		return loc[1]
 	}
-	return loc[1]
+	if loc := reLeadingStepNumSpaced.FindStringIndex(title); loc != nil && loc[0] == 0 && loc[1] < trimmedLen {
+		if !reLeadingUnitAfterNum.MatchString(title[loc[1]:]) {
+			return loc[1]
+		}
+	}
+	return 0
 }
 
-// StripLeadingStepNumber removes redundant numeric prefixes like "1. " or "01 "
+// StripLeadingStepNumber removes redundant numeric/Chinese prefixes like "1. ", "01 ", or "一、"
 // for display in step pills and outlines without mutating document source.
 func StripLeadingStepNumber(title string) string {
 	n := LeadingStepNumberPrefixLen(title)
@@ -407,13 +427,32 @@ func FormatStandardHeadingSection(level int, title string) string {
 	return strings.Repeat("#", level) + " " + StripHeadingAsterComment(title) + " <!-- aster:section -->"
 }
 
-// ToggleHeadingRoleCommentInSource explicitly marks the standard Markdown heading
-// at lineStart as `<!-- aster:step -->` (asStep=true) or `<!-- aster:section -->`
-// (asStep=false), preserving any existing step attributes when switching to step.
+// ToggleHeadingRoleCommentInSource promotes a plain Markdown heading section at lineStart
+// into a paired `<step>...</step>` block (asStep=true), or unwraps a `<step>` block /
+// strips legacy `<!-- aster:step -->` comments back to a plain heading (asStep=false).
 func ToggleHeadingRoleCommentInSource(source string, lineStart int, asStep bool) (string, error) {
 	if lineStart < 0 || lineStart >= len(source) {
 		return source, fmt.Errorf("invalid lineStart %d", lineStart)
 	}
+	doc, _ := ParseResilient(source)
+	tree := ParseStepTree(source, doc)
+
+	// If lineStart is on or inside an explicit <step> block, handle directly.
+	var stepTagOwner *StepNode
+	if tree != nil {
+		if sn := tree.ByLineStart[lineStart]; sn != nil && sn.IsStepTag {
+			stepTagOwner = sn
+		} else if ow := StepOwnerAtOffset(tree, lineStart); ow != nil && ow.IsStepTag {
+			stepTagOwner = ow
+		}
+	}
+	if stepTagOwner != nil {
+		if !asStep {
+			return UnwrapStepInSource(source, stepTagOwner.ID)
+		}
+		return source, nil
+	}
+
 	relEnd := strings.IndexByte(source[lineStart:], '\n')
 	lineEnd := len(source)
 	eol := ""
@@ -435,15 +474,15 @@ func ToggleHeadingRoleCommentInSource(source string, lineStart int, asStep bool)
 		return source, fmt.Errorf("line is not a markdown heading")
 	}
 	level := pm[3] - pm[2]
-	if level < 1 || level > 3 {
-		return source, fmt.Errorf("only # / ## / ### headings support role toggle")
+	if level < 1 || level > 6 {
+		return source, fmt.Errorf("invalid heading level %d", level)
 	}
 	rawStart, _, wasStep, wasSec, attrs := ParseHeadingMetaComment(rawLine)
 	base := rawLine
 	if (wasStep || wasSec) && rawStart >= 0 {
 		base = strings.TrimRight(rawLine[:rawStart], " \t")
 	}
-	// Also check if the immediately following line is a standalone aster comment.
+	// Check if the immediately following line is a standalone aster comment.
 	nextLineStart := lineEnd + len(eol)
 	nextLineEnd := nextLineStart
 	nextLineIsComm := false
@@ -464,28 +503,84 @@ func ToggleHeadingRoleCommentInSource(source string, lineStart int, asStep bool)
 		}
 	}
 
-	var keptAttrs string
-	if wasStep {
-		keptAttrs = strings.TrimSpace(attrs)
-	} else if nextLineIsComm && nextIsStep {
-		keptAttrs = strings.TrimSpace(nextAttrs)
-	}
-
-	var nextLine string
-	if asStep {
-		if keptAttrs != "" {
-			nextLine = base + " <!-- aster:step " + keptAttrs + " -->"
-		} else {
-			nextLine = base + " <!-- aster:step -->"
+	// Demote to plain Markdown heading (zero comment clutter since heading-kb is retired).
+	if !asStep {
+		if nextLineIsComm {
+			return source[:lineStart] + base + eol + source[nextLineEnd:], nil
 		}
-	} else {
-		nextLine = base + " <!-- aster:section -->"
+		return source[:lineStart] + base + eol + source[lineEnd+len(eol):], nil
 	}
 
+	// Clean any legacy comment on/below the heading first, then wrap the heading's section in <step>...</step>.
+	cleanedSrc := source
 	if nextLineIsComm {
-		return source[:lineStart] + nextLine + eol + source[nextLineEnd:], nil
+		cleanedSrc = source[:lineStart] + base + eol + source[nextLineEnd:]
+	} else if base != rawLine {
+		cleanedSrc = source[:lineStart] + base + eol + source[lineEnd+len(eol):]
 	}
-	return source[:lineStart] + nextLine + eol + source[lineEnd+len(eol):], nil
+
+	// Preserve any legacy step attributes if migrating an existing `<!-- aster:step ... -->` heading.
+	var stepAttrs StepTagAttrs
+	kept := ""
+	if wasStep {
+		kept = strings.TrimSpace(attrs)
+	} else if nextLineIsComm && nextIsStep {
+		kept = strings.TrimSpace(nextAttrs)
+	}
+	if kept != "" {
+		var tmp ParsedHeadingStep
+		applyStepAttrTokens(&tmp, kept)
+		stepAttrs.ID = tmp.Anchor
+		stepAttrs.Day = tmp.DayOffset
+		stepAttrs.At = tmp.FixedTimeHHMM
+		if tmp.ActionKind == ActionWait {
+			stepAttrs.Mode = ActionWait
+		} else if tmp.ActionKind == ActionActive {
+			stepAttrs.Mode = ActionHandsOn
+		}
+		stepAttrs.Status = tmp.Status
+	}
+
+	sectionEnd := findHeadingSectionEnd(cleanedSrc, lineStart, level)
+	return WrapRangeAsStepInSource(cleanedSrc, lineStart, sectionEnd, stepAttrs)
+}
+
+func findHeadingSectionEnd(source string, headingStart, headingLevel int) int {
+	rest := source[headingStart:]
+	lines := strings.SplitAfter(rest, "\n")
+	if len(lines) <= 1 {
+		return len(source)
+	}
+	off := headingStart + len(lines[0])
+	inFence := false
+	fenceTicks := 0
+	for i := 1; i < len(lines); i++ {
+		lt := strings.TrimRight(lines[i], "\r\n")
+		tr := strings.TrimSpace(lt)
+		if !inFence {
+			if tk := countLeadingBackticks(tr); tk >= 3 {
+				inFence = true
+				fenceTicks = tk
+				off += len(lines[i])
+				continue
+			}
+			if reThematicBreakLine.MatchString(lt) ||
+				reStepOpenTagLine.MatchString(lt) ||
+				reStepSingleLine.MatchString(lt) ||
+				reStepCloseTagLine.MatchString(lt) ||
+				reHeadingStepPrefix.MatchString(lt) {
+				return off
+			}
+			if pm := rePlainHeadingLine.FindStringSubmatch(lt); pm != nil && len(pm[1]) <= headingLevel {
+				return off
+			}
+		} else if isClosingBacktickFence(tr, fenceTicks) {
+			inFence = false
+			fenceTicks = 0
+		}
+		off += len(lines[i])
+	}
+	return len(source)
 }
 
 // StepOwnerAtOffset returns the innermost StepNode whose scope contains byteOffset, or nil.
@@ -495,7 +590,7 @@ func StepOwnerAtOffset(tree *StepTree, byteOffset int) *StepNode {
 	}
 	var owner *StepNode
 	for _, nd := range tree.Flat {
-		if nd.SourceKind != "heading" {
+		if nd.SourceKind == "module" {
 			continue
 		}
 		if byteOffset >= nd.LineStart && byteOffset < nd.ScopeEnd {
@@ -507,22 +602,22 @@ func StepOwnerAtOffset(tree *StepTree, byteOffset int) *StepNode {
 	return owner
 }
 
-// ParseStepTree builds the unified nested StepTree for source & doc.
-// Orthogonal Grammar Rules:
-//  1. Step hierarchy (`#@ ` = mainline step, `##@ ` = substep) is completely decoupled from
-//     plain Markdown chapter headings (`#`, `##`, `###`). Monotonic step stack assigns
-//     document-wide continuous numbering (`1`, `1.1`, `1.2`, `2`).
-//  2. Any plain Markdown heading (`# .. ######`) OR thematic break (`---`) unambiguously
-//     closes all currently open steps and returns to normal prose.
-//  3. Plain unordered/ordered lists and embedded modules inside a step's scope form one
-//     continuous ordered StepNode.Items flow (never broken when a component sits between lists).
+// ParseStepTree builds the unified StepTree for source & doc.
+// Step Grammar Rules (v2 pure-Markdown):
+//  1. Primary syntax: paired `<step ...>...</step>` blocks (single-level; supports arbitrary
+//     blank lines, headings, checklists, GFM tables, images, and ```asterlab modules inside).
+//  2. Plain Markdown headings (`# / ## / ### / ####`) outside `<step>` are NEVER heuristically
+//     guessed as steps — they always remain pure document outline sections.
+//  3. Legacy backward compatibility is preserved ONLY for explicit step constructs:
+//     `#@` / `##@` heading lines, explicit `<!-- aster:step ... -->` heading comments,
+//     and fenced ```asterlab `kind: step` blocks.
 func ParseStepTree(source string, doc *Document) *StepTree {
 	return ParseStepTreeExcludingLine(source, doc, -1)
 }
 
-// ParseStepTreeExcludingLine builds the unified nested StepTree like ParseStepTree, except when
-// activeByteOffset >= 0, the currently edited line is ignored for heading-step transitions and
-// heading/divider closures so mid-typing/IME composition (e.g. `#@ ...`) never splits an open editor.
+// ParseStepTreeExcludingLine builds the unified StepTree like ParseStepTree, except when
+// activeByteOffset >= 0, the currently edited line is ignored for legacy heading-step
+// transitions and heading/divider closures so mid-typing/IME composition never splits an editor.
 func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset int) *StepTree {
 	tree := &StepTree{
 		ByID:        map[string]*StepNode{},
@@ -534,9 +629,17 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 	if source == "" && doc != nil {
 		source = doc.Source
 	}
-	_, bodyStart, _ := ScanFrontmatter(source)
+	fm, bodyStart, _ := ScanFrontmatter(source)
 	if bodyStart > len(source) {
 		bodyStart = len(source)
+	}
+	var docBaseDateUTC time.Time
+	hasDocBaseDate := false
+	if normBase := NormalizeDateYMD(fm.ScheduledDate); normBase != "" {
+		if parsed, err := time.Parse("2006-01-02", normBase); err == nil {
+			docBaseDateUTC = time.Date(parsed.Year(), parsed.Month(), parsed.Day(), 0, 0, 0, 0, time.UTC)
+			hasDocBaseDate = true
+		}
 	}
 
 	type fencedMod struct {
@@ -555,20 +658,12 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 		}
 	}
 
-	// Step-only monotonic stack (decoupled from plain Markdown heading levels for legacy #@,
-	// level-scoped for standard Markdown # / ## / ###).
 	type stepFrame struct {
 		level    int
 		isLegacy bool
 		node     *StepNode
 	}
-	type chapterHeadingFrame struct {
-		level  int
-		title  string
-		isStep bool
-	}
 	var stack []stepFrame
-	var chapterStack []chapterHeadingFrame
 	usedIDs := map[string]bool{}
 	allocID := func(preferred, fallback string) string {
 		cand := strings.TrimSpace(preferred)
@@ -632,21 +727,6 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 				top.node.ScopeEnd = closeByteOffset
 			}
 		}
-	}
-	pushChapterHeading := func(lvl int, title string, isStep bool) {
-		clean := StripHeadingAsterComment(title)
-		for len(chapterStack) > 0 && chapterStack[len(chapterStack)-1].level >= lvl {
-			chapterStack = chapterStack[:len(chapterStack)-1]
-		}
-		chapterStack = append(chapterStack, chapterHeadingFrame{level: lvl, title: clean, isStep: isStep})
-	}
-	enclosingParent := func(lvl int) (string, bool) {
-		for i := len(chapterStack) - 1; i >= 0; i-- {
-			if chapterStack[i].level < lvl {
-				return chapterStack[i].title, chapterStack[i].isStep
-			}
-		}
-		return "", false
 	}
 	currentStep := func() *StepNode {
 		if len(stack) == 0 {
@@ -719,90 +799,70 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 		}
 	}
 
-	body := source[bodyStart:]
-	lines := strings.SplitAfter(body, "\n")
-	// Pre-scan to detect sole H1 document title (skipped from automatic step classification).
-	plainH1Count := 0
-	{
-		sFence := false
-		sTicks := 0
-		for _, rl := range lines {
-			lt := strings.TrimRight(rl, "\r\n")
-			tr := strings.TrimSpace(lt)
-			if !sFence {
-				if tk := countLeadingBackticks(tr); tk >= 3 {
-					sFence = true
-					sTicks = tk
-					continue
-				}
-			} else {
-				if isClosingBacktickFence(tr, sTicks) {
-					sFence = false
-					sTicks = 0
-				}
-				continue
-			}
-			if reHeadingStepPrefix.MatchString(lt) {
-				continue
-			}
-			if pm := rePlainHeadingLine.FindStringSubmatch(lt); pm != nil && len(pm[1]) == 1 {
-				plainH1Count++
-			}
+	var prevStepTagDay *int
+	resolveStepTagDay := func(explicitDay *int, dateYMD string) (*int, bool) {
+		if explicitDay != nil {
+			d := *explicitDay
+			prevStepTagDay = &d
+			return &d, false
 		}
-	}
-	hasSoleH1 := plainH1Count == 1
-	bodyTotalLen := len(body)
-	if bodyTotalLen <= 0 {
-		bodyTotalLen = 1
-	}
-	extractHeadingBody := func(startIdx int, ownLevel int, includeSubHeadings bool) string {
-		var sb strings.Builder
-		sFence := false
-		sTicks := 0
-		for j := startIdx; j < len(lines); j++ {
-			lt := strings.TrimRight(lines[j], "\r\n")
-			tr := strings.TrimSpace(lt)
-			if !sFence {
-				if tk := countLeadingBackticks(tr); tk >= 3 {
-					sFence = true
-					sTicks = tk
-					sb.WriteString(lines[j])
-					continue
+		if dateYMD != "" {
+			if hasDocBaseDate {
+				if parsed, err := time.Parse("2006-01-02", dateYMD); err == nil {
+					stepUTC := time.Date(parsed.Year(), parsed.Month(), parsed.Day(), 0, 0, 0, 0, time.UTC)
+					diff := int(stepUTC.Sub(docBaseDateUTC).Hours() / 24)
+					prevStepTagDay = &diff
+					return &diff, false
 				}
-				if reThematicBreakLine.MatchString(lt) {
-					break
-				}
-				if reHeadingStepPrefix.MatchString(lt) {
-					if !includeSubHeadings {
-						break
-					}
-					if hs, ok := ParseHeadingStepLine(lt); ok && hs.Level <= ownLevel {
-						break
-					}
-					continue
-				}
-				if pm := rePlainHeadingLine.FindStringSubmatch(lt); pm != nil {
-					if !includeSubHeadings || len(pm[1]) <= ownLevel {
-						break
-					}
-					continue
-				}
-			} else if isClosingBacktickFence(tr, sTicks) {
-				sFence = false
-				sTicks = 0
 			}
-			sb.WriteString(lines[j])
+			return nil, false
 		}
-		return sb.String()
+		if prevStepTagDay != nil {
+			d := *prevStepTagDay
+			return &d, true
+		}
+		if hasDocBaseDate {
+			d := 0
+			prevStepTagDay = &d
+			return &d, true
+		}
+		return nil, false
 	}
 
-	off := bodyStart
-	lineNum := 1 + strings.Count(source[:bodyStart], "\n")
-	inFence := false
-	fenceTicks := 0
-	fmTitle := ""
-	if fm, _, _ := ScanFrontmatter(source); fm.Title != "" {
-		fmTitle = strings.TrimSpace(fm.Title)
+	collectStepLineItem := func(nd *StepNode, lineText string, lineNo, lineOff int) {
+		if nd == nil {
+			return
+		}
+		if tm := reStepTaskLine.FindStringSubmatch(lineText); tm != nil {
+			checked := tm[1] != " "
+			nd.OwnChecksTotal++
+			if checked {
+				nd.OwnChecksDone++
+			}
+			nd.Items = append(nd.Items, StepItem{
+				Kind:        "action",
+				Text:        strings.TrimSpace(tm[2]),
+				HasCheckbox: true,
+				Checked:     checked,
+				Line:        lineNo,
+				ByteOffset:  lineOff,
+			})
+		} else if bm := reStepBulletLine.FindStringSubmatch(lineText); bm != nil {
+			nd.Items = append(nd.Items, StepItem{
+				Kind:       "action",
+				Text:       strings.TrimSpace(bm[1]),
+				Line:       lineNo,
+				ByteOffset: lineOff,
+			})
+		} else if om := reStepOrderedLine.FindStringSubmatch(lineText); om != nil {
+			nd.Items = append(nd.Items, StepItem{
+				Kind:       "action",
+				Text:       strings.TrimSpace(om[1]),
+				Ordered:    true,
+				Line:       lineNo,
+				ByteOffset: lineOff,
+			})
+		}
 	}
 
 	emitHeadingStep := func(hs ParsedHeadingStep, syntax string, prob float64, lineOff int, lineText string, lineNo int) {
@@ -858,12 +918,17 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 		}
 		tree.ByLineStart[nd.LineStart] = nd
 		stack = append(stack, stepFrame{level: hs.Level, isLegacy: hs.IsLegacy, node: nd})
-		if !hs.IsLegacy {
-			pushChapterHeading(hs.Level, hs.Title, true)
-		}
 	}
 
-	for lineIdx, rawLine := range lines {
+	body := source[bodyStart:]
+	lines := strings.SplitAfter(body, "\n")
+	off := bodyStart
+	lineNum := 1 + strings.Count(source[:bodyStart], "\n")
+	inFence := false
+	fenceTicks := 0
+
+	for lineIdx := 0; lineIdx < len(lines); lineIdx++ {
+		rawLine := lines[lineIdx]
 		lineEnd := off + len(rawLine)
 		lineText := strings.TrimRight(rawLine, "\r\n")
 		trimmed := strings.TrimSpace(lineText)
@@ -887,6 +952,231 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 			continue
 		}
 
+		// Primary syntax A: single-line paired `<step ...>content</step>`
+		if sm := reStepSingleLine.FindStringSubmatchIndex(lineText); sm != nil {
+			addLegacyStepsBefore(off)
+			closeAllSteps(off)
+			rawAttrStr := ""
+			if sm[4] >= 0 && sm[5] > sm[4] {
+				rawAttrStr = lineText[sm[4]:sm[5]]
+			}
+			inner := ""
+			if sm[6] >= 0 && sm[7] > sm[6] {
+				inner = lineText[sm[6]:sm[7]]
+			}
+			openEndRel := strings.IndexByte(lineText, '>')
+			if openEndRel >= 0 {
+				openEndRel++
+			} else {
+				openEndRel = len(lineText)
+			}
+			closeStartRel := strings.LastIndex(strings.ToLower(lineText), "</step>")
+			if closeStartRel < 0 {
+				closeStartRel = len(lineText)
+			}
+			parsed := parseStepOpenAttrs(rawAttrStr)
+			dayOff, dayInherited := resolveStepTagDay(parsed.DayOffset, parsed.DateYMD)
+			num := fmt.Sprintf("%d", len(tree.Roots)+1)
+			id := allocID(firstNonEmpty(parsed.ID, parsed.Anchor), "step-"+num)
+			title := extractStepTagLineTitle(inner)
+			if title == "" {
+				title = firstNonEmpty(parsed.ID, "步骤 "+num)
+			}
+			nd := &StepNode{
+				ID:            id,
+				Anchor:        parsed.Anchor,
+				Title:         title,
+				Number:        num,
+				Level:         1,
+				Depth:         0,
+				SourceKind:    "step_tag",
+				HeadingSyntax: "step_tag",
+				RoleProb:      1.0,
+				IsStepTag:     true,
+				OpenTagStart:  off,
+				OpenTagEnd:    off + openEndRel,
+				CloseTagStart: off + closeStartRel,
+				CloseTagEnd:   off + len(lineText),
+				DateYMD:       parsed.DateYMD,
+				Duration:      parsed.Duration,
+				DurationMin:   parsed.DurationMin,
+				HasDuration:   parsed.HasDuration,
+				Mode:          parsed.Mode,
+				DayInherited:  dayInherited,
+				Optional:      parsed.Optional,
+				ActionKind:    parsed.Mode,
+				Status:        parsed.Status,
+				FixedTimeHHMM: parsed.FixedTimeHHMM,
+				RelativeAfter: parsed.RelativeAfter,
+				WindowSpec:    parsed.WindowSpec,
+				DayOffset:     dayOff,
+				Line:          lineNum,
+				LineStart:     off,
+				LineEnd:       off + openEndRel,
+				ScopeEnd:      lineEnd,
+			}
+			collectStepLineItem(nd, inner, lineNum, off+openEndRel)
+			tree.Roots = append(tree.Roots, nd)
+			tree.Flat = append(tree.Flat, nd)
+			tree.ByID[nd.ID] = nd
+			if nd.Anchor != "" {
+				tree.ByID[nd.Anchor] = nd
+			}
+			tree.ByLineStart[nd.LineStart] = nd
+			off = lineEnd
+			lineNum++
+			continue
+		}
+
+		// Primary syntax B: multi-line paired `<step ...>\n...\n</step>`
+		if om := reStepOpenTagLine.FindStringSubmatchIndex(lineText); om != nil {
+			closeIdx := -1
+			closeStartOff := lineEnd
+			closeLineEndOff := lineEnd
+			closeLineTextLen := 0
+			scanOff := lineEnd
+			sFence := false
+			sTicks := 0
+			for j := lineIdx + 1; j < len(lines); j++ {
+				jRaw := lines[j]
+				jText := strings.TrimRight(jRaw, "\r\n")
+				jTrim := strings.TrimSpace(jText)
+				if !sFence {
+					if tk := countLeadingBackticks(jTrim); tk >= 3 {
+						sFence = true
+						sTicks = tk
+						scanOff += len(jRaw)
+						continue
+					}
+					if reStepCloseTagLine.MatchString(jText) {
+						closeIdx = j
+						closeStartOff = scanOff
+						closeLineTextLen = len(jText)
+						closeLineEndOff = scanOff + len(jRaw)
+						break
+					}
+					if reStepOpenTagLine.MatchString(jText) || reStepSingleLine.MatchString(jText) {
+						// Unclosed <step> before another <step>: do not swallow the next block.
+						break
+					}
+				} else if isClosingBacktickFence(jTrim, sTicks) {
+					sFence = false
+					sTicks = 0
+				}
+				scanOff += len(jRaw)
+			}
+
+			if closeIdx >= 0 {
+				addLegacyStepsBefore(off)
+				closeAllSteps(off)
+				rawAttrStr := ""
+				if om[4] >= 0 && om[5] > om[4] {
+					rawAttrStr = lineText[om[4]:om[5]]
+				}
+				parsed := parseStepOpenAttrs(rawAttrStr)
+				dayOff, dayInherited := resolveStepTagDay(parsed.DayOffset, parsed.DateYMD)
+				num := fmt.Sprintf("%d", len(tree.Roots)+1)
+				id := allocID(firstNonEmpty(parsed.ID, parsed.Anchor), "step-"+num)
+
+				nd := &StepNode{
+					ID:            id,
+					Anchor:        parsed.Anchor,
+					Number:        num,
+					Level:         1,
+					Depth:         0,
+					SourceKind:    "step_tag",
+					HeadingSyntax: "step_tag",
+					RoleProb:      1.0,
+					IsStepTag:     true,
+					OpenTagStart:  off,
+					OpenTagEnd:    off + len(lineText),
+					CloseTagStart: closeStartOff,
+					CloseTagEnd:   closeStartOff + closeLineTextLen,
+					DateYMD:       parsed.DateYMD,
+					Duration:      parsed.Duration,
+					DurationMin:   parsed.DurationMin,
+					HasDuration:   parsed.HasDuration,
+					Mode:          parsed.Mode,
+					DayInherited:  dayInherited,
+					Optional:      parsed.Optional,
+					ActionKind:    parsed.Mode,
+					Status:        parsed.Status,
+					FixedTimeHHMM: parsed.FixedTimeHHMM,
+					RelativeAfter: parsed.RelativeAfter,
+					WindowSpec:    parsed.WindowSpec,
+					DayOffset:     dayOff,
+					Line:          lineNum,
+					LineStart:     off,
+					LineEnd:       off + len(lineText),
+					ScopeEnd:      closeLineEndOff,
+				}
+
+				// Extract title (first #..#### heading, else #..###### heading, else first plain text line)
+				// and collect checklists / action lists inside <step>...</step> while respecting code fences.
+				var headingTitle, deepHeadingTitle, fallbackTitle string
+				headingLvl := 0
+				inInnerFence := false
+				innerTicks := 0
+				innerOff := lineEnd
+				innerLineNo := lineNum + 1
+				for j := lineIdx + 1; j < closeIdx; j++ {
+					jRaw := lines[j]
+					jText := strings.TrimRight(jRaw, "\r\n")
+					jTrim := strings.TrimSpace(jText)
+					if !inInnerFence {
+						if tk := countLeadingBackticks(jTrim); tk >= 3 {
+							inInnerFence = true
+							innerTicks = tk
+							innerOff += len(jRaw)
+							innerLineNo++
+							continue
+						}
+						if pm := rePlainHeadingLine.FindStringSubmatch(jText); pm != nil {
+							lvl := len(pm[1])
+							t := StripHeadingAsterComment(strings.TrimSpace(pm[2]))
+							if t != "" {
+								if lvl <= 4 && headingTitle == "" {
+									headingTitle = t
+									headingLvl = lvl
+								} else if deepHeadingTitle == "" {
+									deepHeadingTitle = t
+								}
+							}
+						} else {
+							if fallbackTitle == "" {
+								if cand := extractStepTagLineTitle(jText); cand != "" {
+									fallbackTitle = cand
+								}
+							}
+							collectStepLineItem(nd, jText, innerLineNo, innerOff)
+						}
+					} else if isClosingBacktickFence(jTrim, innerTicks) {
+						inInnerFence = false
+						innerTicks = 0
+					}
+					innerOff += len(jRaw)
+					innerLineNo++
+				}
+
+				nd.Title = firstNonEmpty(headingTitle, deepHeadingTitle, fallbackTitle, parsed.ID, "步骤 "+num)
+				if headingLvl > 0 {
+					nd.Level = headingLvl
+				}
+				tree.Roots = append(tree.Roots, nd)
+				tree.Flat = append(tree.Flat, nd)
+				tree.ByID[nd.ID] = nd
+				if nd.Anchor != "" {
+					tree.ByID[nd.Anchor] = nd
+				}
+				tree.ByLineStart[nd.LineStart] = nd
+
+				lineIdx = closeIdx
+				off = closeLineEndOff
+				lineNum = innerLineNo + 1
+				continue
+			}
+		}
+
 		// Skip standalone metadata comments (consumed via lookahead on preceding heading line).
 		if isSt, isSec, _ := ParseStandaloneAsterComment(lineText); isSt || isSec {
 			off = lineEnd
@@ -900,7 +1190,7 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 		}
 
 		if !isActiveLine {
-			// Priority 1 (legacy `#@` / `##@`) & Priority 2 inline (`<!-- aster:step ... -->`)
+			// Legacy explicit `#@` / `##@` & inline `<!-- aster:step ... -->`
 			if hs, ok := ParseHeadingStepLine(lineText); ok {
 				syntax := "comment"
 				if hs.IsLegacy {
@@ -912,7 +1202,7 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 				continue
 			}
 
-			// Thematic break (`---`) closes all active steps unambiguously.
+			// Thematic break (`---`) closes all active legacy heading steps unambiguously.
 			if reThematicBreakLine.MatchString(lineText) {
 				closeAllSteps(off)
 				off = lineEnd
@@ -920,7 +1210,9 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 				continue
 			}
 
-			// Plain Markdown heading (`# .. ######`)
+			// Plain Markdown heading (`# .. ######`) outside `<step>`:
+			// NEVER heuristically guessed as a step; only honors legacy explicit
+			// standalone `<!-- aster:step ... -->` immediately below it.
 			if pm := rePlainHeadingLine.FindStringSubmatchIndex(lineText); pm != nil {
 				lvl := pm[3] - pm[2]
 				rawRest := lineText[pm[4]:]
@@ -930,22 +1222,18 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 					cleanTitle = strings.TrimSpace(lineText[pm[4]:commStart])
 				}
 
-				// Priority 2: explicit inline `<!-- aster:section -->`
 				if isSecComm && commStart >= pm[4] {
 					closeForSectionHeading(lvl, off)
-					pushChapterHeading(lvl, cleanTitle, false)
 					off = lineEnd
 					lineNum++
 					continue
 				}
 
-				// Priority 2: immediately following standalone comment line (all Markdown levels # .. ######)
 				if lvl >= 1 && lvl <= 6 && lineIdx+1 < len(lines) {
 					nextLine := strings.TrimRight(lines[lineIdx+1], "\r\n")
 					if nIsStep, nIsSec, nAttrs := ParseStandaloneAsterComment(nextLine); nIsStep || nIsSec {
 						if nIsSec {
 							closeForSectionHeading(lvl, off)
-							pushChapterHeading(lvl, cleanTitle, false)
 							off = lineEnd
 							lineNum++
 							continue
@@ -972,108 +1260,16 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 					}
 				}
 
-				// Priority 3: unannotated native `# .. ######` via <15 KB quantized KB model.
-				// True Markdown heading depth (`lvl` 1..6) is preserved as a hard hierarchy constraint
-				// on the monotonic step stack while KB feature level clamps to 3.
-				// Skip sole H1 document title (or H1 matching frontmatter title).
-				skipAsDocTitle := lvl == 1 && (hasSoleH1 || (fmTitle != "" && strings.EqualFold(cleanTitle, fmTitle)))
-				if skipAsDocTitle {
-					closeForSectionHeading(lvl, off)
-					off = lineEnd
-					lineNum++
-					continue
-				}
-				if lvl >= 1 && lvl <= 6 && cleanTitle != "" {
-					headingBody := extractHeadingBody(lineIdx+1, lvl, false)
-					cb, ttd, blk, prose, img := ExtractHeadingBodySignals(headingBody)
-					// When a non-container parent heading (e.g. `## 1. 细胞裂解`) has an empty direct
-					// body because it immediately decomposes into `###` substeps, inherit positive
-					// operational signals from its child subtree (without importing prose penalties).
-					if strings.TrimSpace(headingBody) == "" && !reHeadingKBContainer.MatchString(cleanTitle) && !reHeadingKBParentSec.MatchString(cleanTitle) {
-						subBody := extractHeadingBody(lineIdx+1, lvl, true)
-						scb, sttd, sblk, _, _ := ExtractHeadingBodySignals(subBody)
-						cb = cb || scb
-						ttd = ttd || sttd
-						blk = blk || sblk
-					}
-					relPos := float64(off-bodyStart) / float64(bodyTotalLen)
-					parentTitle, parentIsStep := enclosingParent(lvl)
-					kbLvl := lvl
-					if kbLvl > 3 {
-						kbLvl = 3
-					}
-					prob, decision := ClassifyHeadingRole(HeadingRoleContext{
-						Heading:         cleanTitle,
-						Level:           kbLvl,
-						ParentHeading:   parentTitle,
-						ParentIsStep:    parentIsStep,
-						HasCheckbox:     cb,
-						HasTimeTempDose: ttd,
-						HasLabBlock:     blk,
-						HasProsePara:    prose,
-						HasImageOrTable: img,
-						RelPos:          relPos,
-					})
-					if decision == HeadingRoleStep {
-						hs := ParsedHeadingStep{
-							Level:        lvl,
-							PrefixEnd:    pm[4],
-							TitleStart:   pm[4],
-							TitleEnd:     len(lineText),
-							Title:        cleanTitle,
-							AttrStart:    -1,
-							AttrEnd:      -1,
-							CommentStart: -1,
-							CommentEnd:   -1,
-							IsLegacy:     false,
-						}
-						emitHeadingStep(hs, "inferred", prob, off, lineText, lineNum)
-						off = lineEnd
-						lineNum++
-						continue
-					}
-				}
-
 				closeForSectionHeading(lvl, off)
-				pushChapterHeading(lvl, cleanTitle, false)
 				off = lineEnd
 				lineNum++
 				continue
 			}
 		}
 
-		// 3. Collect ordered/unordered list items & checkboxes belonging to the innermost open step
+		// Collect ordered/unordered list items & checkboxes belonging to the innermost open legacy heading step
 		if curStep := currentStep(); curStep != nil {
-			if tm := reStepTaskLine.FindStringSubmatch(lineText); tm != nil {
-				checked := tm[1] != " "
-				curStep.OwnChecksTotal++
-				if checked {
-					curStep.OwnChecksDone++
-				}
-				curStep.Items = append(curStep.Items, StepItem{
-					Kind:        "action",
-					Text:        strings.TrimSpace(tm[2]),
-					HasCheckbox: true,
-					Checked:     checked,
-					Line:        lineNum,
-					ByteOffset:  off,
-				})
-			} else if bm := reStepBulletLine.FindStringSubmatch(lineText); bm != nil {
-				curStep.Items = append(curStep.Items, StepItem{
-					Kind:       "action",
-					Text:       strings.TrimSpace(bm[1]),
-					Line:       lineNum,
-					ByteOffset: off,
-				})
-			} else if om := reStepOrderedLine.FindStringSubmatch(lineText); om != nil {
-				curStep.Items = append(curStep.Items, StepItem{
-					Kind:       "action",
-					Text:       strings.TrimSpace(om[1]),
-					Ordered:    true,
-					Line:       lineNum,
-					ByteOffset: off,
-				})
-			}
+			collectStepLineItem(curStep, lineText, lineNum, off)
 		}
 
 		off = lineEnd
@@ -1138,16 +1334,49 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 		}
 	}
 	for _, root := range tree.Roots {
-		if root.SourceKind == "heading" {
+		if root.SourceKind != "module" {
 			rollUp(root)
 		}
 	}
 	return tree
 }
 
+func extractStepTagLineTitle(line string) string {
+	tr := strings.TrimSpace(line)
+	if tr == "" {
+		return ""
+	}
+	if reThematicBreakLine.MatchString(tr) {
+		return ""
+	}
+	if strings.HasPrefix(tr, "<!--") && strings.HasSuffix(tr, "-->") {
+		return ""
+	}
+	// Skip GFM table separator rows like |---|---|
+	if strings.HasPrefix(tr, "|") && strings.Trim(tr, "|-: \t") == "" {
+		return ""
+	}
+	if pm := rePlainHeadingLine.FindStringSubmatch(tr); pm != nil {
+		return StripHeadingAsterComment(strings.TrimSpace(pm[2]))
+	}
+	if tm := reStepTaskLine.FindStringSubmatch(tr); tm != nil {
+		return strings.TrimSpace(tm[2])
+	}
+	if bm := reStepBulletLine.FindStringSubmatch(tr); bm != nil {
+		return strings.TrimSpace(bm[1])
+	}
+	if om := reStepOrderedLine.FindStringSubmatch(tr); om != nil {
+		return strings.TrimSpace(om[1])
+	}
+	if strings.HasPrefix(tr, ">") {
+		return strings.TrimSpace(strings.TrimLeft(tr, "> \t"))
+	}
+	return tr
+}
+
 // ParseDocumentOutline produces ONE coherent outline combining plain Markdown chapter headings
-// and orthogonal workflow steps (`#@ ` / `##@ ` / legacy `step@1`), where steps naturally nest
-// beneath their immediately enclosing chapter heading without sharing `#` depth math.
+// and explicit executable steps (`<step>...</step>`, legacy `#@`, `<!-- aster:step -->`, `step@1`),
+// where steps naturally nest beneath their immediately enclosing chapter heading.
 func ParseDocumentOutline(source string, doc *Document) []*OutlineNode {
 	if source == "" && doc != nil {
 		source = doc.Source
@@ -1208,11 +1437,18 @@ func ParseDocumentOutline(source string, doc *Document) []*OutlineNode {
 	fenceTicks := 0
 	headingOrdinal := 0
 	firstH1Checked := false
+	skipUntilByte := 0
 
 	for _, rawLine := range lines {
 		lineEnd := off + len(rawLine)
 		lineText := strings.TrimRight(rawLine, "\r\n")
 		trimmed := strings.TrimSpace(lineText)
+
+		if off < skipUntilByte {
+			off = lineEnd
+			lineNum++
+			continue
+		}
 
 		if !inFence {
 			if ticks := countLeadingBackticks(trimmed); ticks >= 3 {
@@ -1239,7 +1475,7 @@ func ParseDocumentOutline(source string, doc *Document) []*OutlineNode {
 			continue
 		}
 
-		if sn := stepTree.ByLineStart[off]; sn != nil && sn.SourceKind == "heading" {
+		if sn := stepTree.ByLineStart[off]; sn != nil && sn.SourceKind != "module" {
 			emitLegacyBefore(off)
 			out = append(out, &OutlineNode{
 				ID:            sn.ID,
@@ -1255,6 +1491,9 @@ func ParseDocumentOutline(source string, doc *Document) []*OutlineNode {
 				ChecksTotal:   sn.ChecksTotal,
 				RunningTimers: sn.RunningTimers,
 			})
+			if sn.IsStepTag && sn.ScopeEnd > lineEnd {
+				skipUntilByte = sn.ScopeEnd
+			}
 			off = lineEnd
 			lineNum++
 			continue
@@ -1319,8 +1558,8 @@ func countLegacyStepProgress(stepData map[string]any) (done, total, running int)
 }
 
 // SetStepStatusInSource updates or inserts an explicit step completion status on the target
-// `#@` heading step (via `{... status=...}`) or legacy `step@1` YAML module, without touching
-// checklists, timers, or prose body.
+// `<step>` block, legacy `#@` / `<!-- aster:step -->` heading step, or legacy `step@1` YAML
+// module, without touching checklists, timers, or prose body.
 func SetStepStatusInSource(source, stepID string, status StepStatus) (string, error) {
 	if strings.TrimSpace(stepID) == "" {
 		return "", fmt.Errorf("stepID is required")
@@ -1328,7 +1567,7 @@ func SetStepStatusInSource(source, stepID string, status StepStatus) (string, er
 	if status == "" {
 		status = StepPending
 	}
-	doc, _ := Parse(source)
+	doc, _ := ParseResilient(source)
 	tree := ParseStepTree(source, doc)
 	var target *StepNode
 	if tree != nil {
@@ -1336,6 +1575,12 @@ func SetStepStatusInSource(source, stepID string, status StepStatus) (string, er
 	}
 	if target == nil {
 		return "", fmt.Errorf("step %q not found", stepID)
+	}
+	if target.IsStepTag {
+		return UpdateStepTagAttrsInSource(source, stepID, StepTagAttrPatch{
+			SetStatus: true,
+			Status:    status,
+		})
 	}
 	if target.SourceKind == "module" && doc != nil {
 		return doc.UpdateModule(target.ID, map[string]any{"status": string(status)})
@@ -1346,80 +1591,10 @@ func SetStepStatusInSource(source, stepID string, status StepStatus) (string, er
 	lineText := source[target.LineStart:target.LineEnd]
 	hs, ok := ParseHeadingStepLine(lineText)
 	if !ok {
-		// Priority 3 inferred standard heading step (no inline comment yet).
-		if pm := rePlainHeadingLine.FindStringSubmatchIndex(lineText); pm != nil {
-			lvl := pm[3] - pm[2]
-			var tokens []string
-			if target.Anchor != "" {
-				tokens = append(tokens, "id="+target.Anchor)
-			}
-			if target.Optional {
-				tokens = append(tokens, "optional")
-			}
-			if target.ActionKind != ActionUnspecified {
-				tokens = append(tokens, "action="+string(target.ActionKind))
-			}
-			if target.FixedTimeHHMM != "" {
-				tokens = append(tokens, "at="+target.FixedTimeHHMM)
-			}
-			if target.RelativeAfter != "" {
-				tokens = append(tokens, "after="+target.RelativeAfter)
-			}
-			if target.WindowSpec != "" {
-				tokens = append(tokens, "window="+target.WindowSpec)
-			}
-			if target.DayOffset != nil {
-				tokens = append(tokens, fmt.Sprintf("day_offset=%d", *target.DayOffset))
-			}
-			if status != StepPending {
-				tokens = append(tokens, "status="+string(status))
-			}
-			updated := FormatStandardHeadingStep(lvl, strings.TrimSpace(lineText[pm[4]:]), tokens...)
-			return source[:target.LineStart] + updated + source[target.LineEnd:], nil
-		}
-		return "", fmt.Errorf("step %q is not a heading step", stepID)
+		return "", fmt.Errorf("step %q is not an editable heading step", stepID)
 	}
-
-	var tokens []string
-	if hs.IsLegacy {
-		if hs.Anchor != "" {
-			tokens = append(tokens, "#"+hs.Anchor)
-		}
-	} else if hs.Anchor != "" {
-		tokens = append(tokens, "id="+hs.Anchor)
-	}
-	if hs.Optional {
-		tokens = append(tokens, "optional")
-	}
-	if hs.ActionKind != ActionUnspecified {
-		tokens = append(tokens, "action="+string(hs.ActionKind))
-	}
-	if hs.FixedTimeHHMM != "" {
-		tokens = append(tokens, "at="+hs.FixedTimeHHMM)
-	}
-	if hs.RelativeAfter != "" {
-		tokens = append(tokens, "after="+hs.RelativeAfter)
-	}
-	if hs.WindowSpec != "" {
-		tokens = append(tokens, "window="+hs.WindowSpec)
-	}
-	if hs.DayOffset != nil {
-		tokens = append(tokens, fmt.Sprintf("day_offset=%d", *hs.DayOffset))
-	}
-	if status != StepPending {
-		tokens = append(tokens, "status="+string(status))
-	}
-
-	var prefix string
-	if hs.IsLegacy {
-		prefix = strings.Repeat("#", hs.Level) + "@ " + hs.Title
-		if len(tokens) > 0 {
-			prefix += " {" + strings.Join(tokens, " ") + "}"
-		}
-	} else {
-		prefix = FormatStandardHeadingStep(hs.Level, hs.Title, tokens...)
-	}
-	return source[:target.LineStart] + prefix + source[target.LineEnd:], nil
+	hs.Status = status
+	return replaceLegacyHeadingStepLine(source, target.LineStart, target.LineEnd, hs), nil
 }
 
 // AppendStepObservationInSource appends a timestamped `> [!obs]` or `> [!dev]` callout
@@ -1433,7 +1608,7 @@ func AppendStepObservationInSource(source, stepID, kind, content string, ts time
 	if strings.TrimSpace(stepID) == "" {
 		return "", fmt.Errorf("stepID is required")
 	}
-	doc, _ := Parse(source)
+	doc, _ := ParseResilient(source)
 	tree := ParseStepTree(source, doc)
 	var target *StepNode
 	if tree != nil {
@@ -1450,6 +1625,12 @@ func AppendStepObservationInSource(source, stepID, kind, content string, ts time
 		tag = "dev"
 	}
 	line := fmt.Sprintf("> [!%s] %s · %s", tag, ts.Format("2006-01-02 15:04"), body)
+
+	if target.IsStepTag && target.CloseTagStart >= target.OpenTagEnd && target.CloseTagStart <= len(source) {
+		before := strings.TrimRight(source[:target.CloseTagStart], "\r\n")
+		after := source[target.CloseTagStart:]
+		return before + "\n" + line + "\n" + after, nil
+	}
 
 	end := target.ScopeEnd
 	if end < target.LineEnd {

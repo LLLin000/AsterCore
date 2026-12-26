@@ -316,6 +316,20 @@ func stripBodyExecutionArtifacts(body string) string {
 		if reCheckedTaskLine.MatchString(line) {
 			line = reCheckedTaskLine.ReplaceAllString(line, "${1}[ ]${2}")
 		}
+		if reStepOpenTagLine.MatchString(line) {
+			if lt := strings.IndexByte(line, '<'); lt >= 0 {
+				if gt := strings.LastIndexByte(line, '>'); gt > lt {
+					tagBody := strings.TrimSpace(line[lt+1 : gt])
+					if len(tagBody) >= 4 && strings.EqualFold(tagBody[:4], "step") {
+						kvs := parseStepTagKVList(strings.TrimSpace(tagBody[4:]))
+						kvs = upsertStepKV(kvs, nil, "status", "", false)
+						kvs = upsertStepKV(kvs, []string{"started_at"}, "actual_at", "", false)
+						kvs = upsertStepKV(kvs, nil, "completed_at", "", false)
+						line = line[:lt] + formatStepTagKVList(kvs) + line[gt+1:]
+					}
+				}
+			}
+		}
 		if strings.HasPrefix(trimmed, "#") && strings.Contains(line, "{") && strings.Contains(line, "}") {
 			if lbrace := strings.LastIndex(line, "{"); lbrace >= 0 {
 				if rbrace := strings.LastIndex(line, "}"); rbrace > lbrace {

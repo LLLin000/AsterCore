@@ -214,15 +214,15 @@ func ExtractWikiLinks(source string) []string {
 }
 
 // RewriteWikiAndRepeatLinks updates cross-file references (`[[old]]` and `repeat_of`)
-// across all vault `.asterml` files whenever a file is renamed or moved.
+// across all vault `.md` and `.asterml` files whenever a file is renamed or moved.
 func (v *Vault) RewriteWikiAndRepeatLinks(oldRel, newRel string) (int, error) {
 	if v == nil || oldRel == "" || newRel == "" || oldRel == newRel {
 		return 0, nil
 	}
 	oldBase := strings.TrimSuffix(filepath.Base(oldRel), filepath.Ext(oldRel))
 	newBase := strings.TrimSuffix(filepath.Base(newRel), filepath.Ext(newRel))
-	oldRelNoExt := strings.TrimSuffix(filepath.ToSlash(oldRel), ".asterml")
-	newRelNoExt := strings.TrimSuffix(filepath.ToSlash(newRel), ".asterml")
+	oldRelNoExt := trimNoteExt(filepath.ToSlash(oldRel))
+	newRelNoExt := trimNoteExt(filepath.ToSlash(newRel))
 
 	_, files, err := v.ScanTree()
 	if err != nil {
@@ -244,7 +244,7 @@ func (v *Vault) RewriteWikiAndRepeatLinks(oldRel, newRel string) (int, error) {
 				return full
 			}
 			tgt := strings.TrimSpace(sub[1])
-			tgtNorm := strings.TrimSuffix(filepath.ToSlash(tgt), ".asterml")
+			tgtNorm := trimNoteExt(filepath.ToSlash(tgt))
 			var replaced string
 			switch {
 			case tgtNorm == oldRelNoExt || tgt == oldRel:

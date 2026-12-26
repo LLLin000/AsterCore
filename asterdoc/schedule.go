@@ -2,6 +2,7 @@ package asterdoc
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -41,23 +42,28 @@ type ProjectedTimer struct {
 // ScheduledStep is the unified deterministic projection of a step across
 // PlannedAt, ActualAt, ForecastAt, ActionKind, TimeConstraint, and StepStatus.
 type ScheduledStep struct {
-	StepID          string             `json:"stepId"`
-	Number          string             `json:"number"`
-	Title           string             `json:"title"`
-	Anchor          string             `json:"anchor,omitempty"`
-	ActionKind      ActionKind         `json:"actionKind"`
-	TimeConstraint  TimeConstraintKind `json:"timeConstraint"`
-	Status          StepStatus         `json:"status"`
-	PlannedAt       time.Time          `json:"plannedAt,omitempty"`
-	WindowEnd       time.Time          `json:"windowEnd,omitempty"`
-	ActualAt        time.Time          `json:"actualAt,omitempty"`
-	CompletedAt     time.Time          `json:"completedAt,omitempty"`
-	ForecastAt      time.Time          `json:"forecastAt,omitempty"`
-	DayOffset       *int               `json:"dayOffset,omitempty"`
-	DurationSec     int                `json:"durationSec,omitempty"`
-	HandsOnSec      int                `json:"handsOnSec,omitempty"`
-	DependsOnAnchor string             `json:"dependsOnAnchor,omitempty"`
-	DependsOnParam  string             `json:"dependsOnParam,omitempty"`
+	StepID           string             `json:"stepId"`
+	Number           string             `json:"number"`
+	Title            string             `json:"title"`
+	Anchor           string             `json:"anchor,omitempty"`
+	ActionKind       ActionKind         `json:"actionKind"`
+	TimeConstraint   TimeConstraintKind `json:"timeConstraint"`
+	Status           StepStatus         `json:"status"`
+	PlannedAt        time.Time          `json:"plannedAt,omitempty"`
+	WindowEnd        time.Time          `json:"windowEnd,omitempty"`
+	ActualAt         time.Time          `json:"actualAt,omitempty"`
+	CompletedAt      time.Time          `json:"completedAt,omitempty"`
+	ForecastAt       time.Time          `json:"forecastAt,omitempty"`
+	DayOffset        *int               `json:"dayOffset,omitempty"`
+	DayInherited     bool               `json:"dayInherited,omitempty"`
+	DateYMD          string             `json:"dateYMD,omitempty"`
+	AtHHMM           string             `json:"atHHMM,omitempty"`
+	HasDuration      bool               `json:"hasDuration,omitempty"`
+	DurationMin      int                `json:"durationMin,omitempty"`
+	DurationSec      int                `json:"durationSec,omitempty"`
+	HandsOnSec       int                `json:"handsOnSec,omitempty"`
+	DependsOnAnchor  string             `json:"dependsOnAnchor,omitempty"`
+	DependsOnParam   string             `json:"dependsOnParam,omitempty"`
 	ChecksDone       int                `json:"checksDone"`
 	ChecksTotal      int                `json:"checksTotal"`
 	HasRunningTimer  bool               `json:"hasRunningTimer,omitempty"`
@@ -66,10 +72,14 @@ type ScheduledStep struct {
 	Observations     []StepObservation  `json:"observations,omitempty"`
 }
 
-// ScheduleProjection is the complete reactive schedule & execution summary for one `.asterml` document.
+// ScheduleProjection is the complete reactive schedule & execution summary for one `.md` / `.asterml` document.
 type ScheduleProjection struct {
 	ScheduledDate        string            `json:"scheduledDate,omitempty"`
 	StartTime            string            `json:"startTime,omitempty"`
+	StartTimeSet         bool              `json:"startTimeSet,omitempty"`
+	DocDuration          string            `json:"docDuration,omitempty"`
+	SpanDays             int               `json:"spanDays,omitempty"`
+	EndDateYMD           string            `json:"endDateYMD,omitempty"`
 	Stage                string            `json:"stage,omitempty"`
 	PlanSnapshot         string            `json:"planSnapshot,omitempty"`
 	PlannedStart         time.Time         `json:"plannedStart,omitempty"`
@@ -99,7 +109,7 @@ func EffectiveTime(st ScheduledStep) time.Time {
 }
 
 // ProjectSchedule deterministically derives PlannedAt / ActualAt / ForecastAt,
-// orthogonal step dimensions, active timers, and in-situ observations from a single `.asterml`.
+// orthogonal step dimensions, active timers, and in-situ observations from a single `.md` / `.asterml`.
 func ProjectSchedule(doc *Document, graph *SciGraph, now time.Time) ScheduleProjection {
 	if doc == nil {
 		return ScheduleProjection{}
@@ -120,8 +130,15 @@ func ProjectSchedule(doc *Document, graph *SciGraph, now time.Time) ScheduleProj
 	proj := ScheduleProjection{
 		ScheduledDate: fm.ScheduledDate,
 		StartTime:     fm.StartTime,
+		DocDuration:   fm.Duration,
 		Stage:         stage,
 		PlanSnapshot:  fm.PlanSnapshot,
+	}
+	if fm.StartTime != "" {
+		if _, _, ok := parseHHMM(fm.StartTime); ok {
+			proj.HasExplicitStartTime = true
+			proj.StartTimeSet = true
+		}
 	}
 	if fm.ScheduledDate != "" {
 		if d, err := time.ParseInLocation("2006-01-02", fm.ScheduledDate, loc); err == nil {
@@ -130,6 +147,7 @@ func ProjectSchedule(doc *Document, graph *SciGraph, now time.Time) ScheduleProj
 				if parsedHH, parsedMM, ok := parseHHMM(fm.StartTime); ok {
 					hh, mm = parsedHH, parsedMM
 					proj.HasExplicitStartTime = true
+					proj.StartTimeSet = true
 				}
 			}
 			proj.PlannedStart = time.Date(d.Year(), d.Month(), d.Day(), hh, mm, 0, 0, loc)
@@ -172,8 +190,15 @@ func PreviewReschedule(doc *Document, graph *SciGraph, newDateYMD, newStartHHMM 
 	proj := ScheduleProjection{
 		ScheduledDate: normDate,
 		StartTime:     normTime,
+		DocDuration:   fm.Duration,
 		Stage:         stage,
 		PlanSnapshot:  fm.PlanSnapshot,
+	}
+	if normTime != "" {
+		if _, _, ok := parseHHMM(normTime); ok {
+			proj.HasExplicitStartTime = true
+			proj.StartTimeSet = true
+		}
 	}
 	if normDate != "" {
 		if d, err := time.ParseInLocation("2006-01-02", normDate, loc); err == nil {
@@ -182,6 +207,7 @@ func PreviewReschedule(doc *Document, graph *SciGraph, newDateYMD, newStartHHMM 
 				if parsedHH, parsedMM, ok := parseHHMM(normTime); ok {
 					hh, mm = parsedHH, parsedMM
 					proj.HasExplicitStartTime = true
+					proj.StartTimeSet = true
 				}
 			}
 			proj.PlannedStart = time.Date(d.Year(), d.Month(), d.Day(), hh, mm, 0, 0, loc)
@@ -195,6 +221,7 @@ func PreviewReschedule(doc *Document, graph *SciGraph, newDateYMD, newStartHHMM 
 
 func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjection, loc *time.Location) ScheduleProjection {
 	if graph == nil || graph.Steps == nil {
+		finalizeScheduleSpan(&proj)
 		return proj
 	}
 
@@ -248,7 +275,7 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 				ak = ActionWait
 			}
 			for _, sn := range graph.Steps.Flat {
-				if sn.ID == te.stepID && sn.ActionKind == ActionWait {
+				if sn.ID == te.stepID && (sn.ActionKind == ActionWait || sn.Mode == ActionWait) {
 					ak = ActionWait
 					break
 				}
@@ -286,19 +313,32 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 		}
 	}
 	for i, sn := range graph.Steps.Flat {
-		if sn.Anchor != "" && !proj.PlannedStart.IsZero() {
-			baseDay := proj.PlannedStart
-			if sn.DayOffset != nil {
-				baseDay = proj.PlannedStart.AddDate(0, 0, *sn.DayOffset)
-			}
-			if sn.FixedTimeHHMM != "" {
-				if hh, mm, ok := parseHHMM(sn.FixedTimeHHMM); ok {
-					anchorPlanned[sn.Anchor] = time.Date(baseDay.Year(), baseDay.Month(), baseDay.Day(), hh, mm, 0, 0, loc)
+		if sn.Anchor != "" {
+			var baseDay time.Time
+			if sn.DateYMD != "" {
+				if d, ok := parseDateOnlyYMD(sn.DateYMD, loc); ok {
+					hh, mm := 9, 0
+					if proj.HasExplicitStartTime && !proj.PlannedStart.IsZero() {
+						hh, mm = proj.PlannedStart.Hour(), proj.PlannedStart.Minute()
+					}
+					baseDay = time.Date(d.Year(), d.Month(), d.Day(), hh, mm, 0, 0, loc)
 				}
-			} else if sn.DayOffset != nil {
-				anchorPlanned[sn.Anchor] = baseDay
-			} else if i == 0 || strings.EqualFold(sn.Anchor, "t0") {
-				anchorPlanned[sn.Anchor] = proj.PlannedStart
+			} else if !proj.PlannedStart.IsZero() {
+				baseDay = proj.PlannedStart
+				if sn.DayOffset != nil {
+					baseDay = proj.PlannedStart.AddDate(0, 0, *sn.DayOffset)
+				}
+			}
+			if !baseDay.IsZero() {
+				if sn.FixedTimeHHMM != "" {
+					if hh, mm, ok := parseHHMM(sn.FixedTimeHHMM); ok {
+						anchorPlanned[sn.Anchor] = time.Date(baseDay.Year(), baseDay.Month(), baseDay.Day(), hh, mm, 0, 0, loc)
+					}
+				} else if sn.DayOffset != nil || sn.DateYMD != "" {
+					anchorPlanned[sn.Anchor] = baseDay
+				} else if i == 0 || strings.EqualFold(sn.Anchor, "t0") {
+					anchorPlanned[sn.Anchor] = proj.PlannedStart
+				}
 			}
 		}
 	}
@@ -316,6 +356,8 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 	}
 	relSpecs := make([]stepRelSpec, len(graph.Steps.Flat))
 	stepAnchorDep := map[string]string{}
+	dayCursor := map[string]time.Time{}
+	dayCursorTimed := map[string]bool{}
 
 	for i, sn := range graph.Steps.Flat {
 		obs := parseStepObservations(doc.Source, sn)
@@ -328,6 +370,7 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 		var hasRunningTimer bool
 		var runningTimerID string
 		var handsOnSum, spanSum int
+		var timerBudgetHandsOn, timerBudgetSpan int
 		var winTimerRefAnchor string
 		var winTimerOffSec int
 		var winTimerParam string
@@ -360,6 +403,8 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 				}
 			}
 			h, sp, _, pRef, _ := resolveTimerBudget(doc, te.data)
+			timerBudgetHandsOn += h
+			timerBudgetSpan += sp
 			isWaitTimer := strings.EqualFold(textValue(te.data, "action"), "wait")
 			if isWaitTimer {
 				hasExplicitWaitTimer = true
@@ -404,7 +449,13 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 
 		// Orthogonal ActionKind (P1-05: window != passive wait; passive wait timers do NOT mark step active)
 		ak := sn.ActionKind
-		if ak == ActionUnspecified {
+		if sn.IsStepTag {
+			if sn.Mode == ActionWait {
+				ak = ActionWait
+			} else if ak == ActionUnspecified {
+				ak = ActionHandsOn
+			}
+		} else if ak == ActionUnspecified {
 			hasActionItems := sn.OwnChecksTotal > 0
 			if !hasActionItems {
 				for _, it := range sn.Items {
@@ -418,6 +469,46 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 				ak = ActionActive
 			} else if hasExplicitWaitTimer {
 				ak = ActionWait
+			}
+		}
+
+		// Explicit duration & critical scientific rule: wait steps NEVER contribute to HandsOnSec!
+		hasDuration := false
+		durationMin := 0
+		if sn.IsStepTag {
+			if sn.HasDuration {
+				if dur, ok := ParseDurationString(sn.Duration); ok && dur > 0 {
+					tagDurSec := int(math.Round(dur.Seconds()))
+					hasDuration = true
+					durationMin = sn.DurationMin
+					stepDurationSec = tagDurSec
+					if ak == ActionWait {
+						handsOnSum = 0
+					} else {
+						handsOnSum = tagDurSec
+					}
+					proj.HandsOnSec += handsOnSum - timerBudgetHandsOn
+					proj.TotalSpanSec += stepDurationSec - timerBudgetSpan
+				}
+			} else {
+				if ak == ActionWait {
+					handsOnSum = 0
+					if timerBudgetHandsOn > 0 {
+						proj.HandsOnSec -= timerBudgetHandsOn
+					}
+				}
+				if stepDurationSec > 0 {
+					hasDuration = true
+					durationMin = int(math.Round(float64(stepDurationSec) / 60.0))
+				}
+			}
+		} else {
+			if ak == ActionWait {
+				handsOnSum = 0
+			}
+			if stepDurationSec > 0 {
+				hasDuration = true
+				durationMin = int(math.Round(float64(stepDurationSec) / 60.0))
 			}
 		}
 
@@ -442,83 +533,182 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 			}
 		}
 
-		// TimeConstraint + fixed/window PlannedAt + relative dependency capture
+		// TimeConstraint + fixed/window PlannedAt + sequential <step> flow + relative dependency capture
 		tc := TimeUnscheduled
 		var plannedAt, windowEnd time.Time
 		var depAnchor, depParam string
 		var offSec int
 		var hasRel bool
+		var stepDateYMD, stepAtHHMM string
 		if winTimerParam != "" {
 			depParam = winTimerParam
 		}
 
-		baseStart := proj.PlannedStart
-		if !stepMeta.explicitDate.IsZero() {
-			hh, mm := 9, 0
-			if proj.HasExplicitStartTime && !proj.PlannedStart.IsZero() {
-				hh, mm = proj.PlannedStart.Hour(), proj.PlannedStart.Minute()
+		if sn.IsStepTag {
+			var stepBaseDate time.Time
+			if sn.DateYMD != "" {
+				if d, ok := parseDateOnlyYMD(sn.DateYMD, loc); ok {
+					stepBaseDate = d
+				}
+			} else if !stepMeta.explicitDate.IsZero() {
+				stepBaseDate = stepMeta.explicitDate
+			} else if sn.DayOffset != nil && !proj.PlannedStart.IsZero() {
+				stepBaseDate = proj.PlannedStart.AddDate(0, 0, *sn.DayOffset)
+			} else if !proj.PlannedStart.IsZero() {
+				stepBaseDate = proj.PlannedStart
 			}
-			baseStart = time.Date(stepMeta.explicitDate.Year(), stepMeta.explicitDate.Month(), stepMeta.explicitDate.Day(), hh, mm, 0, 0, loc)
-		}
 
-		switch {
-		case !stepMeta.explicitAtTime.IsZero():
-			tc = TimeFixed
-			plannedAt = stepMeta.explicitAtTime
-		case sn.DayOffset != nil && !proj.PlannedStart.IsZero():
-			d := proj.PlannedStart.AddDate(0, 0, *sn.DayOffset)
-			if sn.WindowSpec != "" {
-				if sT, eT, ok := parseWindowHHMMRange(d, sn.WindowSpec, loc); ok {
+			switch {
+			case !stepMeta.explicitAtTime.IsZero():
+				tc = TimeFixed
+				plannedAt = stepMeta.explicitAtTime
+				stepDateYMD = plannedAt.Format("2006-01-02")
+				stepAtHHMM = plannedAt.Format("15:04")
+			case sn.WindowSpec != "" && !stepBaseDate.IsZero():
+				if sT, eT, ok := parseWindowHHMMRange(stepBaseDate, sn.WindowSpec, loc); ok {
 					tc = TimeWindow
 					plannedAt = sT
 					windowEnd = eT
-					break
+					stepDateYMD = sT.Format("2006-01-02")
+					stepAtHHMM = sT.Format("15:04")
 				}
-			}
-			hh, mm := proj.PlannedStart.Hour(), proj.PlannedStart.Minute()
-			tc = TimeRelative
-			if sn.FixedTimeHHMM != "" {
-				if ph, pm, ok := parseHHMM(sn.FixedTimeHHMM); ok {
-					hh, mm = ph, pm
+			case sn.FixedTimeHHMM != "" && !stepBaseDate.IsZero():
+				if hh, mm, ok := parseHHMM(sn.FixedTimeHHMM); ok {
 					tc = TimeFixed
+					plannedAt = time.Date(stepBaseDate.Year(), stepBaseDate.Month(), stepBaseDate.Day(), hh, mm, 0, 0, loc)
+					stepDateYMD = plannedAt.Format("2006-01-02")
+					stepAtHHMM = sn.FixedTimeHHMM
 				}
-			}
-			plannedAt = time.Date(d.Year(), d.Month(), d.Day(), hh, mm, 0, 0, loc)
-		case sn.WindowSpec != "" && !baseStart.IsZero():
-			if sT, eT, ok := parseWindowHHMMRange(baseStart, sn.WindowSpec, loc); ok {
-				tc = TimeWindow
-				plannedAt = sT
-				windowEnd = eT
-			}
-		case sn.FixedTimeHHMM != "" && !baseStart.IsZero():
-			if hh, mm, ok := parseHHMM(sn.FixedTimeHHMM); ok {
-				tc = TimeFixed
-				plannedAt = time.Date(baseStart.Year(), baseStart.Month(), baseStart.Day(), hh, mm, 0, 0, loc)
-			}
-		case sn.RelativeAfter != "":
-			if refA, oSec, pKey, ok := parseRelativeAfterSpec(doc, sn.RelativeAfter); ok {
+			case sn.RelativeAfter != "":
+				if refA, oSec, pKey, ok := parseRelativeAfterSpec(doc, sn.RelativeAfter); ok {
+					tc = TimeRelative
+					depAnchor = refA
+					offSec = oSec
+					hasRel = true
+					if pKey != "" {
+						depParam = pKey
+					}
+				}
+			case hasWinTimer:
 				tc = TimeRelative
-				depAnchor = refA
-				offSec = oSec
+				depAnchor = winTimerRefAnchor
+				offSec = winTimerOffSec
 				hasRel = true
-				if pKey != "" {
-					depParam = pKey
+			case !stepBaseDate.IsZero():
+				dayKey := stepBaseDate.Format("2006-01-02")
+				stepDateYMD = dayKey
+				if dayCursorTimed[dayKey] {
+					plannedAt = dayCursor[dayKey]
+					stepAtHHMM = plannedAt.Format("15:04")
+					tc = TimeRelative
+				} else if proj.StartTimeSet && !proj.PlannedStart.IsZero() {
+					plannedAt = time.Date(stepBaseDate.Year(), stepBaseDate.Month(), stepBaseDate.Day(), proj.PlannedStart.Hour(), proj.PlannedStart.Minute(), 0, 0, loc)
+					stepAtHHMM = plannedAt.Format("15:04")
+					if sn.DayOffset == nil || *sn.DayOffset == 0 {
+						tc = TimeFixed
+					} else {
+						tc = TimeRelative
+					}
+				} else {
+					// Untimed date-only step: anchor date for agenda lookup without fabricating a clock time.
+					plannedAt = time.Date(stepBaseDate.Year(), stepBaseDate.Month(), stepBaseDate.Day(), 9, 0, 0, 0, loc)
+					stepAtHHMM = ""
+					tc = TimeUnscheduled
+				}
+			default:
+				stepDateYMD = sn.DateYMD
+				if sn.FixedTimeHHMM != "" {
+					stepAtHHMM = sn.FixedTimeHHMM
 				}
 			}
-		case hasWinTimer:
-			tc = TimeRelative
-			depAnchor = winTimerRefAnchor
-			offSec = winTimerOffSec
-			hasRel = true
-		case !stepMeta.explicitDate.IsZero():
-			tc = TimeUnscheduled
-			plannedAt = time.Date(stepMeta.explicitDate.Year(), stepMeta.explicitDate.Month(), stepMeta.explicitDate.Day(), 9, 0, 0, 0, loc)
-		case (i == 0 || strings.EqualFold(sn.Anchor, "t0")) && !proj.PlannedStart.IsZero():
-			plannedAt = proj.PlannedStart
-			if proj.HasExplicitStartTime {
+
+			// Advance same-day sequential cursor (never blindly chaining across days).
+			if !plannedAt.IsZero() && stepAtHHMM != "" && tc != TimeUnscheduled {
+				dayKey := plannedAt.Format("2006-01-02")
+				nextCur := plannedAt.Add(time.Duration(stepDurationSec) * time.Second)
+				if nextCur.Format("2006-01-02") == dayKey {
+					dayCursor[dayKey] = nextCur
+				} else {
+					dayCursor[dayKey] = time.Date(plannedAt.Year(), plannedAt.Month(), plannedAt.Day(), 23, 59, 0, 0, loc)
+				}
+				dayCursorTimed[dayKey] = true
+			}
+		} else {
+			baseStart := proj.PlannedStart
+			if !stepMeta.explicitDate.IsZero() {
+				hh, mm := 9, 0
+				if proj.HasExplicitStartTime && !proj.PlannedStart.IsZero() {
+					hh, mm = proj.PlannedStart.Hour(), proj.PlannedStart.Minute()
+				}
+				baseStart = time.Date(stepMeta.explicitDate.Year(), stepMeta.explicitDate.Month(), stepMeta.explicitDate.Day(), hh, mm, 0, 0, loc)
+			}
+
+			switch {
+			case !stepMeta.explicitAtTime.IsZero():
 				tc = TimeFixed
-			} else {
+				plannedAt = stepMeta.explicitAtTime
+			case sn.DayOffset != nil && !proj.PlannedStart.IsZero():
+				d := proj.PlannedStart.AddDate(0, 0, *sn.DayOffset)
+				if sn.WindowSpec != "" {
+					if sT, eT, ok := parseWindowHHMMRange(d, sn.WindowSpec, loc); ok {
+						tc = TimeWindow
+						plannedAt = sT
+						windowEnd = eT
+						break
+					}
+				}
+				hh, mm := proj.PlannedStart.Hour(), proj.PlannedStart.Minute()
+				tc = TimeRelative
+				if sn.FixedTimeHHMM != "" {
+					if ph, pm, ok := parseHHMM(sn.FixedTimeHHMM); ok {
+						hh, mm = ph, pm
+						tc = TimeFixed
+					}
+				}
+				plannedAt = time.Date(d.Year(), d.Month(), d.Day(), hh, mm, 0, 0, loc)
+			case sn.WindowSpec != "" && !baseStart.IsZero():
+				if sT, eT, ok := parseWindowHHMMRange(baseStart, sn.WindowSpec, loc); ok {
+					tc = TimeWindow
+					plannedAt = sT
+					windowEnd = eT
+				}
+			case sn.FixedTimeHHMM != "" && !baseStart.IsZero():
+				if hh, mm, ok := parseHHMM(sn.FixedTimeHHMM); ok {
+					tc = TimeFixed
+					plannedAt = time.Date(baseStart.Year(), baseStart.Month(), baseStart.Day(), hh, mm, 0, 0, loc)
+				}
+			case sn.RelativeAfter != "":
+				if refA, oSec, pKey, ok := parseRelativeAfterSpec(doc, sn.RelativeAfter); ok {
+					tc = TimeRelative
+					depAnchor = refA
+					offSec = oSec
+					hasRel = true
+					if pKey != "" {
+						depParam = pKey
+					}
+				}
+			case hasWinTimer:
+				tc = TimeRelative
+				depAnchor = winTimerRefAnchor
+				offSec = winTimerOffSec
+				hasRel = true
+			case !stepMeta.explicitDate.IsZero():
 				tc = TimeUnscheduled
+				plannedAt = time.Date(stepMeta.explicitDate.Year(), stepMeta.explicitDate.Month(), stepMeta.explicitDate.Day(), 9, 0, 0, 0, loc)
+			case (i == 0 || strings.EqualFold(sn.Anchor, "t0")) && !proj.PlannedStart.IsZero():
+				plannedAt = proj.PlannedStart
+				if proj.HasExplicitStartTime {
+					tc = TimeFixed
+				} else {
+					tc = TimeUnscheduled
+				}
+			}
+
+			if !plannedAt.IsZero() {
+				stepDateYMD = plannedAt.Format("2006-01-02")
+				if tc != TimeUnscheduled {
+					stepAtHHMM = plannedAt.Format("15:04")
+				}
 			}
 		}
 
@@ -549,6 +739,11 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 			ActualAt:        stepActual,
 			CompletedAt:     stepCompletedAt,
 			DayOffset:       sn.DayOffset,
+			DayInherited:    sn.DayInherited,
+			DateYMD:         stepDateYMD,
+			AtHHMM:          stepAtHHMM,
+			HasDuration:     hasDuration,
+			DurationMin:     durationMin,
 			DurationSec:     stepDurationSec,
 			HandsOnSec:      handsOnSum,
 			DependsOnAnchor: depAnchor,
@@ -594,6 +789,8 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 			if st.PlannedAt.IsZero() {
 				if baseP := anchorPlanned[rs.depAnchor]; !baseP.IsZero() {
 					st.PlannedAt = baseP.Add(time.Duration(rs.offSec) * time.Second)
+					st.DateYMD = st.PlannedAt.Format("2006-01-02")
+					st.AtHHMM = st.PlannedAt.Format("15:04")
 					changed = true
 					if rs.anchor != "" && anchorPlanned[rs.anchor].IsZero() {
 						anchorPlanned[rs.anchor] = st.PlannedAt
@@ -655,10 +852,14 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 					dd := d
 					evDate := proj.PlannedStart.AddDate(0, 0, dd)
 					hh, mm := proj.PlannedStart.Hour(), proj.PlannedStart.Minute()
+					evAtHHMM := ""
 					if ev.TimeOfDay != "" {
 						if ph, pm, ok := parseHHMM(ev.TimeOfDay); ok {
 							hh, mm = ph, pm
+							evAtHHMM = fmt.Sprintf("%02d:%02d", hh, mm)
 						}
+					} else if proj.StartTimeSet {
+						evAtHHMM = fmt.Sprintf("%02d:%02d", hh, mm)
 					}
 					plannedAt := time.Date(evDate.Year(), evDate.Month(), evDate.Day(), hh, mm, 0, 0, loc)
 					stepID := m.ID + ":" + ev.ID
@@ -689,6 +890,10 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 						Status:         stStatus,
 						PlannedAt:      plannedAt,
 						DayOffset:      &dd,
+						DateYMD:        plannedAt.Format("2006-01-02"),
+						AtHHMM:         evAtHHMM,
+						HasDuration:    durSec > 0,
+						DurationMin:    ev.DurationMin,
 						DurationSec:    durSec,
 						HandsOnSec:     evHandsOn,
 					})
@@ -696,7 +901,106 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 			}
 		}
 	}
+
+	if proj.HandsOnSec < 0 {
+		proj.HandsOnSec = 0
+	}
+	if proj.TotalSpanSec < 0 {
+		proj.TotalSpanSec = 0
+	}
+	finalizeScheduleSpan(&proj)
 	return proj
+}
+
+func finalizeScheduleSpan(proj *ScheduleProjection) {
+	if proj == nil {
+		return
+	}
+	var baseUTC time.Time
+	hasBase := false
+	if normBase := NormalizeDateYMD(proj.ScheduledDate); normBase != "" {
+		if parsed, err := time.Parse("2006-01-02", normBase); err == nil {
+			baseUTC = time.Date(parsed.Year(), parsed.Month(), parsed.Day(), 0, 0, 0, 0, time.UTC)
+			hasBase = true
+		}
+	}
+
+	var minStepUTC, maxUTC time.Time
+	hasMax := false
+	hasMinStep := false
+	if hasBase {
+		maxUTC = baseUTC
+		hasMax = true
+	}
+
+	if hasBase && strings.TrimSpace(proj.DocDuration) != "" {
+		if dur, ok := ParseDurationString(proj.DocDuration); ok && dur > 0 {
+			if dur >= 24*time.Hour {
+				durDays := int(math.Ceil(dur.Hours() / 24.0))
+				durEnd := baseUTC.AddDate(0, 0, durDays)
+				if durEnd.After(maxUTC) {
+					maxUTC = durEnd
+				}
+			} else if proj.StartTimeSet && !proj.PlannedStart.IsZero() {
+				endT := proj.PlannedStart.Add(dur)
+				endUTC := time.Date(endT.Year(), endT.Month(), endT.Day(), 0, 0, 0, 0, time.UTC)
+				if endUTC.After(maxUTC) {
+					maxUTC = endUTC
+				}
+			}
+		}
+	}
+
+	for _, st := range proj.Steps {
+		var stUTC time.Time
+		hasSt := false
+		if st.DateYMD != "" {
+			if parsed, err := time.Parse("2006-01-02", st.DateYMD); err == nil {
+				stUTC = time.Date(parsed.Year(), parsed.Month(), parsed.Day(), 0, 0, 0, 0, time.UTC)
+				hasSt = true
+			}
+		} else if !st.PlannedAt.IsZero() {
+			stUTC = time.Date(st.PlannedAt.Year(), st.PlannedAt.Month(), st.PlannedAt.Day(), 0, 0, 0, 0, time.UTC)
+			hasSt = true
+		}
+		if !hasSt {
+			continue
+		}
+		if !hasMax || stUTC.After(maxUTC) {
+			maxUTC = stUTC
+			hasMax = true
+		}
+		if !hasMinStep || stUTC.Before(minStepUTC) {
+			minStepUTC = stUTC
+			hasMinStep = true
+		}
+	}
+
+	if hasBase {
+		if maxUTC.Before(baseUTC) {
+			maxUTC = baseUTC
+		}
+		proj.EndDateYMD = maxUTC.Format("2006-01-02")
+		proj.SpanDays = int(maxUTC.Sub(baseUTC).Hours()/24) + 1
+		if proj.SpanDays < 1 {
+			proj.SpanDays = 1
+		}
+		return
+	}
+	if hasMax && hasMinStep {
+		proj.EndDateYMD = maxUTC.Format("2006-01-02")
+		proj.SpanDays = int(maxUTC.Sub(minStepUTC).Hours()/24) + 1
+		if proj.SpanDays < 1 {
+			proj.SpanDays = 1
+		}
+		return
+	}
+	proj.EndDateYMD = ""
+	if dur, ok := ParseDurationString(proj.DocDuration); ok && dur >= 24*time.Hour {
+		proj.SpanDays = int(math.Ceil(dur.Hours()/24.0)) + 1
+	} else {
+		proj.SpanDays = 0
+	}
 }
 
 // SelectResumeStep chooses the deterministic human-actionable resume step for
@@ -840,6 +1144,40 @@ func parseStepExtraMeta(doc *Document, sn *StepNode, loc *time.Location) stepExt
 					out.explicitAtTime = ts
 				}
 				break
+			}
+		}
+		return out
+	}
+	if sn.IsStepTag && sn.OpenTagStart >= 0 && sn.OpenTagEnd > sn.OpenTagStart && sn.OpenTagEnd <= len(doc.Source) {
+		openText := doc.Source[sn.OpenTagStart:sn.OpenTagEnd]
+		if lt := strings.IndexByte(openText, '<'); lt >= 0 {
+			if gt := strings.LastIndexByte(openText, '>'); gt > lt {
+				tagBody := strings.TrimSpace(openText[lt+1 : gt])
+				if len(tagBody) >= 4 && strings.EqualFold(tagBody[:4], "step") {
+					parsed := parseStepOpenAttrs(strings.TrimSpace(tagBody[4:]))
+					if parsed.ActualAtRaw != "" {
+						if ts, ok := parseFlexibleTime(parsed.ActualAtRaw, loc); ok {
+							out.explicitActual = ts
+						}
+					}
+					if parsed.CompletedAtRaw != "" {
+						if ts, ok := parseFlexibleTime(parsed.CompletedAtRaw, loc); ok {
+							out.explicitCompleted = ts
+						}
+					}
+					if parsed.DateYMD != "" {
+						if d, ok := parseDateOnlyYMD(parsed.DateYMD, loc); ok {
+							out.explicitDate = d
+						}
+					}
+					if parsed.RawAt != "" {
+						if ts, ok := parseFlexibleTime(parsed.RawAt, loc); ok {
+							out.explicitAtTime = ts
+						} else if d, ok := parseDateOnlyYMD(parsed.RawAt, loc); ok && out.explicitDate.IsZero() {
+							out.explicitDate = d
+						}
+					}
+				}
 			}
 		}
 		return out

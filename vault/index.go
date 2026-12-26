@@ -16,7 +16,7 @@ import (
 
 const (
 	IndexCacheFile          = "cache/index.json"
-	IndexCacheSchemaVersion = 3
+	IndexCacheSchemaVersion = 4
 )
 
 type indexCacheFile struct {
@@ -24,13 +24,16 @@ type indexCacheFile struct {
 	Docs          map[string]IndexedDoc `json:"docs"`
 }
 
-// IndexedDoc holds cached Obsidian-MetadataCache-equivalent metadata for one `.asterml` file.
+// IndexedDoc holds cached Obsidian-MetadataCache-equivalent metadata for one `.md` or `.asterml` file.
 type IndexedDoc struct {
 	RelPath       string               `json:"relPath"`
 	Title         string               `json:"title"`
 	Folder        string               `json:"folder"`
 	Date          string               `json:"date"`
 	StartTime     string               `json:"startTime,omitempty"`
+	Duration      string               `json:"duration,omitempty"`
+	EndDate       string               `json:"endDate,omitempty"`
+	SpanDays      int                  `json:"spanDays,omitempty"`
 	Status        string               `json:"status"`
 	RepeatOf      string               `json:"repeatOf,omitempty"`
 	PlanSnapshot  string               `json:"planSnapshot,omitempty"`
@@ -59,6 +62,13 @@ type IndexedStepSummary struct {
 	ActionKind      string `json:"actionKind,omitempty"`
 	TimeConstraint  string `json:"timeConstraint,omitempty"`
 	Status          string `json:"status,omitempty"`
+	DayOffset       *int   `json:"dayOffset,omitempty"`
+	DayInherited    bool   `json:"dayInherited,omitempty"`
+	DateYMD         string `json:"dateYMD,omitempty"`
+	AtHHMM          string `json:"atHHMM,omitempty"`
+	HasDuration     bool   `json:"hasDuration,omitempty"`
+	DurationMin     int    `json:"durationMin,omitempty"`
+	DurationSec     int    `json:"durationSec,omitempty"`
 	PlannedAtRFC    string `json:"plannedAt,omitempty"`
 	ForecastAtRFC   string `json:"forecastAt,omitempty"`
 	ActualAtRFC     string `json:"actualAt,omitempty"`
@@ -347,6 +357,8 @@ func indexOneSource(f FileEntry, src string, mtime int64) IndexedDoc {
 	groupCount := 0
 	handsOnMin := 0
 	totalSpanMin := 0
+	endDate := ""
+	spanDays := 0
 
 	pantrySeen := map[string]bool{}
 	addPantry := func(c string) {
@@ -377,6 +389,8 @@ func indexOneSource(f FileEntry, src string, mtime int64) IndexedDoc {
 		proj := asterdoc.ProjectSchedule(parsed, graph, time.Now())
 		handsOnMin = (proj.HandsOnSec + 59) / 60
 		totalSpanMin = (proj.TotalSpanSec + 59) / 60
+		endDate = proj.EndDateYMD
+		spanDays = proj.SpanDays
 
 		if graph != nil {
 			groupCount = len(graph.Groups)
@@ -399,6 +413,11 @@ func indexOneSource(f FileEntry, src string, mtime int64) IndexedDoc {
 			if !st.WindowEnd.IsZero() {
 				wRFC = st.WindowEnd.Format(time.RFC3339)
 			}
+			var dayCopy *int
+			if st.DayOffset != nil {
+				d := *st.DayOffset
+				dayCopy = &d
+			}
 			stepSummaries = append(stepSummaries, IndexedStepSummary{
 				StepID:          st.StepID,
 				Number:          st.Number,
@@ -406,6 +425,13 @@ func indexOneSource(f FileEntry, src string, mtime int64) IndexedDoc {
 				ActionKind:      string(st.ActionKind),
 				TimeConstraint:  string(st.TimeConstraint),
 				Status:          string(st.Status),
+				DayOffset:       dayCopy,
+				DayInherited:    st.DayInherited,
+				DateYMD:         st.DateYMD,
+				AtHHMM:          st.AtHHMM,
+				HasDuration:     st.HasDuration,
+				DurationMin:     st.DurationMin,
+				DurationSec:     st.DurationSec,
 				PlannedAtRFC:    pRFC,
 				ForecastAtRFC:   fRFC,
 				ActualAtRFC:     aRFC,
@@ -476,6 +502,9 @@ func indexOneSource(f FileEntry, src string, mtime int64) IndexedDoc {
 		Folder:        f.Folder,
 		Date:          date,
 		StartTime:     fm.StartTime,
+		Duration:      strings.TrimSpace(fm.Duration),
+		EndDate:       endDate,
+		SpanDays:      spanDays,
 		Status:        status,
 		RepeatOf:      strings.TrimSpace(fm.RepeatOf),
 		PlanSnapshot:  strings.TrimSpace(fm.PlanSnapshot),
@@ -497,7 +526,7 @@ func indexOneSource(f FileEntry, src string, mtime int64) IndexedDoc {
 	}
 }
 
-// SearchFullText searches titles, steps, metadata, and every line of non-template `.asterml` files.
+// SearchFullText searches titles, steps, metadata, and every line of non-template `.md`/`.asterml` files.
 func (idx *VaultIndex) SearchFullText(query string, limit int) []SearchHit {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if idx == nil || q == "" {
@@ -566,7 +595,7 @@ func (idx *VaultIndex) BacklinksFor(targetRel string) []LinkRef {
 	if idx == nil || strings.TrimSpace(targetRel) == "" {
 		return nil
 	}
-	norm := strings.TrimSuffix(filepath.ToSlash(targetRel), ".asterml")
+	norm := trimNoteExt(filepath.ToSlash(targetRel))
 	base := strings.TrimSuffix(filepath.Base(targetRel), filepath.Ext(targetRel))
 	idx.mu.RLock()
 	targetTitle := base
@@ -578,12 +607,12 @@ func (idx *VaultIndex) BacklinksFor(targetRel string) []LinkRef {
 		if rel == targetRel {
 			continue
 		}
-		if d.RepeatOf != "" && (d.RepeatOf == targetRel || d.RepeatOf == norm || strings.EqualFold(d.RepeatOf, base) || strings.EqualFold(d.RepeatOf, targetTitle)) {
+		if d.RepeatOf != "" && (d.RepeatOf == targetRel || trimNoteExt(filepath.ToSlash(d.RepeatOf)) == norm || strings.EqualFold(d.RepeatOf, base) || strings.EqualFold(d.RepeatOf, targetTitle)) {
 			out = append(out, LinkRef{SourceRel: rel, SourceTitle: d.Title, SourceDate: d.Date, Kind: "repeat_of"})
 			continue
 		}
 		for _, wl := range d.WikiLinks {
-			wNorm := strings.TrimSuffix(filepath.ToSlash(wl), ".asterml")
+			wNorm := trimNoteExt(filepath.ToSlash(wl))
 			if wNorm == norm || strings.EqualFold(wNorm, base) || strings.EqualFold(wNorm, targetTitle) {
 				out = append(out, LinkRef{SourceRel: rel, SourceTitle: d.Title, SourceDate: d.Date, Kind: "wikilink"})
 				break
