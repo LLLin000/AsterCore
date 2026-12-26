@@ -164,6 +164,10 @@ func renderAsterLabVisualBody(tok tokens.Tokens, parsed ParsedAsterLabFence, cfg
 		if renderRatioPreview(tok, parsed) {
 			return
 		}
+	case "mass_volume", "solid_prep", "wv_prep", "weigh_prep":
+		if renderMassVolumePreview(tok, parsed) {
+			return
+		}
 	case "serial_dilution":
 		if renderSerialDilutionPreview(tok, parsed) {
 			return
@@ -419,6 +423,460 @@ func renderRatioPreview(tok tokens.Tokens, parsed ParsedAsterLabFence) bool {
 	return true
 }
 
+// massVolumeSpec holds normalized physical parameters for solid-in-liquid (w/v)
+// solution preparation, strictly distinct from liquid 1:N v/v ratio dilution.
+type massVolumeSpec struct {
+	Solute        string
+	Solvent       string
+	TargetPct     float64
+	TargetConc    float64
+	TargetUnit    string
+	TargetDisplay string
+	FinalVol      float64
+	VolumeUnit    string
+	FinalVolML    float64
+	MassNeeded    float64
+	MassUnit      string
+	MassG         float64
+	EffectivePct  float64
+	OveragePct    float64
+	Storage       string
+	Notes         string
+}
+
+func parseMassVolumeSpec(data map[string]any) (massVolumeSpec, bool) {
+	if len(data) == 0 {
+		return massVolumeSpec{}, false
+	}
+
+	spec := massVolumeSpec{
+		Solute: sanitizeDisplayText(firstNonEmptyStr(
+			strField(data, "solute"),
+			strField(data, "solute_name"),
+			strField(data, "reagent"),
+			strField(data, "powder"),
+		)),
+		Solvent: sanitizeDisplayText(firstNonEmptyStr(
+			strField(data, "solvent"),
+			strField(data, "solvent_name"),
+			strField(data, "diluent"),
+			strField(data, "diluent_name"),
+			strField(data, "buffer"),
+		)),
+		OveragePct: floatField(data, "overage_pct", floatField(data, "overage", 0)),
+		Storage: sanitizeDisplayText(firstNonEmptyStr(
+			strField(data, "storage"),
+			strField(data, "storage_temp"),
+			strField(data, "store"),
+		)),
+		Notes: sanitizeDisplayText(strings.Join(
+			strSliceField(data, "notes", "note", "instructions"),
+			"；",
+		)),
+	}
+	if spec.Solute == "" {
+		spec.Solute = "溶质"
+	}
+	if spec.Solvent == "" {
+		spec.Solvent = "溶剂"
+	}
+
+	// 1. Parse final volume + unit (normalized to mL for exact w/v math).
+	volVal, volUnit, hasVol := parseQtyWithUnit(
+		data,
+		[]string{"final_volume", "total_volume", "volume"},
+		[]string{"volume_unit", "vol_unit"},
+		"mL",
+	)
+	if !hasVol {
+		if v := floatField(data, "final_volume_ml", floatField(data, "volume_ml", 0)); v > 0 {
+			volVal, volUnit, hasVol = v, "mL", true
+		} else if v := floatField(data, "final_volume_ul", floatField(data, "volume_ul", 0)); v > 0 {
+			volVal, volUnit, hasVol = v, "µL", true
+		}
+	}
+	if !hasVol || volVal <= 0 {
+		return massVolumeSpec{}, false
+	}
+	volUnit = canonicalVolumeUnit(volUnit)
+	volML, okVol := volumeToML(volVal, volUnit)
+	if !okVol || volML <= 0 {
+		return massVolumeSpec{}, false
+	}
+	spec.FinalVol = roundClean(volVal)
+	spec.VolumeUnit = volUnit
+	spec.FinalVolML = volML
+
+	// 2. Parse target concentration: either w/v % (`target_pct`) or mass/vol (`target_conc` + `target_unit`).
+	if pctVal, _, okPct := parseQtyWithUnit(
+		data,
+		[]string{"target_pct", "percent_wv", "wv_pct", "target_wv_pct"},
+		nil,
+		"%",
+	); okPct && pctVal > 0 {
+		spec.TargetPct = roundClean(pctVal)
+	}
+	if concVal, concUnit, okConc := parseQtyWithUnit(
+		data,
+		[]string{"target_conc", "concentration", "conc"},
+		[]string{"target_unit", "conc_unit", "unit"},
+		"mg/mL",
+	); okConc && concVal > 0 {
+		if isPercentWVUnit(concUnit) {
+			if spec.TargetPct == 0 {
+				spec.TargetPct = roundClean(concVal)
+			}
+		} else {
+			spec.TargetConc = roundClean(concVal)
+			spec.TargetUnit = strings.TrimSpace(concUnit)
+		}
+	}
+
+	// 3. Parse explicit mass_needed or auto-compute from target_pct / target_conc & final_volume_mL.
+	explicitMassUnit := firstNonEmptyStr(strField(data, "mass_unit"), strField(data, "weight_unit"))
+	massVal, massUnit, hasMass := parseQtyWithUnit(
+		data,
+		[]string{"mass_needed", "mass", "weight"},
+		[]string{"mass_unit", "weight_unit"},
+		"g",
+	)
+	if !hasMass {
+		if v := floatField(data, "mass_g", 0); v > 0 {
+			massVal, massUnit, hasMass = v, "g", true
+		} else if v := floatField(data, "mass_mg", 0); v > 0 {
+			massVal, massUnit, hasMass = v, "mg", true
+		} else if v := floatField(data, "mass_ug", 0); v > 0 {
+			massVal, massUnit, hasMass = v, "µg", true
+		}
+	}
+
+	if hasMass && massVal > 0 {
+		massUnit = canonicalMassUnit(massUnit)
+		massG, okMass := massToGrams(massVal, massUnit)
+		if !okMass || massG <= 0 {
+			return massVolumeSpec{}, false
+		}
+		spec.MassNeeded = roundClean(massVal)
+		spec.MassUnit = massUnit
+		spec.MassG = massG
+	} else {
+		var computedG float64
+		if spec.TargetPct > 0 {
+			res := scimath.ComputeMolarity(scimath.MolarityInput{
+				Mode:      "percent_wv",
+				PercentWV: spec.TargetPct,
+				VolumeML:  spec.FinalVolML,
+			})
+			if res.Valid && res.MassG > 0 {
+				computedG = res.MassG
+			}
+		} else if spec.TargetConc > 0 {
+			if gPerML, ok := massConcToGPerML(spec.TargetConc, spec.TargetUnit); ok && gPerML > 0 {
+				computedG = gPerML * spec.FinalVolML
+			}
+		}
+		if computedG <= 0 {
+			return massVolumeSpec{}, false
+		}
+		spec.MassG = computedG
+		if explicitMassUnit != "" {
+			u := canonicalMassUnit(explicitMassUnit)
+			if scaled, ok := gramsToMassUnit(computedG, u); ok {
+				spec.MassNeeded = roundClean(scaled)
+				spec.MassUnit = u
+			}
+		}
+		if spec.MassUnit == "" {
+			spec.MassNeeded, spec.MassUnit = smartMassFromGrams(computedG)
+		}
+	}
+
+	// 4. Derive effective w/v % and human-readable target concentration label.
+	if spec.TargetPct > 0 {
+		spec.EffectivePct = spec.TargetPct
+		spec.TargetDisplay = fmt.Sprintf("%s%% w/v", trimFloat(spec.TargetPct))
+	} else if spec.TargetConc > 0 {
+		spec.EffectivePct = roundClean((spec.MassG / spec.FinalVolML) * 100.0)
+		spec.TargetDisplay = fmt.Sprintf("%s %s", trimFloat(spec.TargetConc), spec.TargetUnit)
+	} else {
+		spec.EffectivePct = roundClean((spec.MassG / spec.FinalVolML) * 100.0)
+		spec.TargetDisplay = fmt.Sprintf("%s%% w/v", trimFloat(spec.EffectivePct))
+	}
+
+	return spec, true
+}
+
+func renderMassVolumePreview(tok tokens.Tokens, parsed ParsedAsterLabFence) bool {
+	spec, ok := parseMassVolumeSpec(parsed.Data)
+	if !ok {
+		return false
+	}
+
+	massDisplay := fmt.Sprintf("%s %s", trimFloat(spec.MassNeeded), spec.MassUnit)
+	volDisplay := fmt.Sprintf("%s %s", trimFloat(spec.FinalVol), spec.VolumeUnit)
+
+	// Compose concise scientific subtitle (never liquid 1:N v/v ratio!).
+	subParts := make([]string, 0, 4)
+	if spec.TargetPct > 0 {
+		mgPerML := roundClean(spec.TargetPct * 10.0)
+		subParts = append(subParts, fmt.Sprintf("%s%% w/v（%s mg/mL）", trimFloat(spec.TargetPct), trimFloat(mgPerML)))
+	} else if spec.TargetDisplay != "" {
+		subParts = append(subParts, spec.TargetDisplay)
+	}
+	subParts = append(subParts, "溶剂 "+spec.Solvent)
+	if spec.OveragePct > 0 {
+		subParts = append(subParts, fmt.Sprintf("含 %s%% 余量", trimFloat(spec.OveragePct)))
+	}
+
+	// Geometric solute vs solvent proportion bar (clamped for visual legibility).
+	soluteFrac := clampFrac(spec.EffectivePct / 100.0)
+	if soluteFrac > 0 && soluteFrac < 0.03 {
+		soluteFrac = 0.03
+	}
+	if soluteFrac > 0.95 {
+		soluteFrac = 0.95
+	}
+	solventFrac := float32(1.0) - soluteFrac
+	barOpts := []geo.RatioOption{
+		geo.WithRatioHeight(float32(tok.Spacing8)),
+		geo.WithRatioLabel(fmt.Sprintf("称重定容 · %s 溶于 %s", spec.Solute, spec.Solvent)),
+	}
+	if spec.OveragePct > 0 {
+		barOpts = append(barOpts, geo.WithOverfill(float32(spec.OveragePct/100.0)))
+	}
+
+	soluteLabel := "称取溶质"
+	if spec.Solute != "" && spec.Solute != "溶质" {
+		soluteLabel = "称取溶质 · " + spec.Solute
+	}
+	solventLabel := "溶剂定容至"
+	if spec.Solvent != "" && spec.Solvent != "溶剂" {
+		solventLabel = "溶剂定容至 · " + spec.Solvent
+	}
+	kpis := [][2]string{
+		{soluteLabel, massDisplay},
+		{solventLabel, volDisplay},
+		{"目标浓度", spec.TargetDisplay},
+	}
+	if spec.OveragePct > 0 {
+		kpis = append(kpis, [2]string{"余量", formatPctOrDash(spec.OveragePct)})
+	}
+
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Padding(float32(tok.Spacing12)),
+		s.Gap(float32(tok.Spacing8)),
+	).Children(func() {
+		ui.Text(strings.Join(subParts, " · ")).Style(
+			s.FontSize(float32(tok.TextMeta)),
+			s.FontFeatures("tnum"),
+			s.TextColor(tok.TextMuted),
+		)
+		geo.RatioBar(tok, []geo.RatioSegment{
+			{Fraction: soluteFrac, Color: tok.InfoText, Label: spec.Solute},
+			{Fraction: solventFrac, Color: tok.TextMuted.Alpha(0.25), Label: spec.Solvent},
+		}, barOpts...)
+		renderFenceKPIStrip(tok, kpis)
+		if spec.Storage != "" || spec.Notes != "" {
+			footParts := make([]string, 0, 2)
+			if spec.Storage != "" {
+				footParts = append(footParts, "储存："+spec.Storage)
+			}
+			if spec.Notes != "" {
+				footParts = append(footParts, spec.Notes)
+			}
+			ui.Text(strings.Join(footParts, " · ")).Style(
+				s.FontSize(float32(tok.TextMeta)),
+				s.TextColor(tok.TextMuted),
+			)
+		}
+	})
+	return true
+}
+
+func parseQtyWithUnit(m map[string]any, valKeys []string, unitKeys []string, defaultUnit string) (float64, string, bool) {
+	if m == nil {
+		return 0, "", false
+	}
+	fallbackUnit := ""
+	for _, uk := range unitKeys {
+		if u := strField(m, uk); u != "" {
+			fallbackUnit = u
+			break
+		}
+	}
+	if fallbackUnit == "" {
+		fallbackUnit = defaultUnit
+	}
+	for _, k := range valKeys {
+		raw, ok := m[k]
+		if !ok || raw == nil {
+			continue
+		}
+		switch x := raw.(type) {
+		case float64:
+			return x, fallbackUnit, true
+		case int:
+			return float64(x), fallbackUnit, true
+		case int64:
+			return float64(x), fallbackUnit, true
+		case map[string]any:
+			v := floatField(x, "value", math.NaN())
+			if !math.IsNaN(v) {
+				u := firstNonEmptyStr(strField(x, "unit"), fallbackUnit)
+				return v, u, true
+			}
+		case string:
+			v, u, parsed := splitLeadingNumberAndUnit(x)
+			if parsed {
+				if u == "" {
+					u = fallbackUnit
+				}
+				return v, u, true
+			}
+		}
+	}
+	return 0, "", false
+}
+
+func splitLeadingNumberAndUnit(raw string) (float64, string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, "", false
+	}
+	i := 0
+	for i < len(s) {
+		ch := s[i]
+		if (ch >= '0' && ch <= '9') || ch == '.' || ch == '+' || ch == '-' || ch == 'e' || ch == 'E' {
+			i++
+			continue
+		}
+		break
+	}
+	if i == 0 {
+		return 0, "", false
+	}
+	numStr := s[:i]
+	v, err := strconv.ParseFloat(numStr, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, "", false
+	}
+	return v, strings.TrimSpace(s[i:]), true
+}
+
+func canonicalVolumeUnit(u string) string {
+	switch strings.ToLower(strings.TrimSpace(u)) {
+	case "l", "liter", "liters", "litre", "litres":
+		return "L"
+	case "ul", "µl", "μl", "microliter", "microliters":
+		return "µL"
+	default:
+		return "mL"
+	}
+}
+
+func volumeToML(v float64, unit string) (float64, bool) {
+	switch strings.ToLower(strings.TrimSpace(unit)) {
+	case "l", "liter", "liters", "litre", "litres":
+		return v * 1000.0, true
+	case "ml", "milliliter", "milliliters", "":
+		return v, true
+	case "ul", "µl", "μl", "microliter", "microliters":
+		return v / 1000.0, true
+	default:
+		return 0, false
+	}
+}
+
+func canonicalMassUnit(u string) string {
+	switch strings.ToLower(strings.TrimSpace(u)) {
+	case "kg":
+		return "kg"
+	case "mg":
+		return "mg"
+	case "ug", "µg", "μg":
+		return "µg"
+	case "ng":
+		return "ng"
+	default:
+		return "g"
+	}
+}
+
+func massToGrams(v float64, unit string) (float64, bool) {
+	switch strings.ToLower(strings.TrimSpace(unit)) {
+	case "kg":
+		return v * 1000.0, true
+	case "g", "":
+		return v, true
+	case "mg":
+		return v / 1000.0, true
+	case "ug", "µg", "μg":
+		return v / 1e6, true
+	case "ng":
+		return v / 1e9, true
+	default:
+		return 0, false
+	}
+}
+
+func gramsToMassUnit(g float64, unit string) (float64, bool) {
+	switch strings.ToLower(strings.TrimSpace(unit)) {
+	case "kg":
+		return g / 1000.0, true
+	case "g", "":
+		return g, true
+	case "mg":
+		return g * 1000.0, true
+	case "ug", "µg", "μg":
+		return g * 1e6, true
+	case "ng":
+		return g * 1e9, true
+	default:
+		return 0, false
+	}
+}
+
+func smartMassFromGrams(g float64) (float64, string) {
+	switch {
+	case g >= 1000.0:
+		return roundClean(g / 1000.0), "kg"
+	case g >= 1.0:
+		return roundClean(g), "g"
+	case g >= 0.001:
+		return roundClean(g * 1000.0), "mg"
+	default:
+		return roundClean(g * 1e6), "µg"
+	}
+}
+
+func isPercentWVUnit(u string) bool {
+	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(u), " ", ""))
+	return norm == "%" || norm == "%w/v" || norm == "w/v%" || norm == "w/v" || norm == "%(w/v)"
+}
+
+func massConcToGPerML(conc float64, unit string) (float64, bool) {
+	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(unit), " ", ""))
+	switch norm {
+	case "g/ml":
+		return conc, true
+	case "mg/ml", "g/l":
+		return conc / 1000.0, true
+	case "ug/ml", "µg/ml", "μg/ml", "mg/l":
+		return conc / 1e6, true
+	case "ng/ml", "ug/l", "µg/l", "μg/l":
+		return conc / 1e9, true
+	case "%", "%w/v", "w/v%", "w/v", "%(w/v)":
+		return conc / 100.0, true
+	default:
+		return 0, false
+	}
+}
+
+func roundClean(v float64) float64 {
+	return math.Round(v*1e6) / 1e6
+}
+
 func renderSerialDilutionPreview(tok tokens.Tokens, parsed ParsedAsterLabFence) bool {
 	topConc := floatField(parsed.Data, "top_conc", 0)
 	factor := floatField(parsed.Data, "dilution_factor", 0)
@@ -533,6 +991,8 @@ func fenceIconForKind(kind string) *ui.SVG {
 		return lucide.Grid3x3()
 	case "mastermix", "ratio_prep", "ratio_dilution", "solution_prep", "serial_dilution":
 		return lucide.FlaskConical()
+	case "mass_volume", "solid_prep", "wv_prep", "weigh_prep":
+		return lucide.Scale()
 	case "standard_curve", "dose_response":
 		return lucide.TrendingUp()
 	case "schedule_calendar", "schedule", "timeline":

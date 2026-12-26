@@ -12,10 +12,10 @@ import (
 )
 
 // ExtractCardTSV extracts clean, Excel / GraphPad Prism–pasteable tab-separated
-// values (TSV) from supported chat fence bodies (csv, tsv, krt_table, dilution /
-// serial_dilution / mastermix / ratio_dilution, vivarium, plate / plate_layout,
-// calendar_agenda / schedule_calendar). Returns ("", false) when the kind is not
-// tabular or the body yields no structured rows.
+// values (TSV) from supported chat fence bodies (csv, tsv, krt_table, mass_volume /
+// solid_prep / wv_prep / weigh_prep, dilution / serial_dilution / mastermix /
+// ratio_dilution, vivarium, plate / plate_layout, calendar_agenda / schedule_calendar).
+// Returns ("", false) when the kind is not tabular or the body yields no structured rows.
 func ExtractCardTSV(kind, body string) (string, bool) {
 	trimmed := strings.TrimSpace(body)
 	if trimmed == "" {
@@ -38,6 +38,8 @@ func ExtractCardTSV(kind, body string) (string, bool) {
 	switch resolvedKind {
 	case "krt_table":
 		return extractKRTTSV(data)
+	case "mass_volume", "solid_prep", "wv_prep", "weigh_prep":
+		return extractMassVolumeTSV(data)
 	case "serial_dilution":
 		return extractSerialDilutionTSV(data)
 	case "dilution", "mastermix", "ratio_dilution", "ratio_prep", "solution_prep", "calculator":
@@ -190,7 +192,8 @@ func parseCardDataForTSV(kind, body string) (string, map[string]any) {
 }
 
 func extractDelimitedTSV(raw string, comma rune) (string, bool) {
-	r := csv.NewReader(strings.NewReader(raw))
+	cleaned := strings.TrimPrefix(raw, "\ufeff")
+	r := csv.NewReader(strings.NewReader(cleaned))
 	r.Comma = comma
 	r.FieldsPerRecord = -1
 	r.LazyQuotes = true
@@ -215,6 +218,24 @@ func extractDelimitedTSV(raw string, comma rune) (string, bool) {
 	}
 	if len(rows) == 0 {
 		return strings.Join(headers, "\t"), true
+	}
+	return formatTSV(headers, rows)
+}
+
+func extractMassVolumeTSV(data map[string]any) (string, bool) {
+	spec, ok := parseMassVolumeSpec(data)
+	if !ok {
+		return "", false
+	}
+	soluteNotes := ""
+	if spec.OveragePct > 0 {
+		soluteNotes = fmt.Sprintf("+%s%% overage", trimFloat(spec.OveragePct))
+	}
+	solventNotes := joinNonEmpty("; ", spec.Storage, spec.Notes)
+	headers := []string{"Component", "Amount", "Unit", "Target Conc", "Notes"}
+	rows := [][]string{
+		{spec.Solute, formatTSVFloat(spec.MassNeeded), spec.MassUnit, spec.TargetDisplay, soluteNotes},
+		{spec.Solvent + " (定容至)", formatTSVFloat(spec.FinalVol), spec.VolumeUnit, "", solventNotes},
 	}
 	return formatTSV(headers, rows)
 }

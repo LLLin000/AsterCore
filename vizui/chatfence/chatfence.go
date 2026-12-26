@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterUI/components"
@@ -114,6 +115,7 @@ func Apply(opts *markdown.Options, cfg Config) *markdown.Options {
 	if opts.CodeLink == nil {
 		opts.CodeLink = ResolveScientificCodeLink
 	}
+	ApplyCalmTableMarkdownOpts(opts, cfg.Tokens)
 	return opts
 }
 
@@ -252,6 +254,7 @@ func ParseAsterLabFence(raw string) ParsedAsterLabFence {
 //
 // Document-insertable kinds that keep "插入笔记":
 //   - plate / plate_map / plate_layout (maps to .asterml `plate` module)
+//   - mass_volume / solid_prep / wv_prep / weigh_prep (solid weighing w/v prep)
 //   - dilution / ratio_dilution / serial_dilution / mastermix / ratio_prep /
 //     solution_prep / calculator / cell_seeding (maps to .asterml `calculator` / prep)
 //   - timer / timer_plan (maps to .asterml `timer` / bench segments)
@@ -276,6 +279,8 @@ func friendlyModuleKindZH(kind string) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "plate", "plate_map", "plate_layout":
 		return "孔板布局"
+	case "mass_volume", "solid_prep", "wv_prep", "weigh_prep":
+		return "称重配液"
 	case "mastermix", "ratio_prep", "ratio_dilution", "solution_prep", "calculator", "dilution":
 		return "配液计算"
 	case "serial_dilution":
@@ -377,6 +382,20 @@ func friendlyFieldLabel(k string) string {
 		return "稀释倍数"
 	case "final_volume", "total_volume":
 		return "终体积"
+	case "solute", "solute_name":
+		return "溶质"
+	case "solvent", "solvent_name":
+		return "溶剂"
+	case "mass_needed":
+		return "称取质量"
+	case "target_pct":
+		return "质量体积比 (w/v)"
+	case "target_conc":
+		return "目标浓度"
+	case "storage":
+		return "储存条件"
+	case "notes":
+		return "备注"
 	case "duration":
 		return "时长"
 	case "temperature", "temp":
@@ -399,7 +418,7 @@ func formatCompactValue(v any) string {
 			return "比例稀释"
 		case "c1v1":
 			return "浓度稀释 (C1V1)"
-		case "mass_conc":
+		case "mass_conc", "mass_volume":
 			return "称量配制"
 		case "molarity":
 			return "摩尔浓度配制"
@@ -408,8 +427,8 @@ func formatCompactValue(v any) string {
 		case "equal_volume_discard":
 			return "等体积弃液模式"
 		}
-		if len(x) > 80 {
-			return x[:77] + "..."
+		if utf8.RuneCountInString(x) > 80 {
+			return truncateRunes(x, 77)
 		}
 		return x
 	case []any:
@@ -469,7 +488,8 @@ func ParseDelimitedTable(raw string, comma rune, maxRows int) (ParsedTable, erro
 	if maxRows <= 0 {
 		maxRows = 20
 	}
-	r := csv.NewReader(strings.NewReader(strings.TrimSpace(raw)))
+	cleaned := strings.TrimPrefix(strings.TrimSpace(raw), "\ufeff")
+	r := csv.NewReader(strings.NewReader(cleaned))
 	r.Comma = comma
 	r.FieldsPerRecord = -1
 	r.LazyQuotes = true
@@ -691,6 +711,7 @@ func renderDiffFence(b *markdown.CodeBlockView, cfg Config) {
 func renderDelimitedFence(b *markdown.CodeBlockView, cfg Config, comma rune, label string) {
 	tok := cfg.Tokens
 	showSource := ui.NewSignal(false)
+	scrollState := ui.NewScrollState()
 	cardKind := "csv"
 	if comma == '\t' {
 		cardKind = "tsv"
@@ -716,67 +737,9 @@ func renderDelimitedFence(b *markdown.CodeBlockView, cfg Config, comma rune, lab
 				s.Padding(float32(tok.Spacing8)),
 				s.Gap(float32(tok.Spacing4)),
 			).Children(func() {
-				ui.Column().Style(
-					s.Width(s.Fill),
-					s.Radius(float32(tok.ControlRadius)),
-					s.BorderWidth(1),
-					s.BorderColor(tok.Line1),
-					s.Overflow(s.Clip),
-				).Children(func() {
-					ui.Row().Style(
-						s.Width(s.Fill),
-						s.Padding(float32(tok.Spacing8)*0.75, float32(tok.Spacing12)),
-						s.Background(tok.Fill1.Alpha(0.75)),
-						s.Gap(float32(tok.Spacing12)),
-					).Children(func() {
-						for _, h := range tbl.Headers {
-							ui.Text(h).Selectable().Style(
-								s.FontSize(float32(tok.TextMeta)),
-								s.FontWeight(s.Semibold),
-								s.TextColor(tok.Text),
-								s.Grow(1),
-								s.MinWidth(56),
-								s.SingleLine(true),
-								s.Ellipsis("…"),
-							)
-						}
-					})
-					for rIdx, row := range tbl.Rows {
-						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.Line1))
-						rowBg := s.Transparent
-						if rIdx%2 == 1 {
-							rowBg = tok.Fill1.Alpha(0.28)
-						}
-						ui.Row().Style(
-							s.Width(s.Fill),
-							s.Padding(float32(tok.Spacing8)*0.75, float32(tok.Spacing12)),
-							s.Background(rowBg),
-							s.Gap(float32(tok.Spacing12)),
-						).Children(func() {
-							for cIdx := range tbl.Headers {
-								cell := ""
-								if cIdx < len(row) {
-									cell = row[cIdx]
-								}
-								clr := tok.TextMuted
-								if cIdx == 0 {
-									clr = tok.Text
-								}
-								ui.Text(cell).Selectable().Style(
-									s.FontSize(float32(tok.TextMeta)),
-									s.FontFeatures("tnum"),
-									s.TextColor(clr),
-									s.Grow(1),
-									s.MinWidth(56),
-									s.SingleLine(true),
-									s.Ellipsis("…"),
-								)
-							}
-						})
-					}
-				})
+				renderDelimitedTable(tok, tbl, scrollState)
 				if tbl.Truncated {
-					ui.Text(fmt.Sprintf("已展示前 %d 行（共 %d 行），可切换源码查看完整数据", len(tbl.Rows), tbl.TotalRows)).Style(
+					ui.Text(fmt.Sprintf("已展示前 %d 行（共 %d 行），可切换源码或点击「复制给 Excel/Prism」获取完整数据", len(tbl.Rows), tbl.TotalRows)).Style(
 						s.FontSize(float32(tok.TextMeta)),
 						s.TextColor(tok.TextMuted),
 					)
@@ -815,6 +778,7 @@ func renderFigureFrame(
 	).Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill),
+			s.Wrap(true),
 			s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 			s.Background(tok.Fill1.Alpha(0.35)),
 			s.Align(s.Center),
@@ -828,7 +792,7 @@ func renderFigureFrame(
 				s.FontWeight(s.Medium),
 				s.TextColor(tok.Text),
 				s.Grow(1),
-				s.MinWidth(0),
+				s.MinWidth(96),
 				s.SingleLine(true),
 				s.Ellipsis("…"),
 			)
@@ -846,11 +810,11 @@ func renderFigureFrame(
 			})
 			if b != nil {
 				if tsv, ok := ExtractCardTSV(cardKind, b.Code()); ok {
-					renderCopyHeaderBtn(tok, lucide.Table(), "复制表格", "已复制", func() string {
+					renderCopyHeaderBtn(tok, lucide.Table(), "复制给 Excel/Prism", "已复制", func() string {
 						return tsv
 					})
 				}
-				renderCopyHeaderBtn(tok, lucide.Copy(), "复制", "已复制", func() string {
+				renderCopyHeaderBtn(tok, lucide.Copy(), "复制源码", "已复制", func() string {
 					return trimTrailingNewline(b.Code())
 				})
 			}
@@ -936,9 +900,11 @@ func renderCopyHeaderBtn(tok tokens.Tokens, icon *ui.SVG, label, copiedLabel str
 }
 
 const (
-	maxMediaThumbFileBytes = 16 << 20 // 16 MiB safety cap for inline thumbnail decoding
-	mediaThumbMaxSide      = 480      // Retina-crisp bounded bitmap decode side
-	mediaThumbCacheLimit   = 64
+	maxMediaThumbFileBytes     = 16 << 20   // 16 MiB safety cap for inline thumbnail decoding
+	maxMediaDelimitedFileBytes = 512 * 1024 // 512 KiB safety cap for direct disk CSV/TSV preview
+	mediaDelimitedPreviewRows  = 12         // compact inline row cap in media strip
+	mediaThumbMaxSide          = 480        // Retina-crisp bounded bitmap decode side
+	mediaThumbCacheLimit       = 64
 )
 
 type mediaThumbCacheKey struct {
@@ -954,44 +920,325 @@ type mediaThumbEntry struct {
 	ok     bool
 }
 
+type mediaDelimitedEntry struct {
+	table    ParsedTable
+	fullTSV  string
+	comma    rune
+	sizeByte int64
+	ok       bool
+}
+
 var (
-	mediaThumbMu    sync.RWMutex
-	mediaThumbCache = make(map[mediaThumbCacheKey]mediaThumbEntry)
+	mediaThumbMu        sync.RWMutex
+	mediaThumbCache     = make(map[mediaThumbCacheKey]mediaThumbEntry)
+	mediaDelimitedMu    sync.RWMutex
+	mediaDelimitedCache = make(map[mediaThumbCacheKey]mediaDelimitedEntry)
 )
 
-// RenderMediaStrip renders side-channel files produced by eval (PNG/JPG/WebP/SVG/PDF/HTML/CSV)
-// without injecting base64 into context. Existing local PNG/JPG/WebP/SVG files render as calm
-// clickable thumbnail cards; non-image artifacts and missing/unreadable paths degrade gracefully
-// to clickable attachment chips without panicking.
-func RenderMediaStrip(tok tokens.Tokens, artifacts []MediaArtifact, onOpen func(MediaArtifact)) {
+func cleanMediaArtifactKey(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	norm := strings.ReplaceAll(trimmed, `\`, "/")
+	cleaned := filepath.ToSlash(filepath.Clean(norm))
+	cleaned = strings.TrimPrefix(cleaned, "./")
+	if cleaned == "." {
+		return ""
+	}
+	return cleaned
+}
+
+// DeduplicateMediaArtifacts normalizes artifact paths (TrimSpace, filepath.Clean,
+// slash/relative normalization) so overwriting the same eval output file (e.g.
+// figures/cck8_day6.png) never renders duplicate thumbnails side-by-side.
+// When duplicates occur, the latest entry wins while preserving the visual order
+// of the final unique paths.
+func DeduplicateMediaArtifacts(artifacts []MediaArtifact) []MediaArtifact {
 	if len(artifacts) == 0 {
+		return nil
+	}
+	if len(artifacts) == 1 {
+		return []MediaArtifact{artifacts[0]}
+	}
+	out := make([]MediaArtifact, 0, len(artifacts))
+	idxByPath := make(map[string]int, len(artifacts))
+	idxByRel := make(map[string]int, len(artifacts))
+
+	for _, art := range artifacts {
+		pKey := cleanMediaArtifactKey(art.Path)
+		rKey := cleanMediaArtifactKey(art.RelPath)
+
+		matchedIdx := -1
+		if pKey != "" {
+			if idx, ok := idxByPath[pKey]; ok {
+				matchedIdx = idx
+			}
+		}
+		if matchedIdx < 0 && rKey != "" {
+			if idx, ok := idxByRel[rKey]; ok {
+				prevPath := cleanMediaArtifactKey(out[idx].Path)
+				// Match via RelPath when at least one side has no absolute Path
+				// or both refer to the same canonical Path.
+				if pKey == "" || prevPath == "" || prevPath == pKey {
+					matchedIdx = idx
+				}
+			}
+		}
+
+		if matchedIdx >= 0 {
+			updated := art
+			if strings.TrimSpace(updated.Path) == "" && strings.TrimSpace(out[matchedIdx].Path) != "" {
+				updated.Path = out[matchedIdx].Path
+				pKey = cleanMediaArtifactKey(updated.Path)
+			}
+			out[matchedIdx] = updated
+			if pKey != "" {
+				idxByPath[pKey] = matchedIdx
+			}
+			if rKey != "" {
+				idxByRel[rKey] = matchedIdx
+			}
+			continue
+		}
+
+		idx := len(out)
+		out = append(out, art)
+		if pKey != "" {
+			idxByPath[pKey] = idx
+		}
+		if rKey != "" {
+			idxByRel[rKey] = idx
+		}
+	}
+	return out
+}
+
+// RenderMediaStrip renders side-channel files produced by eval (PNG/JPG/WebP/SVG/PDF/HTML/CSV/TSV)
+// without injecting base64 into context. Artifacts are deduplicated by normalized path (latest wins).
+// Existing local PNG/JPG/WebP/SVG files render as calm clickable thumbnail cards; local UTF-8
+// CSV/TSV files (<= 512 KB) render as verifiable inline data preview cards with one-click Excel/Prism
+// TSV copy; other or unreadable paths degrade gracefully to clickable attachment chips.
+func RenderMediaStrip(tok tokens.Tokens, artifacts []MediaArtifact, onOpen func(MediaArtifact)) {
+	unique := DeduplicateMediaArtifacts(artifacts)
+	if len(unique) == 0 {
 		return
 	}
-	ui.Row().Style(
+
+	type stripItem struct {
+		art       MediaArtifact
+		kind      string
+		lbl       string
+		sizeStr   string
+		thumb     mediaThumbEntry
+		delimited mediaDelimitedEntry
+	}
+
+	items := make([]stripItem, 0, len(unique))
+	for _, a := range unique {
+		art := a
+		kind := effectiveMediaKind(art)
+		lbl := strings.TrimSpace(art.RelPath)
+		if lbl == "" {
+			lbl = strings.TrimSpace(art.Path)
+		}
+		if lbl == "" {
+			lbl = mediaKindLabelZH(kind)
+		}
+		sizeBytes := art.SizeByte
+		delim := loadMediaDelimitedPreview(art)
+		if delim.ok && sizeBytes <= 0 {
+			sizeBytes = delim.sizeByte
+		}
+		var thumb mediaThumbEntry
+		if !delim.ok {
+			thumb = loadMediaArtifactThumbnail(art)
+		}
+		items = append(items, stripItem{
+			art:       art,
+			kind:      kind,
+			lbl:       lbl,
+			sizeStr:   formatMediaArtifactSize(sizeBytes),
+			thumb:     thumb,
+			delimited: delim,
+		})
+	}
+
+	ui.Column().Style(
 		s.Width(s.Fill),
-		s.Wrap(true),
-		s.Align(s.Start),
 		s.Gap(float32(tok.Spacing8)),
 	).Children(func() {
-		for _, a := range artifacts {
-			art := a
-			kind := effectiveMediaKind(art)
-			lbl := strings.TrimSpace(art.RelPath)
-			if lbl == "" {
-				lbl = strings.TrimSpace(art.Path)
+		var rowBatch []stripItem
+		flushRow := func() {
+			if len(rowBatch) == 0 {
+				return
 			}
-			if lbl == "" {
-				lbl = mediaKindLabelZH(kind)
-			}
-			sizeStr := formatMediaArtifactSize(art.SizeByte)
-			thumb := loadMediaArtifactThumbnail(art)
-			if thumb.ok && thumb.src != nil {
-				renderMediaThumbnailCard(tok, art, kind, lbl, sizeStr, thumb, onOpen)
+			batch := rowBatch
+			rowBatch = nil
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Wrap(true),
+				s.Align(s.Start),
+				s.Gap(float32(tok.Spacing8)),
+			).Children(func() {
+				for _, it := range batch {
+					if it.thumb.ok && it.thumb.src != nil {
+						renderMediaThumbnailCard(tok, it.art, it.kind, it.lbl, it.sizeStr, it.thumb, onOpen)
+						continue
+					}
+					renderMediaAttachmentChip(tok, it.art, it.kind, it.lbl, it.sizeStr, onOpen)
+				}
+			})
+		}
+
+		for _, it := range items {
+			if it.delimited.ok {
+				flushRow()
+				renderMediaDelimitedCard(tok, it.art, it.lbl, it.sizeStr, it.delimited, onOpen)
 				continue
 			}
-			renderMediaAttachmentChip(tok, art, kind, lbl, sizeStr, onOpen)
+			rowBatch = append(rowBatch, it)
 		}
+		flushRow()
 	})
+}
+
+func renderMediaDelimitedCard(
+	tok tokens.Tokens,
+	art MediaArtifact,
+	lbl, sizeStr string,
+	entry mediaDelimitedEntry,
+	onOpen func(MediaArtifact),
+) {
+	scrollState := ui.NewScrollState()
+	meta := fmt.Sprintf("（%d 行）", entry.table.TotalRows)
+	if sizeStr != "" {
+		meta = fmt.Sprintf("（%d 行 · %s）", entry.table.TotalRows, sizeStr)
+	}
+	headerTitle := lbl + " " + meta
+
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Background(tok.Surface),
+		s.Radius(float32(tok.PanelRadius)),
+		s.BorderWidth(1),
+		s.BorderColor(tok.Line2),
+		s.Overflow(s.Clip),
+	).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Wrap(true),
+			s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+			s.Background(tok.Fill1.Alpha(0.35)),
+			s.Align(s.Center),
+			s.Gap(float32(tok.Spacing4)),
+		).Children(func() {
+			components.IconBoxSized(lucide.FileSpreadsheet(), tok.IconSm, tok.TextMuted)
+			ui.Text(headerTitle).Style(
+				s.FontSize(float32(tok.TextMeta)),
+				s.FontWeight(s.Medium),
+				s.FontFeatures("tnum"),
+				s.TextColor(tok.Text),
+				s.Grow(1),
+				s.MinWidth(96),
+				s.SingleLine(true),
+				s.Ellipsis("…"),
+			)
+			renderCopyHeaderBtn(tok, lucide.Table(), "复制给 Excel/Prism", "已复制", func() string {
+				return entry.fullTSV
+			})
+			renderQuietHeaderBtn(tok, lucide.ExternalLink(), "打开文件", false, func() {
+				if onOpen != nil {
+					onOpen(art)
+				}
+			})
+		})
+		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.Line1))
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Padding(float32(tok.Spacing8)),
+			s.Gap(float32(tok.Spacing4)),
+		).Children(func() {
+			renderDelimitedTable(tok, entry.table, scrollState)
+			if entry.table.Truncated {
+				ui.Text(fmt.Sprintf("已展示前 %d 行（共 %d 行），点击「复制给 Excel/Prism」复制完整实测数据", len(entry.table.Rows), entry.table.TotalRows)).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.TextColor(tok.TextMuted),
+				)
+			}
+		})
+	})
+}
+
+func delimitedArtifactComma(art MediaArtifact) (rune, bool) {
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(art.Path)))
+	if ext == "" {
+		ext = strings.ToLower(filepath.Ext(strings.TrimSpace(art.RelPath)))
+	}
+	switch ext {
+	case ".csv":
+		return ',', true
+	case ".tsv":
+		return '\t', true
+	default:
+		return 0, false
+	}
+}
+
+func loadMediaDelimitedPreview(art MediaArtifact) mediaDelimitedEntry {
+	path := strings.TrimSpace(art.Path)
+	if path == "" {
+		return mediaDelimitedEntry{}
+	}
+	comma, okExt := delimitedArtifactComma(art)
+	if !okExt {
+		return mediaDelimitedEntry{}
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxMediaDelimitedFileBytes {
+		return mediaDelimitedEntry{}
+	}
+	key := mediaThumbCacheKey{
+		path:    path,
+		modNano: info.ModTime().UnixNano(),
+		size:    info.Size(),
+	}
+	mediaDelimitedMu.RLock()
+	if cached, ok := mediaDelimitedCache[key]; ok {
+		mediaDelimitedMu.RUnlock()
+		return cached
+	}
+	mediaDelimitedMu.RUnlock()
+
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 || !utf8.Valid(data) {
+		return mediaDelimitedEntry{}
+	}
+	raw := string(data)
+	tbl, err := ParseDelimitedTable(raw, comma, mediaDelimitedPreviewRows)
+	if err != nil || len(tbl.Headers) == 0 {
+		return mediaDelimitedEntry{}
+	}
+	fullTSV, okTSV := extractDelimitedTSV(strings.TrimSpace(raw), comma)
+	if !okTSV || fullTSV == "" {
+		return mediaDelimitedEntry{}
+	}
+
+	entry := mediaDelimitedEntry{
+		table:    tbl,
+		fullTSV:  fullTSV,
+		comma:    comma,
+		sizeByte: info.Size(),
+		ok:       true,
+	}
+
+	mediaDelimitedMu.Lock()
+	if len(mediaDelimitedCache) >= mediaThumbCacheLimit {
+		mediaDelimitedCache = make(map[mediaThumbCacheKey]mediaDelimitedEntry, mediaThumbCacheLimit)
+	}
+	mediaDelimitedCache[key] = entry
+	mediaDelimitedMu.Unlock()
+	return entry
 }
 
 func renderMediaThumbnailCard(

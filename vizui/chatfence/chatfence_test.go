@@ -807,6 +807,7 @@ func TestIsInsertableAsterLabKind(t *testing.T) {
 
 	insertable := []string{
 		"plate", "plate_map", "plate_layout",
+		"mass_volume", "solid_prep", "wv_prep", "weigh_prep",
 		"dilution", "ratio_dilution", "serial_dilution", "mastermix", "calculator", "cell_seeding",
 		"timer", "timer_plan",
 		"protocol_brief", "design_note",
@@ -1097,6 +1098,10 @@ func TestRenderMediaStripThumbnailsAndGracefulFallback(t *testing.T) {
 	if err := os.WriteFile(csvPath, []byte("group,mean\nctrl,1.0\n"), 0o644); err != nil {
 		t.Fatalf("write csv: %v", err)
 	}
+	mislabeledCSVPath := filepath.Join(dir, "mislabeled.csv")
+	if err := os.WriteFile(mislabeledCSVPath, []byte("group,mean\ntreated,0.5\n"), 0o644); err != nil {
+		t.Fatalf("write mislabeled csv: %v", err)
+	}
 
 	missingPath := filepath.Join(dir, "does_not_exist.png")
 
@@ -1118,7 +1123,7 @@ func TestRenderMediaStripThumbnailsAndGracefulFallback(t *testing.T) {
 		{Path: missingPath, RelPath: "assets/does_not_exist.png", Kind: "image"},
 		{Path: corruptPNG, RelPath: "assets/corrupt.png", Kind: "image"},
 		{Path: csvPath, RelPath: "assets/summary.csv", Kind: "data"},
-		{Path: csvPath, RelPath: "assets/mislabeled.csv", Kind: "image"},
+		{Path: mislabeledCSVPath, RelPath: "assets/mislabeled.csv", Kind: "image"},
 		{Path: dir, RelPath: "assets/dir_not_file.png", Kind: "image"},
 		{Path: "", RelPath: "assets/rel_only.png", Kind: "image"},
 	}

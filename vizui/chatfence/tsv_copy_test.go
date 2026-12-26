@@ -393,13 +393,13 @@ func TestFigureFrameCopyMorphTrailingNewlineAndTSVButton(t *testing.T) {
 	defer tt.Close()
 
 	tt.Advance(200 * time.Millisecond)
-	if !tt.HasText("复制表格") || !tt.HasText("复制") {
-		t.Fatalf("expected both 复制表格 and 复制 buttons, got %v", tt.Texts())
+	if !tt.HasText("复制给 Excel/Prism") || !tt.HasText("复制源码") {
+		t.Fatalf("expected both 复制给 Excel/Prism and 复制源码 buttons, got %v", tt.Texts())
 	}
 
-	// 1. Clicking 复制 copies raw source WITHOUT trailing newline and morphs to 已复制 for 2s.
-	if err := tt.Click("复制"); err != nil {
-		t.Fatalf("Click(复制) failed: %v", err)
+	// 1. Clicking 复制源码 copies raw source WITHOUT trailing newline and morphs to 已复制 for 2s.
+	if err := tt.Click("复制源码"); err != nil {
+		t.Fatalf("Click(复制源码) failed: %v", err)
 	}
 	tt.Frame()
 	clip := tt.Clipboard()
@@ -407,25 +407,25 @@ func TestFigureFrameCopyMorphTrailingNewlineAndTSVButton(t *testing.T) {
 		t.Fatalf("unexpected raw copy clipboard (must trim trailing \\n): %q", clip)
 	}
 	if !tt.HasText("已复制") {
-		t.Fatalf("expected 复制 button to morph to 已复制, got %v", tt.Texts())
+		t.Fatalf("expected 复制源码 button to morph to 已复制, got %v", tt.Texts())
 	}
 
 	// Still morphed after 1s, reverts back after passing 2s.
 	tt.Advance(1 * time.Second)
 	if !tt.HasText("已复制") {
-		t.Fatalf("expected 复制 button to remain 已复制 at 1s")
+		t.Fatalf("expected 复制源码 button to remain 已复制 at 1s")
 	}
 	tt.Advance(1200 * time.Millisecond)
 	if tt.HasText("已复制") {
 		t.Fatalf("expected 已复制 to revert after 2s, got %v", tt.Texts())
 	}
-	if !tt.HasText("复制") {
-		t.Fatalf("expected 复制 label restored after 2s, got %v", tt.Texts())
+	if !tt.HasText("复制源码") {
+		t.Fatalf("expected 复制源码 label restored after 2s, got %v", tt.Texts())
 	}
 
-	// 2. Clicking 复制表格 copies TSV for Excel/Prism and also morphs for 2s.
-	if err := tt.Click("复制表格"); err != nil {
-		t.Fatalf("Click(复制表格) failed: %v", err)
+	// 2. Clicking 复制给 Excel/Prism copies TSV for Excel/Prism and also morphs for 2s.
+	if err := tt.Click("复制给 Excel/Prism"); err != nil {
+		t.Fatalf("Click(复制给 Excel/Prism) failed: %v", err)
 	}
 	tt.Frame()
 	tsvClip := tt.Clipboard()
@@ -434,16 +434,16 @@ func TestFigureFrameCopyMorphTrailingNewlineAndTSVButton(t *testing.T) {
 		t.Fatalf("TSV clipboard =\n%q\nwant:\n%q", tsvClip, wantTSV)
 	}
 	if !tt.HasText("已复制") {
-		t.Fatalf("expected 复制表格 button to morph to 已复制")
+		t.Fatalf("expected 复制给 Excel/Prism button to morph to 已复制")
 	}
 	tt.Advance(2100 * time.Millisecond)
-	if !tt.HasText("复制表格") || tt.HasText("已复制") {
-		t.Fatalf("expected 复制表格 label restored after 2s, got %v", tt.Texts())
+	if !tt.HasText("复制给 Excel/Prism") || tt.HasText("已复制") {
+		t.Fatalf("expected 复制给 Excel/Prism label restored after 2s, got %v", tt.Texts())
 	}
 
 	// 3. Clicking copy then immediately closing tester cancels timer cleanly (no race/leak).
-	if err := tt.Click("复制"); err != nil {
-		t.Fatalf("second Click(复制) failed: %v", err)
+	if err := tt.Click("复制源码"); err != nil {
+		t.Fatalf("second Click(复制源码) failed: %v", err)
 	}
 	tt.Frame()
 }
@@ -459,11 +459,11 @@ func TestSVGFenceHasNoCopyTableButtonAndCSVFenceHasIt(t *testing.T) {
 		}, 720, 360, ui.TesterOptions{})
 		defer tt.Close()
 		tt.Advance(100 * time.Millisecond)
-		if tt.HasText("复制表格") {
-			t.Fatalf("SVG fence must not show 复制表格 button, got %v", tt.Texts())
+		if tt.HasText("复制给 Excel/Prism") {
+			t.Fatalf("SVG fence must not show 复制给 Excel/Prism button, got %v", tt.Texts())
 		}
-		if !tt.HasText("复制") {
-			t.Fatalf("SVG fence should still show 复制 button")
+		if !tt.HasText("复制源码") {
+			t.Fatalf("SVG fence should still show 复制源码 button")
 		}
 	})
 
@@ -474,16 +474,16 @@ func TestSVGFenceHasNoCopyTableButtonAndCSVFenceHasIt(t *testing.T) {
 		}, 720, 360, ui.TesterOptions{})
 		defer tt.Close()
 		tt.Advance(100 * time.Millisecond)
-		if !tt.HasText("复制表格") {
-			t.Fatalf("CSV fence should show 复制表格 button, got %v", tt.Texts())
+		if !tt.HasText("复制给 Excel/Prism") {
+			t.Fatalf("CSV fence should show 复制给 Excel/Prism button, got %v", tt.Texts())
 		}
-		if err := tt.Click("复制表格"); err != nil {
-			t.Fatalf("Click(复制表格) on CSV failed: %v", err)
+		if err := tt.Click("复制给 Excel/Prism"); err != nil {
+			t.Fatalf("Click(复制给 Excel/Prism) on CSV failed: %v", err)
 		}
 		tt.Frame()
 		want := "Well\tGroup\tOD450\nA1\tControl\t0.85\nA2\tTreated\t0.42"
 		if got := tt.Clipboard(); got != want {
-			t.Fatalf("CSV 复制表格 clipboard = %q, want %q", got, want)
+			t.Fatalf("CSV 复制给 Excel/Prism clipboard = %q, want %q", got, want)
 		}
 
 		// Verify CSV header and body cells are selectable via pointer focus + selectAll/copy and drag.

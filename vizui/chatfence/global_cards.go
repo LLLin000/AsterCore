@@ -1959,6 +1959,21 @@ func renderKRTTableCard(tok tokens.Tokens, parsed ParsedAsterLabFence, _ Config)
 		return false
 	}
 
+	scrollState := ui.NewScrollState()
+	// Wrap-first, scroll-second column widths (natural vs minimum legible width).
+	// On desktop (>= 620px) columns fill width proportionally; on medium screens
+	// name/vendor columns wrap; on 402px mobile the table scrolls horizontally
+	// cleanly with right-edge fade cues instead of crushing or clipping columns.
+	colW := [4]float32{92, 180, 196, 144}
+	colM := [4]float32{76, 116, 128, 118}
+	var sumW, sumM float32
+	for i := range colW {
+		sumW += colW[i]
+		sumM += colM[i]
+	}
+	padX := float32(tok.Spacing12)
+	padY := float32(tok.Spacing8) * 0.75
+
 	ui.Column().Style(
 		s.Width(s.Fill),
 		s.Padding(float32(tok.Spacing12)),
@@ -1985,25 +2000,18 @@ func renderKRTTableCard(tok tokens.Tokens, parsed ParsedAsterLabFence, _ Config)
 			}
 		})
 
-		// 4-column clean bordered table.
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Radius(float32(tok.ControlRadius)),
-			s.BorderWidth(1),
-			s.BorderColor(tok.Line1),
-			s.Overflow(s.Clip),
-		).Children(func() {
+		// 4-column horizontally scrollable clean bordered table.
+		renderScrollableTableShell(tok, scrollState, sumW, sumM, func() {
 			// Header row.
-			ui.Row().Style(
+			ui.Row().Role(ui.RoleRow).Style(
 				s.Width(s.Fill),
-				s.Padding(float32(tok.Spacing8)*0.75, float32(tok.Spacing12)),
+				s.Align(s.Stretch),
 				s.Background(tok.Fill1.Alpha(0.75)),
-				s.Gap(float32(tok.Spacing12)),
 			).Children(func() {
-				krtHeaderCell(tok, "类别", 84, 0)
-				krtHeaderCell(tok, "名称", 0, 2)
-				krtHeaderCell(tok, "厂商与货号", 0, 2)
-				krtHeaderCell(tok, "RRID", 118, 0)
+				krtHeaderCell(tok, "类别", colW[0], colM[0], padY, padX)
+				krtHeaderCell(tok, "名称", colW[1], colM[1], padY, padX)
+				krtHeaderCell(tok, "厂商与货号", colW[2], colM[2], padY, padX)
+				krtHeaderCell(tok, "RRID", colW[3], colM[3], padY, padX)
 			})
 
 			// Body rows.
@@ -2013,55 +2021,41 @@ func renderKRTTableCard(tok tokens.Tokens, parsed ParsedAsterLabFence, _ Config)
 				if rIdx%2 == 1 {
 					rowBg = tok.Fill1.Alpha(0.28)
 				}
-				ui.Row().Style(
+				ui.Row().Role(ui.RoleRow).Style(
 					s.Width(s.Fill),
-					s.Align(s.Center),
-					s.Padding(float32(tok.Spacing8)*0.75, float32(tok.Spacing12)),
+					s.Align(s.Stretch),
 					s.Background(rowBg),
-					s.Gap(float32(tok.Spacing12)),
 				).Children(func() {
-					ui.Text(row.Category).Style(
-						s.Width(84),
-						s.NoShrink(true),
-						s.FontSize(float32(tok.TextMeta)),
-						s.TextColor(tok.TextMuted),
-						s.SingleLine(true),
-						s.Ellipsis("…"),
-					)
-					ui.Text(firstNonEmptyStr(row.Name, "—")).Style(
-						s.Grow(2),
-						s.Basis(0),
-						s.MinWidth(0),
-						s.FontSize(float32(tok.TextMeta)),
-						s.FontWeight(s.Medium),
-						s.TextColor(tok.Text),
-						s.SingleLine(true),
-						s.Ellipsis("…"),
-					)
-					if row.Vendor != "" {
-						ui.Text(row.Vendor).Style(
-							s.Grow(2),
-							s.Basis(0),
-							s.MinWidth(0),
+					krtCellBox(colW[0], colM[0], padY, padX, func() {
+						ui.Text(row.Category).Selectable().Style(
 							s.FontSize(float32(tok.TextMeta)),
-							s.FontFeatures("tnum"),
 							s.TextColor(tok.TextMuted),
-							s.SingleLine(true),
-							s.Ellipsis("…"),
 						)
-					} else {
-						ui.Box().Style(s.Grow(2), s.Basis(0), s.MinWidth(0), s.Align(s.Start)).Children(func() {
+					})
+					krtCellBox(colW[1], colM[1], padY, padX, func() {
+						ui.Text(firstNonEmptyStr(row.Name, "—")).Selectable().Style(
+							s.FontSize(float32(tok.TextMeta)),
+							s.FontWeight(s.Medium),
+							s.TextColor(tok.Text),
+						)
+					})
+					krtCellBox(colW[2], colM[2], padY, padX, func() {
+						if row.Vendor != "" {
+							ui.Text(row.Vendor).Selectable().Style(
+								s.FontSize(float32(tok.TextMeta)),
+								s.FontFeatures("tnum"),
+								s.TextColor(tok.TextMuted),
+							)
+						} else {
 							renderTonePill(tok, "待补全", tok.WarningBg, tok.WarningText, false)
-						})
-					}
-					ui.Box().Style(s.Width(118), s.NoShrink(true), s.Align(s.Start)).Children(func() {
+						}
+					})
+					krtCellBox(colW[3], colM[3], padY, padX, func() {
 						if row.RRID != "" {
-							ui.Text(row.RRID).Style(
+							ui.Text(row.RRID).Selectable().Style(
 								s.FontSize(float32(tok.TextMeta)),
 								s.FontFeatures("tnum"),
 								s.TextColor(tok.Text),
-								s.SingleLine(true),
-								s.Ellipsis("…"),
 							)
 						} else {
 							renderTonePill(tok, "缺失 RRID", tok.WarningBg, tok.WarningText, false)
@@ -2074,20 +2068,33 @@ func renderKRTTableCard(tok tokens.Tokens, parsed ParsedAsterLabFence, _ Config)
 	return true
 }
 
-func krtHeaderCell(tok tokens.Tokens, label string, fixedW float32, grow float32) {
-	attrs := []s.Attr{
-		s.FontSize(float32(tok.TextMeta)),
-		s.FontWeight(s.Semibold),
-		s.TextColor(tok.Text),
-		s.SingleLine(true),
-		s.Ellipsis("…"),
-	}
-	if fixedW > 0 {
-		attrs = append(attrs, s.Width(fixedW), s.NoShrink(true))
-	} else if grow > 0 {
-		attrs = append(attrs, s.Grow(grow), s.Basis(0), s.MinWidth(0))
-	}
-	ui.Text(label).Style(attrs...)
+func krtHeaderCell(tok tokens.Tokens, label string, width, minWidth, padY, padX float32) {
+	ui.Box().Role(ui.RoleColumnHeader).Style(
+		s.Grow(width),
+		s.Basis(width),
+		s.Shrink(width),
+		s.MinWidth(minWidth),
+		s.Padding(padY, padX),
+		s.Justify(s.Center),
+	).Children(func() {
+		ui.Text(label).Selectable().Style(
+			s.FontSize(float32(tok.TextMeta)),
+			s.FontWeight(s.Semibold),
+			s.TextColor(tok.Text),
+		)
+	})
+}
+
+func krtCellBox(width, minWidth, padY, padX float32, child func()) {
+	ui.Box().Role(ui.RoleCell).Style(
+		s.Grow(width),
+		s.Basis(width),
+		s.Shrink(width),
+		s.MinWidth(minWidth),
+		s.Padding(padY, padX),
+		s.Align(s.Start),
+		s.Justify(s.Center),
+	).Children(child)
 }
 
 // =============================================================================
@@ -2515,12 +2522,15 @@ func compactURLHost(raw string) string {
 	u = strings.TrimPrefix(u, "https://")
 	u = strings.TrimPrefix(u, "http://")
 	if idx := strings.IndexByte(u, '/'); idx > 0 {
-		return u[:idx]
+		u = u[:idx]
 	}
 	return truncateRunes(u, 28)
 }
 
 func truncateRunes(sVal string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
 	rs := []rune(sVal)
 	if len(rs) <= maxRunes {
 		return sVal
