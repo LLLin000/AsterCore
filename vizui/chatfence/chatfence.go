@@ -14,11 +14,15 @@
 package chatfence
 
 import (
+	"bytes"
 	"encoding/csv"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterUI/components"
@@ -28,17 +32,23 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
+	"golang.org/x/image/webp"
 	"gopkg.in/yaml.v3"
 )
 
 // Config configures the shared chatfence Markdown extension bundle.
 type Config struct {
-	Tokens          tokens.Tokens
-	OnInsertAsterML func(fencedAsterML string)
-	OnZoomSVG       func(svgSource string)
-	OnOpenLink      func(dest string)
-	OnAct           func(action, targetURI string, params map[string]any)
-	LoadImage       func(url string) (ui.ImageSource, error)
+	Tokens tokens.Tokens
+	// OnInsertAsterML inserts a fenced .asterml block into the active note.
+	// Kept for backward compatibility; when OnInsertAsterMLChecked is also set,
+	// OnInsertAsterMLChecked takes precedence so failed inserts (e.g. ModeLab
+	// shield block) do not prematurely mark the card as inserted.
+	OnInsertAsterML        func(fencedAsterML string)
+	OnInsertAsterMLChecked func(fencedAsterML string) bool
+	OnZoomSVG              func(svgSource string)
+	OnOpenLink             func(dest string)
+	OnAct                  func(action, targetURI string, params map[string]any)
+	LoadImage              func(url string) (ui.ImageSource, error)
 }
 
 // dispatchCardAction routes interactive card actions to cfg.OnAct when set,
@@ -107,14 +117,19 @@ func Apply(opts *markdown.Options, cfg Config) *markdown.Options {
 }
 
 // ResolveScientificCodeLink turns inline code spans referencing scientific URIs
-// (doi://, pmid://, vault://, pantry://) or workspace file:line paths into
-// clickable destinations.
+// (doi://, pmid://, vault://, pantry://, gallery://, run://, ui://, cfg://, etc.)
+// or workspace file:line paths into clickable destinations.
 func ResolveScientificCodeLink(code string) (string, bool) {
 	c := strings.TrimSpace(code)
 	if c == "" || strings.ContainsAny(c, " \t\n") {
 		return "", false
 	}
-	for _, prefix := range []string{"doi://", "pmid://", "pmc://", "vault://", "pantry://", "vivarium://", "calendar://", "reagent://", "timer://", "krt://", "source://", "rrid://"} {
+	for _, prefix := range []string{
+		"doi://", "pmid://", "pmc://", "vault://", "pantry://",
+		"vivarium://", "calendar://", "reagent://", "timer://",
+		"krt://", "source://", "rrid://",
+		"gallery://", "run://", "ui://", "cfg://",
+	} {
 		if strings.HasPrefix(strings.ToLower(c), prefix) {
 			return c, true
 		}
@@ -218,11 +233,48 @@ func ParseAsterLabFence(raw string) ParsedAsterLabFence {
 	}
 }
 
+// IsInsertableAsterLabKind reports whether a ```asterlab fence kind represents
+// an insertable .asterml document/protocol/plate/dilution/timer/schedule module
+// rather than an ephemeral live-query or catalog card.
+//
+// Ephemeral live-query cards suppressed from showing "插入笔记":
+//   - vivarium / animal_cohort / vivarium_select: live animal-facility cohort query
+//     snapshot (acts on vivarium:// via "高亮选中" / "打开动物房", not an .asterml block).
+//   - calendar_agenda / calendar: live cross-domain daily agenda / overlap query
+//     snapshot (acts on calendar:// via "打开日历"; distinct from schedule_calendar,
+//     which is a document-owned multi-day protocol timeline).
+//   - krt_table: live workspace-aggregated STAR Methods Key Resources Table audit
+//     (acts on krt:// via "打开 KRT", not a single-document .asterml module).
+//   - antibody: live external/catalog antibody lookup card (acts on pantry:// via
+//     "收入储藏室"; distinct from document-embedded datasheet / reagent_card specs).
+//
+// Document-insertable kinds that keep "插入笔记":
+//   - plate / plate_map / plate_layout (maps to .asterml `plate` module)
+//   - dilution / ratio_dilution / serial_dilution / mastermix / ratio_prep /
+//     solution_prep / calculator / cell_seeding (maps to .asterml `calculator` / prep)
+//   - timer / timer_plan (maps to .asterml `timer` / bench segments)
+//   - protocol_brief / design_note (maps to .asterml `prose` / protocol section)
+//   - datasheet / reagent_card (reagent spec embedded into protocol notes)
+//   - schedule_calendar / schedule / timeline (maps to multi-day .asterml schedule)
+//   - standard_curve / dose_response / gel_lanes / wb_membrane / thermocycler / pcr /
+//     param_table / checklist / data_table / group_table / qc_gate & standard asterdoc kinds
+func IsInsertableAsterLabKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "vivarium", "animal_cohort", "vivarium_select",
+		"calendar_agenda", "calendar",
+		"krt_table",
+		"antibody":
+		return false
+	default:
+		return true
+	}
+}
+
 func friendlyModuleKindZH(kind string) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "plate", "plate_map", "plate_layout":
 		return "孔板布局"
-	case "mastermix", "ratio_prep", "ratio_dilution", "solution_prep", "calculator":
+	case "mastermix", "ratio_prep", "ratio_dilution", "solution_prep", "calculator", "dilution":
 		return "配液计算"
 	case "serial_dilution":
 		return "梯度稀释"
@@ -470,7 +522,8 @@ func renderAsterLabFence(b *markdown.CodeBlockView, cfg Config) {
 		}
 		renderFigureFrame(tok, fenceIconForKind(parsed.Kind), title, showSource, b, func() {
 			renderGlobalCardHeaderActions(tok, parsed, cfg)
-			if cfg.OnInsertAsterML != nil {
+			hasInsert := cfg.OnInsertAsterMLChecked != nil || cfg.OnInsertAsterML != nil
+			if hasInsert && IsInsertableAsterLabKind(parsed.Kind) {
 				lbl := "插入笔记"
 				ic := lucide.Plus()
 				isDone := inserted.Get()
@@ -479,6 +532,12 @@ func renderAsterLabFence(b *markdown.CodeBlockView, cfg Config) {
 					ic = lucide.Check()
 				}
 				renderQuietHeaderBtn(tok, ic, lbl, isDone, func() {
+					if cfg.OnInsertAsterMLChecked != nil {
+						if cfg.OnInsertAsterMLChecked(parsed.FencedBlock) {
+							inserted.Set(true)
+						}
+						return
+					}
 					cfg.OnInsertAsterML(parsed.FencedBlock)
 					inserted.Set(true)
 				})
@@ -790,8 +849,34 @@ func renderFigureFrame(
 	})
 }
 
-// RenderMediaStrip renders side-channel files produced by eval (PNG/SVG/PDF/HTML/CSV)
-// as calm clickable attachment chips/cards without injecting base64 into context.
+const (
+	maxMediaThumbFileBytes = 16 << 20 // 16 MiB safety cap for inline thumbnail decoding
+	mediaThumbMaxSide      = 480      // Retina-crisp bounded bitmap decode side
+	mediaThumbCacheLimit   = 64
+)
+
+type mediaThumbCacheKey struct {
+	path    string
+	modNano int64
+	size    int64
+}
+
+type mediaThumbEntry struct {
+	src    ui.ImageSource
+	svg    *ui.SVG
+	svgRaw string
+	ok     bool
+}
+
+var (
+	mediaThumbMu    sync.RWMutex
+	mediaThumbCache = make(map[mediaThumbCacheKey]mediaThumbEntry)
+)
+
+// RenderMediaStrip renders side-channel files produced by eval (PNG/JPG/WebP/SVG/PDF/HTML/CSV)
+// without injecting base64 into context. Existing local PNG/JPG/WebP/SVG files render as calm
+// clickable thumbnail cards; non-image artifacts and missing/unreadable paths degrade gracefully
+// to clickable attachment chips without panicking.
 func RenderMediaStrip(tok tokens.Tokens, artifacts []MediaArtifact, onOpen func(MediaArtifact)) {
 	if len(artifacts) == 0 {
 		return
@@ -799,54 +884,299 @@ func RenderMediaStrip(tok tokens.Tokens, artifacts []MediaArtifact, onOpen func(
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Wrap(true),
+		s.Align(s.Start),
 		s.Gap(float32(tok.Spacing8)),
 	).Children(func() {
 		for _, a := range artifacts {
 			art := a
-			lbl := art.RelPath
+			kind := effectiveMediaKind(art)
+			lbl := strings.TrimSpace(art.RelPath)
 			if lbl == "" {
-				lbl = art.Path
+				lbl = strings.TrimSpace(art.Path)
 			}
-			ui.ButtonBase().
-				Label(fmt.Sprintf("%s · %s", mediaKindLabelZH(art.Kind), lbl)).
-				Style(
-					s.Direction(s.Horizontal),
-					s.Align(s.Center),
-					s.Gap(float32(tok.Spacing4)),
-					s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
-					s.Radius(float32(tok.ControlRadius)),
-					s.Background(tok.Surface),
-					s.BorderWidth(1),
-					s.BorderColor(tok.Line2),
-					s.Hover(s.Background(tok.ElementHover), s.BorderColor(tok.Line3)),
-					s.Cursor(s.CursorPointer),
-				).
-				Children(func() {
-					components.IconBoxSized(mediaKindIcon(art.Kind), tok.IconSm, tok.TextMuted)
-					ui.Text(mediaKindLabelZH(art.Kind)).Style(
+			if lbl == "" {
+				lbl = mediaKindLabelZH(kind)
+			}
+			sizeStr := formatMediaArtifactSize(art.SizeByte)
+			thumb := loadMediaArtifactThumbnail(art)
+			if thumb.ok && thumb.src != nil {
+				renderMediaThumbnailCard(tok, art, kind, lbl, sizeStr, thumb, onOpen)
+				continue
+			}
+			renderMediaAttachmentChip(tok, art, kind, lbl, sizeStr, onOpen)
+		}
+	})
+}
+
+func renderMediaThumbnailCard(
+	tok tokens.Tokens,
+	art MediaArtifact,
+	kind, lbl, sizeStr string,
+	thumb mediaThumbEntry,
+	onOpen func(MediaArtifact),
+) {
+	ui.ButtonBase().
+		Label(fmt.Sprintf("%s · %s", mediaKindLabelZH(kind), lbl)).
+		Style(
+			s.Direction(s.Vertical),
+			s.Width(188),
+			s.Radius(float32(tok.ControlRadius)),
+			s.Background(tok.Surface),
+			s.BorderWidth(1),
+			s.BorderColor(tok.Line2),
+			s.Hover(s.Background(tok.ElementHover), s.BorderColor(tok.Line3)),
+			s.Overflow(s.Clip),
+			s.Cursor(s.CursorPointer),
+		).
+		Children(func() {
+			stageBg := tok.Fill1.Alpha(0.35)
+			if thumb.svg != nil && NeedsLightBackdrop(thumb.svgRaw, tok.Dark) {
+				stageBg = tokens.LightTokens().Canvas
+			}
+			ui.Box().Style(
+				s.Width(s.Fill),
+				s.Height(108),
+				s.Background(stageBg),
+				s.Padding(float32(tok.Spacing4)),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Overflow(s.Clip),
+			).Children(func() {
+				if thumb.svg != nil {
+					darkFlag := tok.Dark && !NeedsLightBackdrop(thumb.svgRaw, tok.Dark)
+					ui.Image(thumb.svg.WithDark(darkFlag)).
+						Fit(ui.Contain).
+						Style(s.Width(s.Fill), s.Height(s.Fill))
+					return
+				}
+				if bmp, ok := thumb.src.(*ui.Bitmap); ok && bmp != nil {
+					ui.Image(bmp).
+						Fit(ui.Contain).
+						Style(s.Width(s.Fill), s.Height(s.Fill))
+					return
+				}
+				src := thumb.src
+				ui.Image(func() ui.ImageSource { return src }).
+					Fit(ui.Contain).
+					Style(s.Width(s.Fill), s.Height(s.Fill))
+			})
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.Line1))
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(float32(tok.Spacing4)),
+				s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
+			).Children(func() {
+				components.IconBoxSized(mediaKindIcon(kind), tok.IconSm, tok.TextMuted)
+				ui.Text(lbl).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.TextColor(tok.Text),
+					s.Grow(1),
+					s.MinWidth(0),
+					s.SingleLine(true),
+					s.Ellipsis("…"),
+				)
+				if sizeStr != "" {
+					ui.Text(sizeStr).Style(
 						s.FontSize(float32(tok.TextMeta)),
-						s.FontWeight(s.Medium),
+						s.FontFeatures("tnum"),
 						s.TextColor(tok.TextMuted),
 						s.SingleLine(true),
 					)
-					ui.Text("·").Style(
-						s.FontSize(float32(tok.TextMeta)),
-						s.TextColor(tok.TextPlaceholder),
-						s.SingleLine(true),
-					)
-					ui.Text(lbl).Style(
-						s.FontSize(float32(tok.TextMeta)),
-						s.TextColor(tok.Text),
-						s.SingleLine(true),
-					)
-				}).
-				OnClick(func() {
-					if onOpen != nil {
-						onOpen(art)
-					}
-				})
+				}
+			})
+		}).
+		OnClick(func() {
+			if onOpen != nil {
+				onOpen(art)
+			}
+		})
+}
+
+func renderMediaAttachmentChip(
+	tok tokens.Tokens,
+	art MediaArtifact,
+	kind, lbl, sizeStr string,
+	onOpen func(MediaArtifact),
+) {
+	ui.ButtonBase().
+		Label(fmt.Sprintf("%s · %s", mediaKindLabelZH(kind), lbl)).
+		Style(
+			s.Direction(s.Horizontal),
+			s.Align(s.Center),
+			s.Gap(float32(tok.Spacing4)),
+			s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
+			s.Radius(float32(tok.ControlRadius)),
+			s.Background(tok.Surface),
+			s.BorderWidth(1),
+			s.BorderColor(tok.Line2),
+			s.Hover(s.Background(tok.ElementHover), s.BorderColor(tok.Line3)),
+			s.Cursor(s.CursorPointer),
+		).
+		Children(func() {
+			components.IconBoxSized(mediaKindIcon(kind), tok.IconSm, tok.TextMuted)
+			ui.Text(mediaKindLabelZH(kind)).Style(
+				s.FontSize(float32(tok.TextMeta)),
+				s.FontWeight(s.Medium),
+				s.TextColor(tok.TextMuted),
+				s.SingleLine(true),
+			)
+			ui.Text("·").Style(
+				s.FontSize(float32(tok.TextMeta)),
+				s.TextColor(tok.TextPlaceholder),
+				s.SingleLine(true),
+			)
+			ui.Text(lbl).Style(
+				s.FontSize(float32(tok.TextMeta)),
+				s.TextColor(tok.Text),
+				s.SingleLine(true),
+			)
+			if sizeStr != "" {
+				ui.Text(sizeStr).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.FontFeatures("tnum"),
+					s.TextColor(tok.TextMuted),
+					s.SingleLine(true),
+				)
+			}
+		}).
+		OnClick(func() {
+			if onOpen != nil {
+				onOpen(art)
+			}
+		})
+}
+
+func effectiveMediaKind(art MediaArtifact) string {
+	if k := strings.ToLower(strings.TrimSpace(art.Kind)); k != "" {
+		return k
+	}
+	ref := firstNonEmptyStr(art.Path, art.RelPath)
+	switch strings.ToLower(filepath.Ext(ref)) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif":
+		return "image"
+	case ".svg":
+		return "svg"
+	case ".pdf":
+		return "pdf"
+	case ".html", ".htm":
+		return "html"
+	case ".csv", ".tsv":
+		return "data"
+	default:
+		return ""
+	}
+}
+
+func isPreviewableMediaArtifact(kind, path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg":
+		return true
+	case "":
+		return kind == "image" || kind == "svg"
+	default:
+		return false
+	}
+}
+
+func loadMediaArtifactThumbnail(art MediaArtifact) mediaThumbEntry {
+	path := strings.TrimSpace(art.Path)
+	if path == "" {
+		return mediaThumbEntry{}
+	}
+	kind := effectiveMediaKind(art)
+	if !isPreviewableMediaArtifact(kind, path) {
+		return mediaThumbEntry{}
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxMediaThumbFileBytes {
+		return mediaThumbEntry{}
+	}
+	key := mediaThumbCacheKey{
+		path:    path,
+		modNano: info.ModTime().UnixNano(),
+		size:    info.Size(),
+	}
+	mediaThumbMu.RLock()
+	if cached, ok := mediaThumbCache[key]; ok {
+		mediaThumbMu.RUnlock()
+		return cached
+	}
+	mediaThumbMu.RUnlock()
+
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 {
+		return mediaThumbEntry{}
+	}
+	entry := decodeMediaThumbnail(path, kind, data)
+
+	mediaThumbMu.Lock()
+	if len(mediaThumbCache) >= mediaThumbCacheLimit {
+		mediaThumbCache = make(map[mediaThumbCacheKey]mediaThumbEntry, mediaThumbCacheLimit)
+	}
+	mediaThumbCache[key] = entry
+	mediaThumbMu.Unlock()
+	return entry
+}
+
+func decodeMediaThumbnail(path, kind string, data []byte) (entry mediaThumbEntry) {
+	defer func() {
+		if recover() != nil {
+			entry = mediaThumbEntry{}
 		}
-	})
+	}()
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext == ".svg" || (kind == "svg" && looksLikeSVGData(data)) {
+		svg, norm, err := PrepareSVGSrc(string(data))
+		if err != nil || svg == nil {
+			return mediaThumbEntry{}
+		}
+		return mediaThumbEntry{src: svg, svg: svg, svgRaw: norm, ok: true}
+	}
+	if ext == ".webp" || isWebPHeader(data) {
+		img, err := webp.Decode(bytes.NewReader(data))
+		if err != nil || img == nil || img.Bounds().Dx() <= 0 || img.Bounds().Dy() <= 0 {
+			return mediaThumbEntry{}
+		}
+		return mediaThumbEntry{src: ui.NewBitmap(img), ok: true}
+	}
+	if bmp, err := ui.DecodeBitmapScaled(data, mediaThumbMaxSide); err == nil && bmp != nil {
+		return mediaThumbEntry{src: bmp, ok: true}
+	}
+	if looksLikeSVGData(data) {
+		if svg, norm, err := PrepareSVGSrc(string(data)); err == nil && svg != nil {
+			return mediaThumbEntry{src: svg, svg: svg, svgRaw: norm, ok: true}
+		}
+	}
+	return mediaThumbEntry{}
+}
+
+func isWebPHeader(data []byte) bool {
+	return len(data) >= 12 &&
+		string(data[0:4]) == "RIFF" &&
+		string(data[8:12]) == "WEBP"
+}
+
+func looksLikeSVGData(data []byte) bool {
+	n := len(data)
+	if n > 512 {
+		n = 512
+	}
+	return strings.Contains(strings.ToLower(string(data[:n])), "<svg")
+}
+
+func formatMediaArtifactSize(n int64) string {
+	switch {
+	case n <= 0:
+		return ""
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024.0)
+	default:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1024.0*1024.0))
+	}
 }
 
 func mediaKindLabelZH(kind string) string {

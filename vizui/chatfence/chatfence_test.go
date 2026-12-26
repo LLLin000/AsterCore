@@ -1,6 +1,12 @@
 package chatfence
 
 import (
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -148,9 +154,15 @@ func TestResolveScientificCodeLink(t *testing.T) {
 	}{
 		{"doi://10.1038/s41586-024-00001-1", "doi://10.1038/s41586-024-00001-1", true},
 		{"pantry://pbs-10x", "pantry://pbs-10x", true},
+		{"gallery://photo/20261225_WB_SMP_001", "gallery://photo/20261225_WB_SMP_001", true},
+		{"GALLERY://photos?tags=IF,DAPI", "GALLERY://photos?tags=IF,DAPI", true},
+		{"run://current", "run://current", true},
+		{"ui://state", "ui://state", true},
+		{"cfg://prefs/theme_preset", "cfg://prefs/theme_preset", true},
 		{"exp/cck8.asterml:L42", "vault://exp/cck8.asterml#L42", true},
 		{"plate.csv", "vault://plate.csv", true},
 		{"plain text with spaces", "", false},
+		{"gallery://photo/has space", "", false},
 	}
 	for _, tc := range cases {
 		got, ok := ResolveScientificCodeLink(tc.in)
@@ -719,4 +731,395 @@ func TestDispatchCardActionFallbackToOnOpenLink(t *testing.T) {
 		t.Fatalf("unexpected OnAct call: (%q, %q, %#v)", act, uri, params)
 	}
 }
+
+func TestIsInsertableAsterLabKind(t *testing.T) {
+	ephemeral := []string{
+		"vivarium", "animal_cohort", "vivarium_select",
+		"calendar_agenda", "calendar",
+		"krt_table",
+		"antibody",
+		"  VIVARIUM  ", "Calendar_Agenda", "Antibody",
+	}
+	for _, k := range ephemeral {
+		if IsInsertableAsterLabKind(k) {
+			t.Errorf("IsInsertableAsterLabKind(%q) = true, want false (ephemeral query card)", k)
+		}
+	}
+
+	insertable := []string{
+		"plate", "plate_map", "plate_layout",
+		"dilution", "ratio_dilution", "serial_dilution", "mastermix", "calculator", "cell_seeding",
+		"timer", "timer_plan",
+		"protocol_brief", "design_note",
+		"datasheet", "reagent_card",
+		"schedule_calendar", "schedule", "timeline",
+		"param_table", "checklist", "data_table", "group_table", "qc_gate",
+	}
+	for _, k := range insertable {
+		if !IsInsertableAsterLabKind(k) {
+			t.Errorf("IsInsertableAsterLabKind(%q) = false, want true (insertable .asterml module)", k)
+		}
+	}
+}
+
+func TestEphemeralCardsSuppressInsertButtonAndInsertableCardsKeepIt(t *testing.T) {
+	cases := []struct {
+		name           string
+		markdown       string
+		wantInsertBtn  bool
+	}{
+		{
+			name: "ephemeral_vivarium",
+			markdown: "```asterlab\nkind: vivarium\ntitle: C57 筛选\ncages:\n  - cage_code: C-101\n    strain: C57BL/6J\n    male_count: 4\n```\n",
+			wantInsertBtn: false,
+		},
+		{
+			name: "ephemeral_calendar_agenda",
+			markdown: "```asterlab\nkind: calendar_agenda\ntitle: 今日日程\nevents:\n  - date: '2026-12-26'\n    title: 细胞换液\n    start_hour: 9.5\n    end_hour: 10.5\n```\n",
+			wantInsertBtn: false,
+		},
+		{
+			name: "ephemeral_krt_table",
+			markdown: "```asterlab\nkind: krt_table\ntitle: 关键资源表\nrows:\n  - category: antibody\n    name: Anti-Ki67\n    vendor: Abcam\n    catalog_no: ab15580\n    rrid: AB_443209\n```\n",
+			wantInsertBtn: false,
+		},
+		{
+			name: "ephemeral_antibody",
+			markdown: "```asterlab\nkind: antibody\ntitle: Anti-Ki67\nbrand: Abcam\ncatalog_no: ab15580\nrrid: AB_443209\n```\n",
+			wantInsertBtn: false,
+		},
+		{
+			name: "insertable_plate",
+			markdown: "```asterlab\nkind: plate\ntitle: 96孔板布局\nformat: 96\nreplicates: 3\n```\n",
+			wantInsertBtn: true,
+		},
+		{
+			name: "insertable_dilution",
+			markdown: "```asterlab\nkind: dilution\ntitle: 工作液稀释\nfinal_volume: 10 mL\n```\n",
+			wantInsertBtn: true,
+		},
+		{
+			name: "insertable_timer_plan",
+			markdown: "```asterlab\nkind: timer_plan\ntitle: WB 计时\nsteps:\n  - title: 封闭\n    duration_min: 60\n    mode: incubation\n```\n",
+			wantInsertBtn: true,
+		},
+		{
+			name: "insertable_protocol_brief",
+			markdown: "```asterlab\nkind: protocol_brief\ntitle: 方案摘要\nobjective: 验证增殖指标\n```\n",
+			wantInsertBtn: true,
+		},
+		{
+			name: "insertable_datasheet",
+			markdown: "```asterlab\nkind: datasheet\ntitle: 通用试剂说明书\nbrand: Sigma\ncatalog_no: S1234\n```\n",
+			wantInsertBtn: true,
+		},
+		{
+			name: "insertable_schedule_calendar",
+			markdown: "```asterlab\nkind: schedule_calendar\ntitle: 7天流程\nevents:\n  - day_offset: 0\n    title: 铺板\n```\n",
+			wantInsertBtn: true,
+		},
+	}
+
+	tok := tokens.LightTokens()
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			mdOpts := Apply(&markdown.Options{}, Config{
+				Tokens:                 tok,
+				OnInsertAsterML:        func(string) {},
+				OnInsertAsterMLChecked: func(string) bool { return true },
+			})
+			tt := ui.NewTesterWith(func() {
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Background(tok.Canvas),
+					s.Padding(12),
+				).Children(func() {
+					markdown.Stream(ui.NewSignal(tc.markdown), ui.NewSignal(true), mdOpts)
+				})
+			}, 840, 560, ui.TesterOptions{})
+
+			tt.Advance(200 * time.Millisecond)
+			joined := strings.Join(tt.Texts(), "\n")
+			hasInsert := strings.Contains(joined, "插入笔记")
+			if hasInsert != tc.wantInsertBtn {
+				t.Errorf("%s: hasInsert=%v, want %v; rendered texts:\n%s", tc.name, hasInsert, tc.wantInsertBtn, joined)
+			}
+		})
+	}
+}
+
+func TestOnInsertAsterMLCheckedFailureKeepsInsertedFalse(t *testing.T) {
+	tok := tokens.LightTokens()
+	md := "```asterlab\nkind: plate\ntitle: 96孔板 CCK-8\nformat: 96\nreplicates: 3\n```\n"
+
+	allowInsert := false
+	checkedCalls := 0
+	legacyCalls := 0
+	var lastPayload string
+
+	mdOpts := Apply(&markdown.Options{}, Config{
+		Tokens: tok,
+		OnInsertAsterML: func(string) {
+			legacyCalls++
+		},
+		OnInsertAsterMLChecked: func(aml string) bool {
+			checkedCalls++
+			lastPayload = aml
+			return allowInsert
+		},
+	})
+
+	tt := ui.NewTesterWith(func() {
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Background(tok.Canvas),
+			s.Padding(12),
+		).Children(func() {
+			markdown.Stream(ui.NewSignal(md), ui.NewSignal(true), mdOpts)
+		})
+	}, 840, 520, ui.TesterOptions{})
+
+	tt.Advance(200 * time.Millisecond)
+
+	// 1. Failing checked callback (e.g. ModeLab block) must keep button as "插入笔记" (inserted==false).
+	if err := tt.Click("插入笔记"); err != nil {
+		t.Fatalf("first Click(插入笔记) failed: %v", err)
+	}
+	tt.Frame()
+	if checkedCalls != 1 {
+		t.Fatalf("checkedCalls = %d, want 1", checkedCalls)
+	}
+	if legacyCalls != 0 {
+		t.Fatalf("legacy OnInsertAsterML should not fire when OnInsertAsterMLChecked is set, got %d", legacyCalls)
+	}
+	if !strings.HasPrefix(lastPayload, "```asterlab\n") {
+		t.Fatalf("expected fenced asterlab payload, got %q", lastPayload)
+	}
+	joined := strings.Join(tt.Texts(), "\n")
+	if strings.Contains(joined, "已插入") {
+		t.Fatalf("failed insert must NOT flip label to 已插入; texts:\n%s", joined)
+	}
+	if !strings.Contains(joined, "插入笔记") {
+		t.Fatalf("failed insert must keep 插入笔记 button; texts:\n%s", joined)
+	}
+
+	// 2. Subsequent successful checked callback flips label to "已插入".
+	allowInsert = true
+	if err := tt.Click("插入笔记"); err != nil {
+		t.Fatalf("second Click(插入笔记) failed: %v", err)
+	}
+	tt.Frame()
+	if checkedCalls != 2 {
+		t.Fatalf("checkedCalls = %d, want 2", checkedCalls)
+	}
+	joined = strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(joined, "已插入") {
+		t.Fatalf("successful checked insert must flip label to 已插入; texts:\n%s", joined)
+	}
+}
+
+func TestOnInsertAsterMLBackwardCompatibility(t *testing.T) {
+	tok := tokens.LightTokens()
+	md := "```asterlab\nkind: plate\ntitle: 96孔板\nformat: 96\nreplicates: 3\n```\n"
+
+	calls := 0
+	mdOpts := Apply(&markdown.Options{}, Config{
+		Tokens: tok,
+		OnInsertAsterML: func(string) {
+			calls++
+		},
+	})
+	tt := ui.NewTesterWith(func() {
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Background(tok.Canvas),
+			s.Padding(12),
+		).Children(func() {
+			markdown.Stream(ui.NewSignal(md), ui.NewSignal(true), mdOpts)
+		})
+	}, 840, 520, ui.TesterOptions{})
+
+	tt.Advance(200 * time.Millisecond)
+	if err := tt.Click("插入笔记"); err != nil {
+		t.Fatalf("Click(插入笔记) failed: %v", err)
+	}
+	tt.Frame()
+	if calls != 1 {
+		t.Fatalf("legacy OnInsertAsterML calls = %d, want 1", calls)
+	}
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "已插入") {
+		t.Fatalf("legacy OnInsertAsterML should flip button to 已插入")
+	}
+}
+
+func writeTestRasterPNG(t *testing.T, path string) int64 {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 48, 32))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 48; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: 40, G: 120, B: 210, A: 255})
+		}
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("create png: %v", err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		_ = f.Close()
+		t.Fatalf("encode png: %v", err)
+	}
+	_ = f.Close()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat png: %v", err)
+	}
+	return info.Size()
+}
+
+func writeTestRasterJPG(t *testing.T, path string) int64 {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 48, 32))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 48; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: 200, G: 90, B: 60, A: 255})
+		}
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("create jpg: %v", err)
+	}
+	if err := jpeg.Encode(f, img, &jpeg.Options{Quality: 85}); err != nil {
+		_ = f.Close()
+		t.Fatalf("encode jpg: %v", err)
+	}
+	_ = f.Close()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat jpg: %v", err)
+	}
+	return info.Size()
+}
+
+// minimalValidWebP is a valid 1x1 lossless VP8L WebP image.
+var minimalValidWebP = []byte{
+	'R', 'I', 'F', 'F', 0x1a, 0x00, 0x00, 0x00,
+	'W', 'E', 'B', 'P',
+	'V', 'P', '8', 'L', 0x0d, 0x00, 0x00, 0x00,
+	0x2f, 0x00, 0x00, 0x00, 0x10, 0x07, 0x10, 0x11,
+	0x11, 0x88, 0x88, 0xfe, 0x07, 0x00,
+}
+
+func TestRenderMediaStripThumbnailsAndGracefulFallback(t *testing.T) {
+	dir := t.TempDir()
+	pngPath := filepath.Join(dir, "ic50_curve.png")
+	pngSize := writeTestRasterPNG(t, pngPath)
+
+	jpgPath := filepath.Join(dir, "gel_scan.jpg")
+	jpgSize := writeTestRasterJPG(t, jpgPath)
+
+	webpPath := filepath.Join(dir, "microscopy.webp")
+	if err := os.WriteFile(webpPath, minimalValidWebP, 0o644); err != nil {
+		t.Fatalf("write webp: %v", err)
+	}
+
+	svgPath := filepath.Join(dir, "pathway.svg")
+	svgSrc := `<svg width="160" height="80" viewBox="0 0 160 80"><rect x="10" y="10" width="140" height="60" stroke="#000000" fill="none"/></svg>`
+	if err := os.WriteFile(svgPath, []byte(svgSrc), 0o644); err != nil {
+		t.Fatalf("write svg: %v", err)
+	}
+
+	corruptPNG := filepath.Join(dir, "corrupt.png")
+	if err := os.WriteFile(corruptPNG, []byte("definitely not a png"), 0o644); err != nil {
+		t.Fatalf("write corrupt png: %v", err)
+	}
+
+	csvPath := filepath.Join(dir, "summary.csv")
+	if err := os.WriteFile(csvPath, []byte("group,mean\nctrl,1.0\n"), 0o644); err != nil {
+		t.Fatalf("write csv: %v", err)
+	}
+
+	missingPath := filepath.Join(dir, "does_not_exist.png")
+
+	// Unit-verify thumbnail decoding for every format + graceful degradation for invalid inputs.
+	validArts := []MediaArtifact{
+		{Path: pngPath, RelPath: "assets/ic50_curve.png", Kind: "image", SizeByte: pngSize},
+		{Path: jpgPath, RelPath: "assets/gel_scan.jpg", Kind: "image", SizeByte: jpgSize},
+		{Path: webpPath, RelPath: "assets/microscopy.webp", Kind: "image", SizeByte: int64(len(minimalValidWebP))},
+		{Path: svgPath, RelPath: "assets/pathway.svg", Kind: "svg", SizeByte: int64(len(svgSrc))},
+	}
+	for _, art := range validArts {
+		entry := loadMediaArtifactThumbnail(art)
+		if !entry.ok || entry.src == nil {
+			t.Errorf("loadMediaArtifactThumbnail(%s) failed: ok=%v src=%v", art.RelPath, entry.ok, entry.src)
+		}
+	}
+
+	fallbackArts := []MediaArtifact{
+		{Path: missingPath, RelPath: "assets/does_not_exist.png", Kind: "image"},
+		{Path: corruptPNG, RelPath: "assets/corrupt.png", Kind: "image"},
+		{Path: csvPath, RelPath: "assets/summary.csv", Kind: "data"},
+		{Path: csvPath, RelPath: "assets/mislabeled.csv", Kind: "image"},
+		{Path: dir, RelPath: "assets/dir_not_file.png", Kind: "image"},
+		{Path: "", RelPath: "assets/rel_only.png", Kind: "image"},
+	}
+	for _, art := range fallbackArts {
+		entry := loadMediaArtifactThumbnail(art)
+		if entry.ok {
+			t.Errorf("loadMediaArtifactThumbnail(%s) unexpectedly succeeded for fallback artifact", art.RelPath)
+		}
+	}
+
+	allArts := append(append([]MediaArtifact(nil), validArts...), fallbackArts...)
+	for _, dark := range []bool{false, true} {
+		tok := tokens.LightTokens()
+		if dark {
+			tok = tokens.DarkTokens()
+		}
+		var opened []MediaArtifact
+		tt := ui.NewTesterWith(func() {
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.Background(tok.Canvas),
+				s.Padding(12),
+			).Children(func() {
+				RenderMediaStrip(tok, allArts, func(a MediaArtifact) {
+					opened = append(opened, a)
+				})
+			})
+		}, 920, 640, ui.TesterOptions{Dark: dark})
+
+		tt.Frame()
+		if tt.Image() == nil {
+			t.Fatalf("expected rendered image for dark=%v", dark)
+		}
+		joined := strings.Join(tt.Texts(), "\n")
+		for _, want := range []string{
+			"assets/ic50_curve.png",
+			"assets/gel_scan.jpg",
+			"assets/microscopy.webp",
+			"assets/pathway.svg",
+			"assets/does_not_exist.png",
+			"assets/corrupt.png",
+			"assets/summary.csv",
+		} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("dark=%v: missing artifact label %q in:\n%s", dark, want, joined)
+			}
+		}
+
+		// Verify clicking both a thumbnail card and a degraded chip fires onOpen with the exact artifact.
+		if err := tt.Click("图像 · assets/ic50_curve.png"); err != nil {
+			t.Fatalf("dark=%v: click PNG thumbnail failed: %v", dark, err)
+		}
+		if err := tt.Click("图像 · assets/does_not_exist.png"); err != nil {
+			t.Fatalf("dark=%v: click missing-path fallback chip failed: %v", dark, err)
+		}
+		tt.Frame()
+		if len(opened) != 2 || opened[0].Path != pngPath || opened[1].Path != missingPath {
+			t.Fatalf("dark=%v: unexpected onOpen calls: %+v", dark, opened)
+		}
+	}
+}
+
 
