@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterUI/components"
@@ -521,7 +522,7 @@ func renderAsterLabFence(b *markdown.CodeBlockView, cfg Config) {
 		if parsed.Title != "" && parsed.Title != parsed.KindLabel {
 			title = parsed.KindLabel + " · " + parsed.Title
 		}
-		renderFigureFrame(tok, fenceIconForKind(parsed.Kind), title, showSource, b, func() {
+		renderFigureFrame(tok, fenceIconForKind(parsed.Kind), title, parsed.Kind, showSource, b, func() {
 			renderGlobalCardHeaderActions(tok, parsed, cfg)
 			hasInsert := cfg.OnInsertAsterMLChecked != nil || cfg.OnInsertAsterML != nil
 			if hasInsert && IsInsertableAsterLabKind(parsed.Kind) {
@@ -575,7 +576,7 @@ func renderSVGFence(b *markdown.CodeBlockView, cfg Config) {
 			h = 360
 		}
 
-		renderFigureFrame(tok, lucide.Shapes(), "矢量示意图", showSource, b, func() {
+		renderFigureFrame(tok, lucide.Shapes(), "矢量示意图", "svg", showSource, b, func() {
 			if cfg.OnZoomSVG != nil {
 				renderQuietHeaderBtn(tok, lucide.Maximize2(), "放大", false, func() {
 					cfg.OnZoomSVG(normalized)
@@ -672,7 +673,7 @@ func renderDiffFence(b *markdown.CodeBlockView, cfg Config) {
 			}
 		}
 		title := diffTitleFromRaw(raw)
-		renderFigureFrame(tok, lucide.FileDiff(), title, showSource, b, nil, func() {
+		renderFigureFrame(tok, lucide.FileDiff(), title, "diff", showSource, b, nil, func() {
 			if showSource.Get() {
 				markdown.DefaultCodeBlock(b)
 				return
@@ -690,6 +691,10 @@ func renderDiffFence(b *markdown.CodeBlockView, cfg Config) {
 func renderDelimitedFence(b *markdown.CodeBlockView, cfg Config, comma rune, label string) {
 	tok := cfg.Tokens
 	showSource := ui.NewSignal(false)
+	cardKind := "csv"
+	if comma == '\t' {
+		cardKind = "tsv"
+	}
 
 	ui.Dynamic(func() {
 		if b.Open() {
@@ -701,7 +706,7 @@ func renderDelimitedFence(b *markdown.CodeBlockView, cfg Config, comma rune, lab
 			markdown.DefaultCodeBlock(b)
 			return
 		}
-		renderFigureFrame(tok, lucide.Table(), fmt.Sprintf("%s（%d 行）", label, tbl.TotalRows), showSource, b, nil, func() {
+		renderFigureFrame(tok, lucide.Table(), fmt.Sprintf("%s（%d 行）", label, tbl.TotalRows), cardKind, showSource, b, nil, func() {
 			if showSource.Get() {
 				markdown.DefaultCodeBlock(b)
 				return
@@ -725,7 +730,7 @@ func renderDelimitedFence(b *markdown.CodeBlockView, cfg Config, comma rune, lab
 						s.Gap(float32(tok.Spacing12)),
 					).Children(func() {
 						for _, h := range tbl.Headers {
-							ui.Text(h).Style(
+							ui.Text(h).Selectable().Style(
 								s.FontSize(float32(tok.TextMeta)),
 								s.FontWeight(s.Semibold),
 								s.TextColor(tok.Text),
@@ -757,7 +762,7 @@ func renderDelimitedFence(b *markdown.CodeBlockView, cfg Config, comma rune, lab
 								if cIdx == 0 {
 									clr = tok.Text
 								}
-								ui.Text(cell).Style(
+								ui.Text(cell).Selectable().Style(
 									s.FontSize(float32(tok.TextMeta)),
 									s.FontFeatures("tnum"),
 									s.TextColor(clr),
@@ -781,16 +786,25 @@ func renderDelimitedFence(b *markdown.CodeBlockView, cfg Config, comma rune, lab
 	})
 }
 
+const copyMorphResetDelay = 2 * time.Second
+
+func trimTrailingNewline(src string) string {
+	if strings.HasSuffix(src, "\r\n") {
+		return strings.TrimSuffix(src, "\r\n")
+	}
+	return strings.TrimSuffix(src, "\n")
+}
+
 func renderFigureFrame(
 	tok tokens.Tokens,
 	icon *ui.SVG,
 	title string,
+	cardKind string,
 	showSource *ui.Signal[bool],
 	b *markdown.CodeBlockView,
 	extraAction func(),
 	body func(),
 ) {
-	copied := ui.NewSignal(false)
 	ui.Column().Style(
 		s.Width(s.Fill),
 		s.Background(tok.Surface),
@@ -831,22 +845,93 @@ func renderFigureFrame(
 				showSource.Set(!showSource.Get())
 			})
 			if b != nil {
-				cpLabel := "复制"
-				cpIcon := lucide.Copy()
-				if copied.Get() {
-					cpLabel = "已复制"
-					cpIcon = lucide.Check()
+				if tsv, ok := ExtractCardTSV(cardKind, b.Code()); ok {
+					renderCopyHeaderBtn(tok, lucide.Table(), "复制表格", "已复制", func() string {
+						return tsv
+					})
 				}
-				renderQuietHeaderBtn(tok, cpIcon, cpLabel, copied.Get(), func() {
-					if ctx := ui.Current(); ctx != nil {
-						ctx.WriteClipboard(b.Code())
-					}
-					copied.Set(true)
+				renderCopyHeaderBtn(tok, lucide.Copy(), "复制", "已复制", func() string {
+					return trimTrailingNewline(b.Code())
 				})
 			}
 		})
 		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.Line1))
 		body()
+	})
+}
+
+func renderCopyHeaderBtn(tok tokens.Tokens, icon *ui.SVG, label, copiedLabel string, getText func() string) {
+	copied := ui.NewSignal(false)
+	c := ui.Current()
+	var cancelReset func()
+	ui.OnCleanup(func() {
+		if cancelReset != nil {
+			cancelReset()
+			cancelReset = nil
+		}
+	})
+
+	ui.Dynamic(func() {
+		isCopied := copied.Get()
+		btnLabel := label
+		btnIcon := icon
+		bg := s.Transparent
+		txtColor := tok.TextMuted
+		if isCopied {
+			btnLabel = copiedLabel
+			btnIcon = lucide.Check()
+			bg = tok.SuccessBg
+			txtColor = tok.SuccessText
+		}
+		ui.ButtonBase().
+			Label(btnLabel).
+			Style(
+				s.Direction(s.Horizontal),
+				s.Align(s.Center),
+				s.NoShrink(true),
+				s.Gap(float32(tok.Spacing4)),
+				s.Padding(float32(tok.Spacing4)*0.75, float32(tok.Spacing8)),
+				s.Radius(float32(tok.ControlRadius)),
+				s.Background(bg),
+				s.BorderWidth(0),
+				s.Hover(s.Background(tok.ElementHover)),
+				s.Cursor(s.CursorPointer),
+			).
+			Children(func() {
+				if btnIcon != nil {
+					components.IconBoxSized(btnIcon, tok.IconSm, txtColor)
+				}
+				ui.Text(btnLabel).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.FontWeight(s.Medium),
+					s.TextColor(txtColor),
+					s.SingleLine(true),
+				)
+			}).
+			OnClick(func() {
+				payload := ""
+				if getText != nil {
+					payload = getText()
+				}
+				ctx := ui.Current()
+				if ctx == nil {
+					ctx = c
+				}
+				if ctx != nil {
+					ctx.WriteClipboard(payload)
+				}
+				copied.Set(true)
+				if cancelReset != nil {
+					cancelReset()
+					cancelReset = nil
+				}
+				if ctx != nil {
+					cancelReset = ctx.After(copyMorphResetDelay, func() {
+						cancelReset = nil
+						copied.Set(false)
+					})
+				}
+			})
 	})
 }
 

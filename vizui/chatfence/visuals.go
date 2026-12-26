@@ -107,7 +107,7 @@ func RenderDiffBlock(tok tokens.Tokens, diff string) {
 				s.Background(bg),
 				s.Padding(tok.Space(0.5), float32(tok.Spacing12)),
 			).Children(func() {
-				ui.Text(ln).Style(
+				ui.Text(ln).Selectable().Style(
 					s.FontSize(float32(tok.TextMeta)),
 					s.TextColor(clr),
 				)
