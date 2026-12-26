@@ -119,8 +119,20 @@ func (st *StandardCurveBlockState) ensure() {
 func (pt StandardPointSpec) isIncluded() bool { return pt.Included && !pt.Excluded }
 
 func standardUnknownFlag(u UnknownReadoutSpec, lloq, uloq float64) string {
-	if u.Flag != "" {
-		return u.Flag
+	f := strings.TrimSpace(u.Flag)
+	if f != "" {
+		switch strings.ToLower(f) {
+		case "ok", "in_range", "in-range", "normal", "pass", "valid", "量程内", "正常":
+			return ""
+		case "below_lloq", "below", "<lloq":
+			return "<LLOQ"
+		case "above_uloq", "above", ">uloq":
+			return ">ULOQ"
+		case "out_of_range", "out-of-range":
+			return "超出量程"
+		default:
+			return f
+		}
 	}
 	if u.Conc == nil {
 		return "超出量程"

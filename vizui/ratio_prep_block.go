@@ -212,7 +212,29 @@ func (st *RatioPrepBlockState) Evaluate() (scimath.RatioDilutionResult, int, str
 	if targetErr != "" {
 		return scimath.RatioDilutionResult{Valid: false, ErrorMsg: targetErr}, 0, targetErr
 	}
-	return scimath.ComputeRatioDilution(in), in.TargetCount, ""
+	res := scimath.ComputeRatioDilution(in)
+	if !res.Valid && res.ErrorMsg != "" {
+		res.ErrorMsg = localizeRatioErrorZH(res.ErrorMsg)
+	}
+	return res, in.TargetCount, ""
+}
+
+func localizeRatioErrorZH(msg string) string {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	switch {
+	case strings.Contains(lower, "denominator < 1"), strings.Contains(lower, "exceeds stock"):
+		return "稀释分母须 ≥ 1（目标浓度不能高于母液浓度）"
+	case strings.Contains(lower, "denominator must be > 0"):
+		return "稀释分母须大于 0"
+	case strings.Contains(lower, "volume_per_target") || strings.Contains(lower, "volume must be > 0"):
+		return "单孔用量须大于 0"
+	case strings.Contains(lower, "target_count") || strings.Contains(lower, "count must be > 0"):
+		return "目标孔数须大于 0"
+	case strings.Contains(lower, "overage"):
+		return "余量百分比不能为负"
+	default:
+		return msg
+	}
 }
 
 func ratioPrepGeoBar(tok tokens.Tokens, st *RatioPrepBlockState, rNow scimath.RatioDilutionResult, height, width float32) ui.Element {

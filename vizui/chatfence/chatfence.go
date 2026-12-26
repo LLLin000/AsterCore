@@ -21,6 +21,8 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterUI/components"
+	"github.com/LLLin000/AsterUI/icons/lucide"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -35,7 +37,20 @@ type Config struct {
 	OnInsertAsterML func(fencedAsterML string)
 	OnZoomSVG       func(svgSource string)
 	OnOpenLink      func(dest string)
+	OnAct           func(action, targetURI string, params map[string]any)
 	LoadImage       func(url string) (ui.ImageSource, error)
+}
+
+// dispatchCardAction routes interactive card actions to cfg.OnAct when set,
+// falling back to cfg.OnOpenLink(targetURI) for read-only hosts.
+func dispatchCardAction(cfg Config, action, targetURI string, params map[string]any) {
+	if cfg.OnAct != nil {
+		cfg.OnAct(action, targetURI, params)
+		return
+	}
+	if cfg.OnOpenLink != nil && strings.TrimSpace(targetURI) != "" {
+		cfg.OnOpenLink(targetURI)
+	}
 }
 
 // MediaArtifact describes a side-channel file produced by eval or read
@@ -99,7 +114,7 @@ func ResolveScientificCodeLink(code string) (string, bool) {
 	if c == "" || strings.ContainsAny(c, " \t\n") {
 		return "", false
 	}
-	for _, prefix := range []string{"doi://", "pmid://", "pmc://", "vault://", "pantry://", "vivarium://", "calendar://", "source://", "rrid://"} {
+	for _, prefix := range []string{"doi://", "pmid://", "pmc://", "vault://", "pantry://", "vivarium://", "calendar://", "reagent://", "timer://", "krt://", "source://", "rrid://"} {
 		if strings.HasPrefix(strings.ToLower(c), prefix) {
 			return c, true
 		}
@@ -116,8 +131,10 @@ func ResolveScientificCodeLink(code string) (string, bool) {
 // ParsedAsterLabFence holds the parsed summary of a ```asterlab fence.
 type ParsedAsterLabFence struct {
 	OK          bool
+	Kind        string
 	KindLabel   string
 	Title       string
+	Data        map[string]any
 	SummaryRows [][2]string
 	ModuleCount int
 	FencedBlock string
@@ -143,8 +160,10 @@ func ParseAsterLabFence(raw string) ParsedAsterLabFence {
 		label := friendlyModuleKindZH(mod.Kind)
 		rawTitle := ""
 		if mod.Data != nil {
-			if t, ok := mod.Data["title"].(string); ok {
+			if t, ok := mod.Data["title"].(string); ok && strings.TrimSpace(t) != "" {
 				rawTitle = t
+			} else if n, ok := mod.Data["name"].(string); ok {
+				rawTitle = n
 			}
 		}
 		title := sanitizeDisplayText(rawTitle)
@@ -154,8 +173,10 @@ func ParseAsterLabFence(raw string) ParsedAsterLabFence {
 		rows := extractModulePreviewRows(&mod)
 		return ParsedAsterLabFence{
 			OK:          true,
+			Kind:        mod.Kind,
 			KindLabel:   label,
 			Title:       title,
+			Data:        mod.Data,
 			SummaryRows: rows,
 			ModuleCount: len(doc.Modules),
 			FencedBlock: fenced,
@@ -178,14 +199,19 @@ func ParseAsterLabFence(raw string) ParsedAsterLabFence {
 	mod := asterdoc.Module{Kind: kind, Data: data}
 	label := friendlyModuleKindZH(mod.Kind)
 	rawTitle, _ := data["title"].(string)
+	if strings.TrimSpace(rawTitle) == "" {
+		rawTitle, _ = data["name"].(string)
+	}
 	title := sanitizeDisplayText(rawTitle)
 	if title == "" {
 		title = label
 	}
 	return ParsedAsterLabFence{
 		OK:          true,
+		Kind:        mod.Kind,
 		KindLabel:   label,
 		Title:       title,
+		Data:        data,
 		SummaryRows: extractModulePreviewRows(&mod),
 		ModuleCount: 1,
 		FencedBlock: fenced,
@@ -196,7 +222,7 @@ func friendlyModuleKindZH(kind string) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "plate", "plate_map", "plate_layout":
 		return "孔板布局"
-	case "mastermix", "ratio_prep", "solution_prep", "calculator":
+	case "mastermix", "ratio_prep", "ratio_dilution", "solution_prep", "calculator":
 		return "配液计算"
 	case "serial_dilution":
 		return "梯度稀释"
@@ -214,6 +240,20 @@ func friendlyModuleKindZH(kind string) string {
 		return "PCR 程序"
 	case "schedule_calendar", "schedule", "timeline":
 		return "多天日程"
+	case "calendar_agenda", "calendar":
+		return "日历日程"
+	case "antibody":
+		return "抗体说明书"
+	case "datasheet", "reagent_card":
+		return "试剂说明书"
+	case "protocol_brief", "design_note":
+		return "实验简报"
+	case "vivarium", "animal_cohort", "vivarium_select":
+		return "动物房筛选"
+	case "timer_plan":
+		return "分段计时"
+	case "krt_table":
+		return "关键资源表"
 	case "param_table":
 		return "实验参数"
 	case "checklist":
@@ -424,19 +464,21 @@ func renderAsterLabFence(b *markdown.CodeBlockView, cfg Config) {
 			markdown.DefaultCodeBlock(b)
 			return
 		}
-		renderFigureFrame(tok, parsed.KindLabel+" · "+parsed.Title, showSource, b, func() {
+		title := parsed.KindLabel
+		if parsed.Title != "" && parsed.Title != parsed.KindLabel {
+			title = parsed.KindLabel + " · " + parsed.Title
+		}
+		renderFigureFrame(tok, fenceIconForKind(parsed.Kind), title, showSource, b, func() {
+			renderGlobalCardHeaderActions(tok, parsed, cfg)
 			if cfg.OnInsertAsterML != nil {
 				lbl := "插入笔记"
-				if inserted.Get() {
+				ic := lucide.Plus()
+				isDone := inserted.Get()
+				if isDone {
 					lbl = "已插入"
+					ic = lucide.Check()
 				}
-				ui.Button(lbl).Style(
-					s.FontSize(float32(tok.TextMeta)),
-					s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
-					s.Radius(float32(tok.ControlRadius)),
-					s.Background(tok.Fill1),
-					s.TextColor(tok.Text),
-				).OnClick(func() {
+				renderQuietHeaderBtn(tok, ic, lbl, isDone, func() {
 					cfg.OnInsertAsterML(parsed.FencedBlock)
 					inserted.Set(true)
 				})
@@ -446,34 +488,7 @@ func renderAsterLabFence(b *markdown.CodeBlockView, cfg Config) {
 				markdown.DefaultCodeBlock(b)
 				return
 			}
-			ui.Column().Style(
-				s.Width(s.Fill),
-				s.Padding(float32(tok.Spacing12)),
-				s.Gap(float32(tok.Spacing8)),
-			).Children(func() {
-				for _, kv := range parsed.SummaryRows {
-					ui.Row().Style(
-						s.Width(s.Fill),
-						s.Gap(float32(tok.Spacing12)),
-					).Children(func() {
-						ui.Text(kv[0]).Style(
-							s.FontSize(float32(tok.TextMeta)),
-							s.TextColor(tok.TextMuted),
-							s.MinWidth(84),
-						)
-						ui.Text(kv[1]).Style(
-							s.FontSize(float32(tok.TextData)),
-							s.TextColor(tok.Text),
-						)
-					})
-				}
-				if parsed.ModuleCount > 1 {
-					ui.Text(fmt.Sprintf("包含 %d 个关联实验块", parsed.ModuleCount)).Style(
-						s.FontSize(float32(tok.TextMeta)),
-						s.TextColor(tok.TextMuted),
-					)
-				}
-			})
+			renderAsterLabVisualBody(tok, parsed, cfg)
 		})
 	})
 }
@@ -500,15 +515,9 @@ func renderSVGFence(b *markdown.CodeBlockView, cfg Config) {
 			h = 360
 		}
 
-		renderFigureFrame(tok, "矢量示意图", showSource, b, func() {
+		renderFigureFrame(tok, lucide.Shapes(), "矢量示意图", showSource, b, func() {
 			if cfg.OnZoomSVG != nil {
-				ui.Button("放大").Style(
-					s.FontSize(float32(tok.TextMeta)),
-					s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
-					s.Radius(float32(tok.ControlRadius)),
-					s.Background(tok.Fill1),
-					s.TextColor(tok.Text),
-				).OnClick(func() {
+				renderQuietHeaderBtn(tok, lucide.Maximize2(), "放大", false, func() {
 					cfg.OnZoomSVG(normalized)
 				})
 			}
@@ -517,23 +526,72 @@ func renderSVGFence(b *markdown.CodeBlockView, cfg Config) {
 				markdown.DefaultCodeBlock(b)
 				return
 			}
-			plateBg := tok.Surface
-			if NeedsLightBackdrop(normalized, tok.Dark) {
-				plateBg = tokens.LightTokens().Surface
+			needsLight := NeedsLightBackdrop(normalized, tok.Dark)
+			outerPad := float32(tok.Spacing12)
+			if needsLight {
+				// Soft inset warm paper plate inside dark card — avoids stark full-bleed white strip.
+				ui.Box().Style(
+					s.Width(s.Fill),
+					s.Padding(float32(tok.Spacing8)),
+					s.Background(tok.Surface),
+				).Children(func() {
+					ui.Box().Style(
+						s.Width(s.Fill),
+						s.Padding(float32(tok.Spacing12)),
+						s.Radius(float32(tok.ControlRadius)),
+						s.Background(tokens.LightTokens().Canvas),
+						s.BorderWidth(1),
+						s.BorderColor(tok.Line1),
+						s.Align(s.Center),
+					).Children(func() {
+						ui.Image(parsed.WithDark(false)).Style(
+							s.MaxWidth(720),
+							s.Height(h),
+						)
+					})
+				})
+				return
 			}
 			ui.Box().Style(
 				s.Width(s.Fill),
-				s.Padding(float32(tok.Spacing12)),
-				s.Background(plateBg),
+				s.Padding(outerPad),
+				s.Background(tok.Surface),
 				s.Align(s.Center),
 			).Children(func() {
-				ui.Image(parsed.WithDark(tok.Dark && !NeedsLightBackdrop(normalized, tok.Dark))).Style(
+				ui.Image(parsed.WithDark(tok.Dark)).Style(
 					s.MaxWidth(720),
 					s.Height(h),
 				)
 			})
 		})
 	})
+}
+
+func diffTitleFromRaw(raw string) string {
+	var oldName, newName string
+	for _, ln := range strings.Split(raw, "\n") {
+		if strings.HasPrefix(ln, "--- ") && oldName == "" {
+			oldName = strings.TrimSpace(strings.TrimPrefix(ln, "--- "))
+		} else if strings.HasPrefix(ln, "+++ ") && newName == "" {
+			newName = strings.TrimSpace(strings.TrimPrefix(ln, "+++ "))
+		}
+		if oldName != "" && newName != "" {
+			break
+		}
+	}
+	name := newName
+	if name == "" || name == "/dev/null" {
+		name = oldName
+	}
+	name = strings.TrimPrefix(name, "a/")
+	name = strings.TrimPrefix(name, "b/")
+	if idx := strings.IndexByte(name, '\t'); idx >= 0 {
+		name = strings.TrimSpace(name[:idx])
+	}
+	if name != "" && name != "/dev/null" {
+		return "变更对比 · " + name
+	}
+	return "变更对比"
 }
 
 func renderDiffFence(b *markdown.CodeBlockView, cfg Config) {
@@ -548,42 +606,22 @@ func renderDiffFence(b *markdown.CodeBlockView, cfg Config) {
 		raw := b.Code()
 		files, err := editor.ParsePatch(raw)
 		if err != nil || len(files) == 0 {
-			markdown.DefaultCodeBlock(b)
-			return
+			if _, _, ok := extractDiffOldNew(raw); !ok {
+				markdown.DefaultCodeBlock(b)
+				return
+			}
 		}
-		renderFigureFrame(tok, "变更对比", showSource, b, nil, func() {
+		title := diffTitleFromRaw(raw)
+		renderFigureFrame(tok, lucide.FileDiff(), title, showSource, b, nil, func() {
 			if showSource.Get() {
 				markdown.DefaultCodeBlock(b)
 				return
 			}
-			lines := strings.Split(strings.TrimRight(raw, "\r\n"), "\n")
-			ui.Column().Style(
+			ui.Box().Style(
 				s.Width(s.Fill),
 				s.Padding(float32(tok.Spacing8)),
-				s.Gap(float32(tok.Spacing4)),
 			).Children(func() {
-				for i, ln := range lines {
-					if i >= 120 {
-						ui.Text(fmt.Sprintf("... 另有 %d 行，可切换源码查看", len(lines)-i)).Style(
-							s.FontSize(float32(tok.TextMeta)),
-							s.TextColor(tok.TextMuted),
-						)
-						break
-					}
-					clr := tok.Text
-					switch {
-					case strings.HasPrefix(ln, "+") && !strings.HasPrefix(ln, "+++"):
-						clr = tok.SuccessText
-					case strings.HasPrefix(ln, "-") && !strings.HasPrefix(ln, "---"):
-						clr = tok.DangerText
-					case strings.HasPrefix(ln, "@@") || strings.HasPrefix(ln, "---") || strings.HasPrefix(ln, "+++"):
-						clr = tok.TextMuted
-					}
-					ui.Text(ln).Style(
-						s.FontSize(float32(tok.TextMeta)),
-						s.TextColor(clr),
-					)
-				}
+				RenderDiffBlock(tok, raw)
 			})
 		})
 	})
@@ -603,7 +641,7 @@ func renderDelimitedFence(b *markdown.CodeBlockView, cfg Config, comma rune, lab
 			markdown.DefaultCodeBlock(b)
 			return
 		}
-		renderFigureFrame(tok, fmt.Sprintf("%s（%d 行）", label, tbl.TotalRows), showSource, b, nil, func() {
+		renderFigureFrame(tok, lucide.Table(), fmt.Sprintf("%s（%d 行）", label, tbl.TotalRows), showSource, b, nil, func() {
 			if showSource.Get() {
 				markdown.DefaultCodeBlock(b)
 				return
@@ -613,35 +651,65 @@ func renderDelimitedFence(b *markdown.CodeBlockView, cfg Config, comma rune, lab
 				s.Padding(float32(tok.Spacing8)),
 				s.Gap(float32(tok.Spacing4)),
 			).Children(func() {
-				ui.Row().Style(
+				ui.Column().Style(
 					s.Width(s.Fill),
-					s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
-					s.Background(tok.Fill1),
-					s.Gap(float32(tok.Spacing12)),
+					s.Radius(float32(tok.ControlRadius)),
+					s.BorderWidth(1),
+					s.BorderColor(tok.Line1),
+					s.Overflow(s.Clip),
 				).Children(func() {
-					for _, h := range tbl.Headers {
-						ui.Text(h).Style(
-							s.FontSize(float32(tok.TextMeta)),
-							s.TextColor(tok.Text),
-							s.MinWidth(64),
-						)
-					}
-				})
-				for _, row := range tbl.Rows {
 					ui.Row().Style(
 						s.Width(s.Fill),
-						s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
+						s.Padding(float32(tok.Spacing8)*0.75, float32(tok.Spacing12)),
+						s.Background(tok.Fill1.Alpha(0.75)),
 						s.Gap(float32(tok.Spacing12)),
 					).Children(func() {
-						for _, cell := range row {
-							ui.Text(cell).Style(
+						for _, h := range tbl.Headers {
+							ui.Text(h).Style(
 								s.FontSize(float32(tok.TextMeta)),
-								s.TextColor(tok.TextMuted),
-								s.MinWidth(64),
+								s.FontWeight(s.Semibold),
+								s.TextColor(tok.Text),
+								s.Grow(1),
+								s.MinWidth(56),
+								s.SingleLine(true),
+								s.Ellipsis("…"),
 							)
 						}
 					})
-				}
+					for rIdx, row := range tbl.Rows {
+						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.Line1))
+						rowBg := s.Transparent
+						if rIdx%2 == 1 {
+							rowBg = tok.Fill1.Alpha(0.28)
+						}
+						ui.Row().Style(
+							s.Width(s.Fill),
+							s.Padding(float32(tok.Spacing8)*0.75, float32(tok.Spacing12)),
+							s.Background(rowBg),
+							s.Gap(float32(tok.Spacing12)),
+						).Children(func() {
+							for cIdx := range tbl.Headers {
+								cell := ""
+								if cIdx < len(row) {
+									cell = row[cIdx]
+								}
+								clr := tok.TextMuted
+								if cIdx == 0 {
+									clr = tok.Text
+								}
+								ui.Text(cell).Style(
+									s.FontSize(float32(tok.TextMeta)),
+									s.FontFeatures("tnum"),
+									s.TextColor(clr),
+									s.Grow(1),
+									s.MinWidth(56),
+									s.SingleLine(true),
+									s.Ellipsis("…"),
+								)
+							}
+						})
+					}
+				})
 				if tbl.Truncated {
 					ui.Text(fmt.Sprintf("已展示前 %d 行（共 %d 行），可切换源码查看完整数据", len(tbl.Rows), tbl.TotalRows)).Style(
 						s.FontSize(float32(tok.TextMeta)),
@@ -655,50 +723,69 @@ func renderDelimitedFence(b *markdown.CodeBlockView, cfg Config, comma rune, lab
 
 func renderFigureFrame(
 	tok tokens.Tokens,
+	icon *ui.SVG,
 	title string,
 	showSource *ui.Signal[bool],
 	b *markdown.CodeBlockView,
 	extraAction func(),
 	body func(),
 ) {
+	copied := ui.NewSignal(false)
 	ui.Column().Style(
 		s.Width(s.Fill),
 		s.Background(tok.Surface),
 		s.Radius(float32(tok.PanelRadius)),
 		s.BorderWidth(1),
-		s.BorderColor(tok.BorderSubtle),
+		s.BorderColor(tok.Line2),
+		s.Overflow(s.Clip),
 	).Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill),
 			s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+			s.Background(tok.Fill1.Alpha(0.35)),
 			s.Align(s.Center),
-			s.Gap(float32(tok.Spacing8)),
+			s.Gap(float32(tok.Spacing4)),
 		).Children(func() {
+			if icon != nil {
+				components.IconBoxSized(icon, tok.IconSm, tok.TextMuted)
+			}
 			ui.Text(title).Style(
 				s.FontSize(float32(tok.TextMeta)),
-				s.TextColor(tok.TextMuted),
+				s.FontWeight(s.Medium),
+				s.TextColor(tok.Text),
 				s.Grow(1),
+				s.MinWidth(0),
+				s.SingleLine(true),
+				s.Ellipsis("…"),
 			)
 			if extraAction != nil {
 				extraAction()
 			}
 			srcLabel := "源码"
+			srcIcon := lucide.Code()
 			if showSource.Get() {
 				srcLabel = "预览"
+				srcIcon = lucide.Eye()
 			}
-			ui.Button(srcLabel).Style(
-				s.FontSize(float32(tok.TextMeta)),
-				s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
-				s.Radius(float32(tok.ControlRadius)),
-				s.Background(tok.Fill1),
-				s.TextColor(tok.Text),
-			).OnClick(func() {
+			renderQuietHeaderBtn(tok, srcIcon, srcLabel, showSource.Get(), func() {
 				showSource.Set(!showSource.Get())
 			})
 			if b != nil {
-				b.CopyButton()
+				cpLabel := "复制"
+				cpIcon := lucide.Copy()
+				if copied.Get() {
+					cpLabel = "已复制"
+					cpIcon = lucide.Check()
+				}
+				renderQuietHeaderBtn(tok, cpIcon, cpLabel, copied.Get(), func() {
+					if ctx := ui.Current(); ctx != nil {
+						ctx.WriteClipboard(b.Code())
+					}
+					copied.Set(true)
+				})
 			}
 		})
+		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.Line1))
 		body()
 	})
 }
@@ -720,17 +807,44 @@ func RenderMediaStrip(tok tokens.Tokens, artifacts []MediaArtifact, onOpen func(
 			if lbl == "" {
 				lbl = art.Path
 			}
-			ui.Button(fmt.Sprintf("%s · %s", mediaKindLabelZH(art.Kind), lbl)).Style(
-				s.FontSize(float32(tok.TextMeta)),
-				s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
-				s.Radius(float32(tok.ControlRadius)),
-				s.Background(tok.Fill1),
-				s.TextColor(tok.Text),
-			).OnClick(func() {
-				if onOpen != nil {
-					onOpen(art)
-				}
-			})
+			ui.ButtonBase().
+				Label(fmt.Sprintf("%s · %s", mediaKindLabelZH(art.Kind), lbl)).
+				Style(
+					s.Direction(s.Horizontal),
+					s.Align(s.Center),
+					s.Gap(float32(tok.Spacing4)),
+					s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
+					s.Radius(float32(tok.ControlRadius)),
+					s.Background(tok.Surface),
+					s.BorderWidth(1),
+					s.BorderColor(tok.Line2),
+					s.Hover(s.Background(tok.ElementHover), s.BorderColor(tok.Line3)),
+					s.Cursor(s.CursorPointer),
+				).
+				Children(func() {
+					components.IconBoxSized(mediaKindIcon(art.Kind), tok.IconSm, tok.TextMuted)
+					ui.Text(mediaKindLabelZH(art.Kind)).Style(
+						s.FontSize(float32(tok.TextMeta)),
+						s.FontWeight(s.Medium),
+						s.TextColor(tok.TextMuted),
+						s.SingleLine(true),
+					)
+					ui.Text("·").Style(
+						s.FontSize(float32(tok.TextMeta)),
+						s.TextColor(tok.TextPlaceholder),
+						s.SingleLine(true),
+					)
+					ui.Text(lbl).Style(
+						s.FontSize(float32(tok.TextMeta)),
+						s.TextColor(tok.Text),
+						s.SingleLine(true),
+					)
+				}).
+				OnClick(func() {
+					if onOpen != nil {
+						onOpen(art)
+					}
+				})
 		}
 	})
 }

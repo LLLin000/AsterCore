@@ -100,7 +100,7 @@ func TestSemanticZoom_AllFiveBlocks_CompactExpandFooterAndDebug(t *testing.T) {
 	}
 	ttSerial := ui.NewTesterWith(func() { RenderSerialDilutionBlock(tok, serialSt, false) }, 900, 600, ui.TesterOptions{})
 	ttSerial.Frame()
-	assertHas(t, ttSerial, "连续稀释", "1000 → 1 ng/mL", "< 2 µL", "应用梯度至孔板")
+	assertHas(t, ttSerial, "连续稀释", "浓度跨度 (ng/mL)", "1000 → 1", "< 2 µL", "应用梯度至孔板")
 	if strings.Contains(strings.Join(ttSerial.Texts(), "\n"), "SC-13") {
 		t.Fatalf("SerialDilution DebugMode=false leaked SC-13")
 	}

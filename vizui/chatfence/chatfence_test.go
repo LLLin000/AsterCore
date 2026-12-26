@@ -3,8 +3,11 @@ package chatfence
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LLLin000/AsterUI/tokens"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
 
@@ -19,6 +22,12 @@ overage_pct: 10`
 	if !parsed.OK {
 		t.Fatalf("expected ParseAsterLabFence OK=true")
 	}
+	if parsed.Kind != "plate" {
+		t.Fatalf("Kind = %q, want plate", parsed.Kind)
+	}
+	if parsed.Data == nil || intField(parsed.Data, "format", 0) != 96 {
+		t.Fatalf("expected parsed Data with format=96, got %#v", parsed.Data)
+	}
 	if parsed.KindLabel != "孔板布局" {
 		t.Fatalf("KindLabel = %q, want 孔板布局", parsed.KindLabel)
 	}
@@ -27,6 +36,71 @@ overage_pct: 10`
 	}
 	if !strings.HasPrefix(parsed.FencedBlock, "```asterlab\n") {
 		t.Fatalf("expected fenced asterlab snippet, got %q", parsed.FencedBlock)
+	}
+}
+
+func TestParseAsterLabFencePopulatesKindAndData(t *testing.T) {
+	cases := []struct {
+		name     string
+		raw      string
+		wantKind string
+		checkKey string
+	}{
+		{
+			name: "plate_layout",
+			raw: `kind: plate_layout
+title: 96孔板实验布局
+format: 96
+mode: edge_pbs_moat
+replicates: 4
+overage_pct: 15`,
+			wantKind: "plate_layout",
+			checkKey: "mode",
+		},
+		{
+			name: "ratio_dilution",
+			raw: `kind: ratio_dilution
+title: Ki67 一抗工作液
+stock_name: Ki67 一抗
+diluent_name: 抗体稀释液
+ratio_denom: 200
+target_count: 24
+volume_per_target_ul: 100
+overage_pct: 10`,
+			wantKind: "ratio_dilution",
+			checkKey: "ratio_denom",
+		},
+		{
+			name: "serial_dilution",
+			raw: `kind: serial_dilution
+title: BSA 标准品梯度稀释
+top_conc: 2000
+conc_unit: µg/mL
+dilution_factor: 2
+steps: 6
+target_step_volume_ul: 100
+dead_volume_ul: 20`,
+			wantKind: "serial_dilution",
+			checkKey: "dilution_factor",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed := ParseAsterLabFence(tc.raw)
+			if !parsed.OK {
+				t.Fatalf("ParseAsterLabFence returned OK=false")
+			}
+			if parsed.Kind != tc.wantKind {
+				t.Fatalf("Kind = %q, want %q", parsed.Kind, tc.wantKind)
+			}
+			if parsed.Data == nil {
+				t.Fatalf("expected non-nil Data")
+			}
+			if _, ok := parsed.Data[tc.checkKey]; !ok {
+				t.Fatalf("expected key %q in Data, got %#v", tc.checkKey, parsed.Data)
+			}
+		})
 	}
 }
 
@@ -97,3 +171,552 @@ func TestApplyRegistersAllFenceHandlers(t *testing.T) {
 		t.Error("expected CodeLink hook registered")
 	}
 }
+
+func TestRenderDiffBlockUnifiedPatchInHeadlessTester(t *testing.T) {
+	unifiedPatch := strings.Join([]string{
+		"--- a/exp_cck8.asterml",
+		"+++ b/exp_cck8.asterml",
+		"@@ -12,2 +12,3 @@",
+		" replicates: 3",
+		"-overage_pct: 10",
+		"+overage_pct: 20",
+		"+edge_blank: true",
+	}, "\n")
+	simpleDiff := "-old_value: 1\n+new_value: 2"
+
+	for _, dark := range []bool{false, true} {
+		tok := tokens.LightTokens()
+		if dark {
+			tok = tokens.DarkTokens()
+		}
+		tt := ui.NewTesterWith(func() {
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.Background(tok.Canvas),
+				s.Padding(12),
+				s.Gap(12),
+			).Children(func() {
+				RenderDiffBlock(tok, unifiedPatch)
+				RenderDiffBlock(tok, simpleDiff)
+				RenderDiffBlock(tok, "")
+			})
+		}, 720, 480, ui.TesterOptions{Dark: dark})
+		tt.Frame()
+		if tt.Image() == nil {
+			t.Fatalf("expected non-nil rendered image for dark=%v", dark)
+		}
+	}
+}
+
+func TestAsterLabFencesRenderVisualsAndChineseCopyButton(t *testing.T) {
+	cases := []struct {
+		name      string
+		markdown  string
+		wantTexts []string
+	}{
+		{
+			name: "plate_layout",
+			markdown: "```asterlab\n" +
+				"kind: plate_layout\n" +
+				"title: 96孔板 CCK-8 细胞活力实验布局\n" +
+				"format: 96\n" +
+				"mode: edge_pbs_moat\n" +
+				"replicates: 4\n" +
+				"overage_pct: 15\n" +
+				"```\n",
+			wantTexts: []string{
+				"孔板布局 · 96孔板 CCK-8 细胞活力实验布局",
+				"96 孔 (8×12)",
+				"60 孔",
+				"n = 4",
+				"15%",
+				"外圈 PBS 护城河孔（36 孔）",
+				"插入笔记",
+				"源码",
+				"复制",
+			},
+		},
+		{
+			name: "ratio_dilution",
+			markdown: "```asterlab\n" +
+				"kind: ratio_dilution\n" +
+				"title: Ki67 一抗工作液\n" +
+				"stock_name: Ki67 一抗\n" +
+				"diluent_name: 抗体稀释液\n" +
+				"ratio_denom: 200\n" +
+				"target_count: 24\n" +
+				"volume_per_target_ul: 100\n" +
+				"overage_pct: 10\n" +
+				"```\n",
+			wantTexts: []string{
+				"配液计算 · Ki67 一抗工作液",
+				"1:200 · 24 孔 · 100 µL/孔 · 10% 余量",
+				"Ki67 一抗",
+				"抗体稀释液",
+				"工作液总量",
+				"13.20 µL",
+				"2.627 mL",
+				"2.640 mL",
+				"插入笔记",
+				"源码",
+				"复制",
+			},
+		},
+		{
+			name: "serial_dilution",
+			markdown: "```asterlab\n" +
+				"kind: serial_dilution\n" +
+				"title: BSA 标准品梯度稀释\n" +
+				"top_conc: 2000\n" +
+				"conc_unit: µg/mL\n" +
+				"dilution_factor: 2\n" +
+				"steps: 6\n" +
+				"target_step_volume_ul: 100\n" +
+				"dead_volume_ul: 20\n" +
+				"replicates: 2\n" +
+				"```\n",
+			wantTexts: []string{
+				"梯度稀释 · BSA 标准品梯度稀释",
+				"浓度跨度",
+				"2000 → 62.5 µg/mL",
+				"6 级 × 1:2",
+				"总母液",
+				"总稀释液",
+				"插入笔记",
+				"源码",
+				"复制",
+			},
+		},
+	}
+
+	tok := tokens.LightTokens()
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			mdOpts := Apply(&markdown.Options{}, Config{
+				Tokens:          tok,
+				OnInsertAsterML: func(string) {},
+			})
+			tt := ui.NewTesterWith(func() {
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Background(tok.Canvas),
+					s.Padding(12),
+				).Children(func() {
+					textSig := ui.NewSignal(tc.markdown)
+					doneSig := ui.NewSignal(true)
+					markdown.Stream(textSig, doneSig, mdOpts)
+				})
+			}, 840, 560, ui.TesterOptions{})
+
+			tt.Advance(200 * time.Millisecond)
+			texts := tt.Texts()
+			joined := strings.Join(texts, "\n")
+
+			for _, want := range tc.wantTexts {
+				if !strings.Contains(joined, want) {
+					t.Errorf("%s: missing expected text %q in rendered texts:\n%s", tc.name, want, joined)
+				}
+			}
+			for _, txt := range texts {
+				if strings.TrimSpace(txt) == "Copy" {
+					t.Errorf("%s: found raw English button text %q; expected localized 复制", tc.name, txt)
+				}
+			}
+		})
+	}
+}
+
+func TestPhase2GlobalDomainCardsRenderAndChineseLabels(t *testing.T) {
+	cases := []struct {
+		name         string
+		markdown     string
+		wantTexts    []string
+		forbidTexts  []string
+		clickLabel   string
+		wantAction   string
+		wantURI      string
+		wantParamKey string
+	}{
+		{
+			name: "schedule_calendar_timeline",
+			markdown: "```asterlab\n" +
+				"kind: schedule_calendar\n" +
+				"title: 原代神经元药物干预 7 天流程\n" +
+				"anchor_date: 2026-12-26\n" +
+				"source_uri: calendar://protocol/neuron-7d\n" +
+				"events:\n" +
+				"  - day_offset: 0\n" +
+				"    date: 12/26\n" +
+				"    time: '09:30'\n" +
+				"    title: 96 孔板细胞铺板\n" +
+				"    duration: 45 min\n" +
+				"    type: hands_on\n" +
+				"    status: done\n" +
+				"  - day_offset: 1\n" +
+				"    date: 12/27\n" +
+				"    time: '10:00'\n" +
+				"    title: 化合物梯度加药\n" +
+				"    duration: 30 min\n" +
+				"    type: hands_on\n" +
+				"    status: active\n" +
+				"  - day_offset: 2\n" +
+				"    date: 12/28\n" +
+				"    time: '14:00'\n" +
+				"    title: 半量换液观察\n" +
+				"    duration: 20 min\n" +
+				"    type: incubation\n" +
+				"    status: shifted\n" +
+				"  - day_offset: 7\n" +
+				"    date: 01/02\n" +
+				"    time: '11:00'\n" +
+				"    title: CCK-8 终点读数\n" +
+				"    duration: 60 min\n" +
+				"    type: checkpoint\n" +
+				"    status: planned\n" +
+				"```\n",
+			wantTexts: []string{
+				"多天日程 · 原代神经元药物干预 7 天流程",
+				"起始日 2026-12-26",
+				"含顺延节点",
+				"D0", "D1", "D2", "D7",
+				"96 孔板细胞铺板",
+				"人工操作", "孵育等待", "检测读数",
+				"已完成", "进行中", "已顺延", "待执行",
+				"打开日历",
+			},
+			forbidTexts: []string{"hands_on", "shifted", "planned"},
+			clickLabel:  "打开日历",
+			wantAction:  "ui.open",
+			wantURI:     "calendar://protocol/neuron-7d",
+		},
+		{
+			name: "calendar_agenda_overlap",
+			markdown: "```asterlab\n" +
+				"kind: calendar_agenda\n" +
+				"title: 周末台面与动物房日程投影\n" +
+				"events:\n" +
+				"  - date: '2026-12-26'\n" +
+				"    title: CCK-8 加药与酶标读数\n" +
+				"    start_hour: 9.5\n" +
+				"    end_hour: 11.5\n" +
+				"    domain: experiment\n" +
+				"    overlap: true\n" +
+				"    overlap_note: 与动物房称重采样重叠 30 min\n" +
+				"    uri: calendar://event/evt-cck8\n" +
+				"  - date: '2026-12-26'\n" +
+				"    title: A2 房 C57 小鼠称重与采样\n" +
+				"    start_hour: 11.0\n" +
+				"    end_hour: 12.5\n" +
+				"    domain: vivarium\n" +
+				"    overlap: true\n" +
+				"    uri: vivarium://task/weigh-a2\n" +
+				"  - date: '2026-12-26'\n" +
+				"    title: 10× PBS 与封闭液补库存\n" +
+				"    start_hour: 15.0\n" +
+				"    end_hour: 16.0\n" +
+				"    domain: reagent\n" +
+				"    uri: pantry://restock/pbs\n" +
+				"```\n",
+			wantTexts: []string{
+				"日历日程 · 周末台面与动物房日程投影",
+				"2026-12-26 · 周六",
+				"时段重叠",
+				"09:30–11:30",
+				"CCK-8 加药与酶标读数",
+				"实验", "动物房", "试剂",
+				"打开日历",
+			},
+			forbidTexts: []string{"experiment", "vivarium"},
+			clickLabel:  "CCK-8 加药与酶标读数",
+			wantAction:  "ui.open",
+			wantURI:     "calendar://event/evt-cck8",
+		},
+		{
+			name: "antibody_datasheet",
+			markdown: "```asterlab\n" +
+				"kind: antibody\n" +
+				"title: Anti-Ki67 兔多克隆抗体\n" +
+				"brand: Abcam\n" +
+				"catalog_no: ab15580\n" +
+				"rrid: AB_443209\n" +
+				"clone: polyclonal\n" +
+				"storage: '-20 °C 避冻融'\n" +
+				"host: rabbit\n" +
+				"reactivity: human/mouse/rat\n" +
+				"mw: 359 kDa\n" +
+				"size: 100 µg\n" +
+				"concentration: 0.5 mg/mL\n" +
+				"lot: GR3419204-1\n" +
+				"applications:\n" +
+				"  IF: '1:200'\n" +
+				"  WB: '1:1000'\n" +
+				"  IHC: '1:500'\n" +
+				"notes:\n" +
+				"  - 抗原修复：柠檬酸钠缓冲液 pH 6.0，95 °C 热修复 15 min\n" +
+				"  - 封闭液：5% 正常山羊血清 + 0.3% Triton X-100 室温 1 h\n" +
+				"product_url: https://www.abcam.com/products/primary-antibodies/ki67-antibody-ab15580.html\n" +
+				"```\n",
+			wantTexts: []string{
+				"抗体说明书 · Anti-Ki67 兔多克隆抗体",
+				"Abcam · ab15580",
+				"RRID: AB_443209",
+				"多克隆",
+				"兔 · 人 / 小鼠 / 大鼠",
+				"359 kDa",
+				"推荐稀释比例",
+				"IF", "1:200", "WB", "1:1000", "IHC", "1:500",
+				"实验台速记",
+				"收入储藏室",
+			},
+			forbidTexts:  []string{"polyclonal"},
+			clickLabel:   "收入储藏室",
+			wantAction:   "ui.prefill_new",
+			wantURI:      "pantry://items",
+			wantParamKey: "from_reagent",
+		},
+		{
+			name: "protocol_brief",
+			markdown: "```asterlab\n" +
+				"kind: protocol_brief\n" +
+				"title: 小鼠海马冰冻切片 Ki67/NeuN 双标方案\n" +
+				"objective: 在 8 周龄 C57BL/6J 小鼠海马齿状回定量新生神经元增殖比例。\n" +
+				"tags:\n" +
+				"  - 冰冻切片 30 µm\n" +
+				"  - 2 天流程\n" +
+				"sections:\n" +
+				"  - title: 关键控制点\n" +
+				"    items:\n" +
+				"      - 切片后 4% PFA 后固定 10 min，避免抗原过度交联\n" +
+				"      - 4 °C 一抗过夜孵育使用湿盒防干片\n" +
+				"```\n",
+			wantTexts: []string{
+				"实验简报 · 小鼠海马冰冻切片 Ki67/NeuN 双标方案",
+				"冰冻切片 30 µm",
+				"关键控制点",
+				"插入笔记",
+				"源码",
+				"复制",
+			},
+		},
+		{
+			name: "vivarium_cohort",
+			markdown: "```asterlab\n" +
+				"kind: vivarium\n" +
+				"title: 8 周龄 C57BL/6J 实验队列筛选\n" +
+				"strain: C57BL/6J\n" +
+				"sex: male\n" +
+				"age_wk: 8\n" +
+				"grade: SPF\n" +
+				"iacuc_id: IACUC-2026-041\n" +
+				"cages:\n" +
+				"  - cage_code: C-101\n" +
+				"    species: mouse\n" +
+				"    room: A2\n" +
+				"    rack_pos: R2-B3\n" +
+				"    strain: C57BL/6J\n" +
+				"    genotype: WT\n" +
+				"    age_wk: 8\n" +
+				"    weight_g: '22.4'\n" +
+				"    male_count: 4\n" +
+				"    female_count: 0\n" +
+				"    capacity: 5\n" +
+				"  - cage_code: C-104\n" +
+				"    species: mouse\n" +
+				"    room: A2\n" +
+				"    rack_pos: R2-B4\n" +
+				"    strain: C57BL/6J\n" +
+				"    genotype: WT\n" +
+				"    age_wk: 8\n" +
+				"    weight_g: '23.1'\n" +
+				"    male_count: 5\n" +
+				"    female_count: 0\n" +
+				"    capacity: 5\n" +
+				"  - cage_code: C-109\n" +
+				"    species: mouse\n" +
+				"    room: A2\n" +
+				"    rack_pos: R3-A1\n" +
+				"    strain: C57BL/6J\n" +
+				"    genotype: WT\n" +
+				"    age_wk: 8\n" +
+				"    weight_g: '21.9'\n" +
+				"    male_count: 3\n" +
+				"    female_count: 0\n" +
+				"    capacity: 5\n" +
+				"```\n",
+			wantTexts: []string{
+				"动物房筛选 · 8 周龄 C57BL/6J 实验队列筛选",
+				"12 只 · 3 笼",
+				"SPF · IACUC 有效",
+				"C-101", "A2 · R2-B3", "4♂", "5♂", "3♂",
+				"高亮选中", "打开动物房",
+				"雄性 ♂", "雌性 ♀",
+			},
+			forbidTexts:  []string{"mouse"},
+			clickLabel:   "高亮选中",
+			wantAction:   "ui.select",
+			wantURI:      "vivarium://cages/C-101,C-104,C-109",
+			wantParamKey: "cages",
+		},
+		{
+			name: "timer_plan",
+			markdown: "```asterlab\n" +
+				"kind: timer_plan\n" +
+				"title: Western Blot 封闭与抗体孵育计时\n" +
+				"steps:\n" +
+				"  - title: 配制 5% BSA 封闭液并裁膜\n" +
+				"    duration_min: 15\n" +
+				"    mode: hands_on\n" +
+				"  - title: 室温摇床封闭\n" +
+				"    duration_min: 60\n" +
+				"    mode: incubation\n" +
+				"    temp: 室温\n" +
+				"  - title: TBST 洗膜 3 次\n" +
+				"    duration_min: 15\n" +
+				"    mode: hands_on\n" +
+				"  - title: HRP 二抗孵育\n" +
+				"    duration_min: 60\n" +
+				"    mode: incubation\n" +
+				"    temp: 室温\n" +
+				"```\n",
+			wantTexts: []string{
+				"分段计时 · Western Blot 封闭与抗体孵育计时",
+				"人工操作", "30 min",
+				"孵育等待", "2 h",
+				"人工占比", "20%",
+				"启动计时器",
+			},
+			forbidTexts: []string{"hands_on", "incubation"},
+			clickLabel:  "启动计时器",
+			wantAction:  "timer.start",
+			wantURI:     "timer://bench",
+		},
+		{
+			name: "krt_table",
+			markdown: "```asterlab\n" +
+				"kind: krt_table\n" +
+				"title: 论文关键资源表核查\n" +
+				"rows:\n" +
+				"  - category: antibody\n" +
+				"    name: Rabbit anti-Ki67\n" +
+				"    vendor: Abcam\n" +
+				"    catalog_no: ab15580\n" +
+				"    rrid: RRID:AB_443209\n" +
+				"  - category: organism\n" +
+				"    name: 'Mouse: C57BL/6J'\n" +
+				"    vendor: The Jackson Laboratory\n" +
+				"    catalog_no: '000664'\n" +
+				"    rrid: ''\n" +
+				"```\n",
+			wantTexts: []string{
+				"关键资源表 · 论文关键资源表核查",
+				"1 项待补全字段",
+				"抗体", "实验模型",
+				"Abcam · ab15580",
+				"RRID:AB_443209",
+				"缺失 RRID",
+				"打开 KRT",
+			},
+			forbidTexts: []string{"organism"},
+			clickLabel:  "打开 KRT",
+			wantAction:  "ui.open",
+			wantURI:     "krt://rows",
+		},
+	}
+
+	for _, dark := range []bool{false, true} {
+		tok := tokens.LightTokens()
+		if dark {
+			tok = tokens.DarkTokens()
+		}
+		for _, tc := range cases {
+			tc := tc
+			mode := "light"
+			if dark {
+				mode = "dark"
+			}
+			t.Run(tc.name+"_"+mode, func(t *testing.T) {
+				var gotAction, gotURI string
+				var gotParams map[string]any
+				mdOpts := Apply(&markdown.Options{}, Config{
+					Tokens:          tok,
+					OnInsertAsterML: func(string) {},
+					OnAct: func(action, targetURI string, params map[string]any) {
+						gotAction = action
+						gotURI = targetURI
+						gotParams = params
+					},
+				})
+				tt := ui.NewTesterWith(func() {
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.Background(tok.Canvas),
+						s.Padding(12),
+					).Children(func() {
+						textSig := ui.NewSignal(tc.markdown)
+						doneSig := ui.NewSignal(true)
+						markdown.Stream(textSig, doneSig, mdOpts)
+					})
+				}, 880, 760, ui.TesterOptions{Dark: dark})
+
+				tt.Advance(200 * time.Millisecond)
+				texts := tt.Texts()
+				joined := strings.Join(texts, "\n")
+
+				for _, want := range tc.wantTexts {
+					if !strings.Contains(joined, want) {
+						t.Errorf("%s (%s): missing expected text %q in:\n%s", tc.name, mode, want, joined)
+					}
+				}
+				for _, forbid := range tc.forbidTexts {
+					for _, txt := range texts {
+						if strings.TrimSpace(txt) == forbid {
+							t.Errorf("%s (%s): found raw English enum text %q", tc.name, mode, txt)
+						}
+					}
+				}
+				if tc.clickLabel != "" {
+					if err := tt.Click(tc.clickLabel); err != nil {
+						t.Fatalf("%s (%s): Click(%q) failed: %v", tc.name, mode, tc.clickLabel, err)
+					}
+					tt.Frame()
+					if gotAction != tc.wantAction || gotURI != tc.wantURI {
+						t.Errorf("%s (%s): OnAct got (%q, %q), want (%q, %q)", tc.name, mode, gotAction, gotURI, tc.wantAction, tc.wantURI)
+					}
+					if tc.wantParamKey != "" {
+						if gotParams == nil || gotParams[tc.wantParamKey] == nil {
+							t.Errorf("%s (%s): expected OnAct param %q, got %#v", tc.name, mode, tc.wantParamKey, gotParams)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestDispatchCardActionFallbackToOnOpenLink(t *testing.T) {
+	var opened string
+	dispatchCardAction(Config{
+		OnOpenLink: func(dest string) { opened = dest },
+	}, "ui.open", "vivarium://cage/C-101", nil)
+	if opened != "vivarium://cage/C-101" {
+		t.Fatalf("fallback OnOpenLink = %q, want vivarium://cage/C-101", opened)
+	}
+
+	var act, uri string
+	var params map[string]any
+	opened = ""
+	dispatchCardAction(Config{
+		OnOpenLink: func(dest string) { opened = dest },
+		OnAct: func(a, u string, p map[string]any) {
+			act, uri, params = a, u, p
+		},
+	}, "ui.prefill_new", "pantry://items", map[string]any{"from_reagent": "reagent://ab15580"})
+	if opened != "" {
+		t.Fatalf("expected OnAct to take precedence over OnOpenLink, but OnOpenLink got %q", opened)
+	}
+	if act != "ui.prefill_new" || uri != "pantry://items" || params["from_reagent"] != "reagent://ab15580" {
+		t.Fatalf("unexpected OnAct call: (%q, %q, %#v)", act, uri, params)
+	}
+}
+

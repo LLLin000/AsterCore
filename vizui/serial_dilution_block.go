@@ -585,13 +585,17 @@ func renderSerialDilutionCompact(tok tokens.Tokens, st *SerialDilutionBlockState
 				for _, stp := range st.Steps {
 					dilTotal += stp.DiluentUL
 				}
-				renderCompactMetricStrip(tok, func() {
-					compactMetricPair(tok, "浓度跨度", fmt.Sprintf("%s → %s %s", formatFloatCleanZero(st.TopConc), formatFloatCleanZero(lowConc), unit), true)
-					compactMetricPair(tok, "总母液", formatVolumeSmart(stockTotal), false)
-					compactMetricPair(tok, "总稀释液", formatVolumeSmart(dilTotal), false)
-					compactMetricPair(tok, "单级移入", transferTxt, false)
-					compactMetricPair(tok, "单级稀释液", dilTxt, false)
-				})
+				rangeLabel := "浓度跨度"
+				if unit != "" {
+					rangeLabel = fmt.Sprintf("浓度跨度 (%s)", unit)
+				}
+				renderCompactMetricItems(tok, mobile,
+					compactMetricItem{Label: rangeLabel, Value: fmt.Sprintf("%s → %s", formatFloatCleanZero(st.TopConc), formatFloatCleanZero(lowConc)), Emphasize: true},
+					compactMetricItem{Label: "总母液", Value: formatVolumeSmart(stockTotal)},
+					compactMetricItem{Label: "总稀释液", Value: formatVolumeSmart(dilTotal)},
+					compactMetricItem{Label: "单级移入", Value: transferTxt},
+					compactMetricItem{Label: "单级稀释液", Value: dilTxt},
+				)
 				nonBlankCount := 0
 				for _, stp := range st.Steps {
 					if !isBlankStepLabel(stp.Label) {
