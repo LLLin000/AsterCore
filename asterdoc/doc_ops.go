@@ -1,6 +1,7 @@
 package asterdoc
 
 import (
+	"bytes"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -10,36 +11,130 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// SetFrontmatterMetadata updates title, date (scheduled_date), and status on
-// a single-source `.md` scientific note cleanly while preserving the body untouched.
-func SetFrontmatterMetadata(source, title, dateYMD, status string) string {
-	fm, fmEnd, hasFM := ScanFrontmatter(source)
-	body := source
+func patchFrontmatterMapping(source string, createIfMissing bool, mutate func(m *yaml.Node)) (string, bool) {
+	bom := ""
+	work := source
+	if strings.HasPrefix(work, "\ufeff") {
+		bom = "\ufeff"
+		work = work[len("\ufeff"):]
+	}
+	yamlText, fmEnd, eol, hasFM := scanRawFrontmatterBlock(work)
+	if !hasFM && !createIfMissing {
+		return source, false
+	}
+	if eol == "" {
+		if strings.Contains(work, "\r\n") {
+			eol = "\r\n"
+		} else {
+			eol = "\n"
+		}
+	}
+	var docNode yaml.Node
+	var mapNode *yaml.Node
 	if hasFM {
-		body = source[fmEnd:]
+		if err := yaml.Unmarshal([]byte(yamlText), &docNode); err == nil &&
+			docNode.Kind == yaml.DocumentNode && len(docNode.Content) > 0 &&
+			docNode.Content[0].Kind == yaml.MappingNode {
+			mapNode = docNode.Content[0]
+		}
 	}
-	if strings.TrimSpace(title) != "" {
-		fm.Title = strings.TrimSpace(title)
+	if mapNode == nil {
+		if hasFM {
+			return source, false
+		}
+		mapNode = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 	}
-	if dateYMD != "" {
-		fm.ScheduledDate = NormalizeDateYMD(dateYMD)
-	} else if hasFM {
-		fm.ScheduledDate = ""
-	}
-	if strings.TrimSpace(status) != "" {
-		fm.Stage = strings.TrimSpace(status)
-	}
-	// Strip legacy seal so single-source editing remains unlocked.
-	fm.Seal = nil
+	mutate(mapNode)
 
-	fmBytes, err := yaml.Marshal(fm)
-	if err != nil {
-		return source
+	body := work
+	if hasFM {
+		body = work[fmEnd:]
 	}
 	cleanBody := strings.TrimLeft(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
-	out := "---\n" + strings.TrimRight(string(fmBytes), "\r\n") + "\n---\n\n" + cleanBody
+	if len(mapNode.Content) == 0 {
+		out := bom + cleanBody
+		if out != "" && !strings.HasSuffix(out, "\n") {
+			out += "\n"
+		}
+		return out, true
+	}
+
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(mapNode); err != nil {
+		return source, false
+	}
+	_ = enc.Close()
+
+	encoded := strings.TrimRight(strings.ReplaceAll(buf.String(), "\r\n", "\n"), "\n")
+	out := bom + "---\n" + encoded + "\n---\n\n" + cleanBody
 	if !strings.HasSuffix(out, "\n") {
 		out += "\n"
+	}
+	return out, true
+}
+
+// SetFrontmatterMetadata updates title, date (scheduled_date), and status on
+// a single-source `.md` scientific note cleanly while preserving all untouched
+// frontmatter keys (such as created_at, id, tags, and custom fields) and the body.
+func SetFrontmatterMetadata(source, title, dateYMD, status string) string {
+	fm, fmEnd, hasFM := ScanFrontmatter(source)
+	out, patched := patchFrontmatterMapping(source, !hasFM, func(m *yaml.Node) {
+		if strings.TrimSpace(title) != "" {
+			setYAMLMappingScalar(m, "title", strings.TrimSpace(title), 0)
+		}
+		if dateYMD != "" {
+			normDate := NormalizeDateYMD(dateYMD)
+			if normDate != "" {
+				if hasYAMLMappingKey(m, "date") && !hasYAMLMappingKey(m, "scheduled_date") {
+					setYAMLMappingScalar(m, "date", normDate, 0)
+				} else {
+					setYAMLMappingScalar(m, "scheduled_date", normDate, yaml.DoubleQuotedStyle)
+					deleteYAMLMappingKey(m, "date")
+				}
+			}
+		} else if hasFM {
+			deleteYAMLMappingKey(m, "scheduled_date")
+			deleteYAMLMappingKey(m, "date")
+		}
+		if strings.TrimSpace(status) != "" {
+			st := strings.TrimSpace(status)
+			if hasYAMLMappingKey(m, "status") && !hasYAMLMappingKey(m, "stage") {
+				setYAMLMappingScalar(m, "status", st, 0)
+			} else {
+				setYAMLMappingScalar(m, "stage", st, 0)
+			}
+		}
+		// Strip legacy seal so single-source editing remains unlocked.
+		deleteYAMLMappingKey(m, "seal")
+	})
+	if !patched {
+		body := source
+		if hasFM {
+			body = source[fmEnd:]
+		}
+		if strings.TrimSpace(title) != "" {
+			fm.Title = strings.TrimSpace(title)
+		}
+		if dateYMD != "" {
+			fm.ScheduledDate = NormalizeDateYMD(dateYMD)
+		} else if hasFM {
+			fm.ScheduledDate = ""
+		}
+		if strings.TrimSpace(status) != "" {
+			fm.Stage = strings.TrimSpace(status)
+		}
+		fm.Seal = nil
+		fmBytes, err := yaml.Marshal(fm)
+		if err != nil {
+			return source
+		}
+		cleanBody := strings.TrimLeft(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
+		out = "---\n" + strings.TrimRight(string(fmBytes), "\r\n") + "\n---\n\n" + cleanBody
+		if !strings.HasSuffix(out, "\n") {
+			out += "\n"
+		}
 	}
 	// Also synchronize experiment@1 module fields when present so both match.
 	if doc, err := Parse(out); err == nil {
@@ -72,44 +167,34 @@ func SetFrontmatterMetadata(source, title, dateYMD, status string) string {
 	return out
 }
 
-// SetFrontmatterStartTime updates start_time (HH:MM) in the YAML frontmatter without altering body.
+// SetFrontmatterStartTime updates start_time (HH:MM) in the YAML frontmatter without altering body or unknown keys.
 func SetFrontmatterStartTime(source, startTimeHHMM string) string {
-	fm, fmEnd, hasFM := ScanFrontmatter(source)
-	body := source
-	if hasFM {
-		body = source[fmEnd:]
+	norm := NormalizeStartTimeHHMM(startTimeHHMM)
+	if out, ok := patchFrontmatterMapping(source, true, func(m *yaml.Node) {
+		if norm == "" {
+			deleteYAMLMappingKey(m, "start_time")
+		} else {
+			setYAMLMappingScalar(m, "start_time", norm, yaml.DoubleQuotedStyle)
+		}
+	}); ok {
+		return out
 	}
-	fm.StartTime = NormalizeStartTimeHHMM(startTimeHHMM)
-	fmBytes, err := yaml.Marshal(fm)
-	if err != nil {
-		return source
-	}
-	cleanBody := strings.TrimLeft(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
-	out := "---\n" + strings.TrimRight(string(fmBytes), "\r\n") + "\n---\n\n" + cleanBody
-	if !strings.HasSuffix(out, "\n") {
-		out += "\n"
-	}
-	return out
+	return source
 }
 
-// SetFrontmatterPlanSnapshot updates plan_snapshot (SHA-256) in YAML frontmatter without altering body.
+// SetFrontmatterPlanSnapshot updates plan_snapshot (SHA-256) in YAML frontmatter without altering body or unknown keys.
 func SetFrontmatterPlanSnapshot(source, sha256Hex string) string {
-	fm, fmEnd, hasFM := ScanFrontmatter(source)
-	body := source
-	if hasFM {
-		body = source[fmEnd:]
+	val := strings.ToLower(strings.TrimSpace(sha256Hex))
+	if out, ok := patchFrontmatterMapping(source, true, func(m *yaml.Node) {
+		if val == "" {
+			deleteYAMLMappingKey(m, "plan_snapshot")
+		} else {
+			setYAMLMappingScalar(m, "plan_snapshot", val, 0)
+		}
+	}); ok {
+		return out
 	}
-	fm.PlanSnapshot = strings.ToLower(strings.TrimSpace(sha256Hex))
-	fmBytes, err := yaml.Marshal(fm)
-	if err != nil {
-		return source
-	}
-	cleanBody := strings.TrimLeft(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
-	out := "---\n" + strings.TrimRight(string(fmBytes), "\r\n") + "\n---\n\n" + cleanBody
-	if !strings.HasSuffix(out, "\n") {
-		out += "\n"
-	}
-	return out
+	return source
 }
 
 // ClearExecutionDataForTemplate creates a clean date-free template copy from
@@ -247,25 +332,62 @@ func stripExecutionArtifacts(source, newTitle, targetDateYMD, stage, repeatOf st
 	}
 	body = stripBodyExecutionArtifacts(body)
 	if hasFM {
-		fm.PlanSnapshot = ""
-		fm.Seal = nil
-		if isTemplate {
-			fm.ScheduledDate = ""
-			fm.Stage = ""
-		} else {
-			fm.ScheduledDate = strings.TrimSpace(targetDateYMD)
-			fm.Stage = stage
-			if strings.TrimSpace(repeatOf) != "" {
-				fm.RepeatOf = strings.TrimSpace(repeatOf)
+		recombined := working[:fmEnd] + body
+		if patched, ok := patchFrontmatterMapping(recombined, false, func(m *yaml.Node) {
+			deleteYAMLMappingKey(m, "plan_snapshot")
+			deleteYAMLMappingKey(m, "seal")
+			if isTemplate {
+				deleteYAMLMappingKey(m, "scheduled_date")
+				deleteYAMLMappingKey(m, "date")
+				deleteYAMLMappingKey(m, "stage")
+				deleteYAMLMappingKey(m, "status")
+			} else {
+				if td := strings.TrimSpace(targetDateYMD); td != "" {
+					if hasYAMLMappingKey(m, "date") && !hasYAMLMappingKey(m, "scheduled_date") {
+						setYAMLMappingScalar(m, "date", td, 0)
+					} else {
+						setYAMLMappingScalar(m, "scheduled_date", td, yaml.DoubleQuotedStyle)
+						deleteYAMLMappingKey(m, "date")
+					}
+				} else {
+					deleteYAMLMappingKey(m, "scheduled_date")
+					deleteYAMLMappingKey(m, "date")
+				}
+				if strings.TrimSpace(stage) != "" {
+					setYAMLMappingScalar(m, "stage", strings.TrimSpace(stage), 0)
+				} else {
+					deleteYAMLMappingKey(m, "stage")
+				}
+				if ro := strings.TrimSpace(repeatOf); ro != "" {
+					setYAMLMappingScalar(m, "repeat_of", ro, 0)
+				}
 			}
-		}
-		if strings.TrimSpace(newTitle) != "" {
-			fm.Title = strings.TrimSpace(newTitle)
-		}
-		if fmBytes, err := yaml.Marshal(fm); err == nil {
-			working = "---\n" + strings.TrimRight(string(fmBytes), "\r\n") + "\n---\n\n" + strings.TrimLeft(body, "\r\n")
+			if nt := strings.TrimSpace(newTitle); nt != "" {
+				setYAMLMappingScalar(m, "title", nt, 0)
+			}
+		}); ok {
+			working = patched
 		} else {
-			working = body
+			fm.PlanSnapshot = ""
+			fm.Seal = nil
+			if isTemplate {
+				fm.ScheduledDate = ""
+				fm.Stage = ""
+			} else {
+				fm.ScheduledDate = strings.TrimSpace(targetDateYMD)
+				fm.Stage = stage
+				if strings.TrimSpace(repeatOf) != "" {
+					fm.RepeatOf = strings.TrimSpace(repeatOf)
+				}
+			}
+			if strings.TrimSpace(newTitle) != "" {
+				fm.Title = strings.TrimSpace(newTitle)
+			}
+			if fmBytes, err := yaml.Marshal(fm); err == nil {
+				working = "---\n" + strings.TrimRight(string(fmBytes), "\r\n") + "\n---\n\n" + strings.TrimLeft(body, "\r\n")
+			} else {
+				working = body
+			}
 		}
 	} else {
 		working = body
