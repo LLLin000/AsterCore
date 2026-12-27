@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -189,21 +188,139 @@ func (v *Vault) snapshotDirFor(relPath string) string {
 	return v.systemPath(SnapshotsDirName, hex.EncodeToString(h[:8]))
 }
 
-var wikilinkRe = regexp.MustCompile(`\[\[([^\]|#]+)(#[^\]|]+)?(\|[^\]]+)?\]\]`)
+type vaultWikiMatch struct {
+	start  int
+	end    int
+	target string
+	anchor string // includes leading '#' if present
+	alias  string // includes leading '|' if present
+}
+
+// scanVaultWikiLinks finds all [[target#anchor|alias]] spans, supporting single ']'
+// inside note names and aliases (e.g. [[GelMA+10% (Batch #2) [final] & pH7.4]]
+// and [[file [v2]|Alias [1]]]) while stopping at "]]".
+func scanVaultWikiLinks(source string) []vaultWikiMatch {
+	var out []vaultWikiMatch
+	n := len(source)
+	for i := 0; i+3 < n; {
+		if source[i] != '[' || source[i+1] != '[' {
+			i++
+			continue
+		}
+		contentStart := i + 2
+		nested := 0
+		contentEnd := -1
+		closeEnd := -1
+		fallbackContentEnd := -1
+		fallbackCloseEnd := -1
+		for j := contentStart; j < n; {
+			ch := source[j]
+			if ch == '\r' || ch == '\n' {
+				break
+			}
+			if ch == '[' {
+				if j+1 < n && source[j+1] == '[' {
+					break
+				}
+				nested++
+				j++
+				continue
+			}
+			if ch == ']' {
+				if nested > 0 {
+					if j+2 < n && source[j+1] == ']' && source[j+2] == ']' {
+						contentEnd = j + 1
+						closeEnd = j + 3
+						break
+					}
+					if j+1 < n && source[j+1] == ']' && fallbackContentEnd < 0 {
+						fallbackContentEnd = j
+						fallbackCloseEnd = j + 2
+					}
+					nested--
+					j++
+					continue
+				}
+				if j+1 < n && source[j+1] == ']' {
+					contentEnd = j
+					closeEnd = j + 2
+					break
+				}
+				j++
+				continue
+			}
+			j++
+		}
+		if contentEnd < 0 && fallbackContentEnd >= 0 {
+			contentEnd = fallbackContentEnd
+			closeEnd = fallbackCloseEnd
+		}
+		if contentEnd <= contentStart {
+			i += 2
+			continue
+		}
+		body := source[contentStart:contentEnd]
+		left, alias := body, ""
+		if pipeIdx := strings.IndexByte(body, '|'); pipeIdx >= 0 {
+			left = body[:pipeIdx]
+			alias = body[pipeIdx:]
+		}
+		target, anchor := left, ""
+		if hashIdx := findWikiAnchorHash(left); hashIdx >= 0 {
+			target = left[:hashIdx]
+			anchor = left[hashIdx:]
+		}
+		out = append(out, vaultWikiMatch{
+			start:  i,
+			end:    closeEnd,
+			target: target,
+			anchor: anchor,
+			alias:  alias,
+		})
+		i = closeEnd
+	}
+	return out
+}
+
+// findWikiAnchorHash finds the '#' introducing an Obsidian heading/block anchor
+// (e.g. "Note#Heading" or "Note [v2]#Section [A]"), ignoring literal '#' tokens
+// inside filenames such as "GelMA+10% (Batch #2) [final] & pH7.4".
+func findWikiAnchorHash(left string) int {
+	parenDepth := 0
+	bracketDepth := 0
+	for i := 0; i < len(left); i++ {
+		switch left[i] {
+		case '(':
+			parenDepth++
+		case ')':
+			if parenDepth > 0 {
+				parenDepth--
+			}
+		case '[':
+			bracketDepth++
+		case ']':
+			if bracketDepth > 0 {
+				bracketDepth--
+			}
+		case '#':
+			if i > 0 && parenDepth == 0 && bracketDepth == 0 && left[i-1] != ' ' && left[i-1] != '\t' {
+				return i
+			}
+		}
+	}
+	return -1
+}
 
 // ExtractWikiLinks returns normalized target note names/paths referenced via [[...]].
 func ExtractWikiLinks(source string) []string {
-	matches := wikilinkRe.FindAllStringSubmatch(source, -1)
+	matches := scanVaultWikiLinks(source)
 	if len(matches) == 0 {
 		return nil
 	}
 	seen := map[string]bool{}
 	var out []string
 	for _, m := range matches {
-		if len(m) < 2 {
-			continue
-		}
-		target := strings.TrimSpace(m[1])
+		target := strings.TrimSpace(m.target)
 		if target == "" || seen[target] {
 			continue
 		}
@@ -219,8 +336,8 @@ func (v *Vault) RewriteWikiAndRepeatLinks(oldRel, newRel string) (int, error) {
 	if v == nil || oldRel == "" || newRel == "" || oldRel == newRel {
 		return 0, nil
 	}
-	oldBase := strings.TrimSuffix(filepath.Base(oldRel), filepath.Ext(oldRel))
-	newBase := strings.TrimSuffix(filepath.Base(newRel), filepath.Ext(newRel))
+	oldBase := trimNoteExt(filepath.Base(oldRel))
+	newBase := trimNoteExt(filepath.Base(newRel))
 	oldRelNoExt := trimNoteExt(filepath.ToSlash(oldRel))
 	newRelNoExt := trimNoteExt(filepath.ToSlash(newRel))
 
@@ -238,24 +355,40 @@ func (v *Vault) RewriteWikiAndRepeatLinks(oldRel, newRel string) (int, error) {
 			continue
 		}
 		orig := string(rawBytes)
-		next := wikilinkRe.ReplaceAllStringFunc(orig, func(full string) string {
-			sub := wikilinkRe.FindStringSubmatch(full)
-			if len(sub) < 2 {
-				return full
+		next := orig
+		if matches := scanVaultWikiLinks(orig); len(matches) > 0 {
+			var b strings.Builder
+			last := 0
+			changed := false
+			for _, m := range matches {
+				tgt := strings.TrimSpace(m.target)
+				tgtNorm := trimNoteExt(filepath.ToSlash(tgt))
+				var replaced string
+				switch {
+				case tgtNorm == oldRelNoExt || tgt == oldRel:
+					replaced = newRelNoExt
+				case oldBase != newBase && strings.EqualFold(tgtNorm, oldBase):
+					replaced = newBase
+				}
+				if replaced != "" {
+					if !changed {
+						b.Grow(len(orig))
+						changed = true
+					}
+					b.WriteString(orig[last:m.start])
+					b.WriteString("[[")
+					b.WriteString(replaced)
+					b.WriteString(m.anchor)
+					b.WriteString(m.alias)
+					b.WriteString("]]")
+					last = m.end
+				}
 			}
-			tgt := strings.TrimSpace(sub[1])
-			tgtNorm := trimNoteExt(filepath.ToSlash(tgt))
-			var replaced string
-			switch {
-			case tgtNorm == oldRelNoExt || tgt == oldRel:
-				replaced = newRelNoExt
-			case oldBase != newBase && strings.EqualFold(tgtNorm, oldBase):
-				replaced = newBase
-			default:
-				return full
+			if changed {
+				b.WriteString(orig[last:])
+				next = b.String()
 			}
-			return "[[" + replaced + sub[2] + sub[3] + "]]"
-		})
+		}
 		if fm, _, hasFM := asterdoc.ScanFrontmatter(next); hasFM && fm.RepeatOf != "" {
 			if fm.RepeatOf == oldRel || fm.RepeatOf == oldRelNoExt || (oldBase != newBase && fm.RepeatOf == oldBase) {
 				next = strings.Replace(next, "repeat_of: "+fm.RepeatOf, "repeat_of: "+newRelNoExt, 1)

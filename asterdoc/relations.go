@@ -72,13 +72,137 @@ type ResolvedRelation struct {
 }
 
 var (
-	reInlineAnnotated = regexp.MustCompile(
-		`(!?)\[\[([^\]|\r\n]+?)(?:\|([^\]\r\n]*))?\]\](\{[^}\r\n]*\})?` +
-			`|(!?)\[([^\]\r\n]*)\]\(([^)\r\n]+)\)(\{[^}\r\n]*\})?`,
-	)
+	reInlineMDLink = regexp.MustCompile(`(!?)\[([^\]\r\n]*)\]\(([^)\r\n]+)\)(\{[^}\r\n]*\})?`)
 	reShorthandTime = regexp.MustCompile(`(?i)^(?:\d+(?:\.\d+)?(?:ms|s|sec|min|m|h|hr|d|wk)|D\d+|T\d+)$`)
 	reWellToken     = regexp.MustCompile(`^[A-Za-z][0-9]{1,2}$`)
 )
+
+type scannedWikiMatch struct {
+	spanStart   int
+	spanEnd     int
+	isEmbed     bool
+	targetStart int
+	targetEnd   int
+	optStart    int
+	optEnd      int
+	attrStart   int
+	attrEnd     int
+}
+
+// scanWikiLinksInMasked finds all Obsidian-style [[...]] and ![[...]] links (with optional
+// |alias/width and trailing {...} relation attributes), allowing single ']' characters
+// (such as "[final]" or "[v2]") inside target paths and aliases while stopping at "]]".
+func scanWikiLinksInMasked(masked string) []scannedWikiMatch {
+	var out []scannedWikiMatch
+	n := len(masked)
+	for i := 0; i+3 < n; {
+		isEmbed := false
+		spanStart := i
+		openPos := -1
+		if masked[i] == '!' && i+2 < n && masked[i+1] == '[' && masked[i+2] == '[' {
+			isEmbed = true
+			openPos = i + 1
+		} else if masked[i] == '[' && masked[i+1] == '[' {
+			openPos = i
+		} else {
+			i++
+			continue
+		}
+		contentStart := openPos + 2
+		nested := 0
+		contentEnd := -1
+		closeEnd := -1
+		fallbackContentEnd := -1
+		fallbackCloseEnd := -1
+		for j := contentStart; j < n; {
+			ch := masked[j]
+			if ch == '\r' || ch == '\n' {
+				break
+			}
+			if ch == '[' {
+				if j+1 < n && masked[j+1] == '[' {
+					// Nested '[[' starts a new link; abort current candidate.
+					break
+				}
+				nested++
+				j++
+				continue
+			}
+			if ch == ']' {
+				if nested > 0 {
+					if j+2 < n && masked[j+1] == ']' && masked[j+2] == ']' {
+						contentEnd = j + 1
+						closeEnd = j + 3
+						break
+					}
+					if j+1 < n && masked[j+1] == ']' && fallbackContentEnd < 0 {
+						fallbackContentEnd = j
+						fallbackCloseEnd = j + 2
+					}
+					nested--
+					j++
+					continue
+				}
+				if j+1 < n && masked[j+1] == ']' {
+					contentEnd = j
+					closeEnd = j + 2
+					break
+				}
+				j++
+				continue
+			}
+			j++
+		}
+		if contentEnd < 0 && fallbackContentEnd >= 0 {
+			contentEnd = fallbackContentEnd
+			closeEnd = fallbackCloseEnd
+		}
+		if contentEnd <= contentStart {
+			i = openPos + 2
+			continue
+		}
+		// Split content at first '|' into target and optional alias/dimension.
+		targetStart, targetEnd := contentStart, contentEnd
+		optStart, optEnd := -1, -1
+		if pipeRel := strings.IndexByte(masked[contentStart:contentEnd], '|'); pipeRel >= 0 {
+			targetEnd = contentStart + pipeRel
+			optStart = targetEnd + 1
+			optEnd = contentEnd
+		}
+		if strings.TrimSpace(masked[targetStart:targetEnd]) == "" {
+			i = closeEnd
+			continue
+		}
+		spanEnd := closeEnd
+		attrStart, attrEnd := -1, -1
+		if closeEnd < n && masked[closeEnd] == '{' {
+			for k := closeEnd + 1; k < n; k++ {
+				if masked[k] == '\r' || masked[k] == '\n' {
+					break
+				}
+				if masked[k] == '}' {
+					attrStart = closeEnd
+					attrEnd = k + 1
+					spanEnd = attrEnd
+					break
+				}
+			}
+		}
+		out = append(out, scannedWikiMatch{
+			spanStart:   spanStart,
+			spanEnd:     spanEnd,
+			isEmbed:     isEmbed,
+			targetStart: targetStart,
+			targetEnd:   targetEnd,
+			optStart:    optStart,
+			optEnd:      optEnd,
+			attrStart:   attrStart,
+			attrEnd:     attrEnd,
+		})
+		i = spanEnd
+	}
+	return out
+}
 
 // ExtractInlineRelations scans Markdown outside code fences and inline code spans,
 // returning every annotated (or image-embedded) link in document order.
@@ -88,12 +212,63 @@ func ExtractInlineRelations(source string, onlyAnnotated bool) []InlineRelation 
 		return nil
 	}
 	masked := maskCodeRegions(source)
-	matches := reInlineAnnotated.FindAllStringSubmatchIndex(masked, -1)
-	if len(matches) == 0 {
+	wikiMatches := scanWikiLinksInMasked(masked)
+	mdMatches := reInlineMDLink.FindAllStringSubmatchIndex(masked, -1)
+	if len(wikiMatches) == 0 && len(mdMatches) == 0 {
 		return nil
 	}
-	out := make([]InlineRelation, 0, len(matches))
-	for _, m := range matches {
+
+	out := make([]InlineRelation, 0, len(wikiMatches)+len(mdMatches))
+	wi, mi := 0, 0
+	for wi < len(wikiMatches) || mi < len(mdMatches) {
+		useWiki := false
+		if wi < len(wikiMatches) && (mi >= len(mdMatches) || wikiMatches[wi].spanStart <= mdMatches[mi][0]) {
+			useWiki = true
+		}
+		if useWiki {
+			wm := wikiMatches[wi]
+			wi++
+			// Skip any markdown match overlapped by this wikilink (e.g. `[final](...)` edge case).
+			for mi < len(mdMatches) && mdMatches[mi][0] < wm.spanEnd {
+				mi++
+			}
+			var rel InlineRelation
+			rel.SpanStart = wm.spanStart
+			rel.SpanEnd = wm.spanEnd
+			rel.AttrStart = wm.spanEnd
+			rel.AttrEnd = wm.spanEnd
+			rel.Line = 1 + strings.Count(source[:wm.spanStart], "\n")
+			if wm.isEmbed {
+				rel.SyntaxKind = "wiki_embed"
+			} else {
+				rel.SyntaxKind = "wiki_link"
+			}
+			rel.Asset = strings.TrimSpace(source[wm.targetStart:wm.targetEnd])
+			if wm.optStart >= 0 {
+				opt := strings.TrimSpace(source[wm.optStart:wm.optEnd])
+				if isDimensionOpt(opt) {
+					rel.Width = opt
+				} else {
+					rel.Label = opt
+				}
+			}
+			if wm.attrStart >= 0 {
+				rel.AttrStart = wm.attrStart
+				rel.AttrEnd = wm.attrEnd
+				rel.RawAttr = source[wm.attrStart:wm.attrEnd]
+			}
+			if rel.RawAttr != "" {
+				parseRelationAttrInto(&rel, rel.RawAttr)
+			}
+			if onlyAnnotated && !rel.HasRelation() {
+				continue
+			}
+			out = append(out, rel)
+			continue
+		}
+
+		m := mdMatches[mi]
+		mi++
 		spanStart, spanEnd := m[0], m[1]
 		var rel InlineRelation
 		rel.SpanStart = spanStart
@@ -101,46 +276,19 @@ func ExtractInlineRelations(source string, onlyAnnotated bool) []InlineRelation 
 		rel.AttrStart = spanEnd
 		rel.AttrEnd = spanEnd
 		rel.Line = 1 + strings.Count(source[:spanStart], "\n")
-
-		if m[4] >= 0 { // Wiki syntax: groups 1..4 -> indices 2..9
-			isEmbed := source[m[2]:m[3]] == "!"
-			if isEmbed {
-				rel.SyntaxKind = "wiki_embed"
-			} else {
-				rel.SyntaxKind = "wiki_link"
-			}
-			rel.Asset = strings.TrimSpace(source[m[4]:m[5]])
-			if m[6] >= 0 {
-				opt := strings.TrimSpace(source[m[6]:m[7]])
-				if isDimensionOpt(opt) {
-					rel.Width = opt
-				} else {
-					rel.Label = opt
-				}
-			}
-			if m[8] >= 0 {
-				rel.AttrStart = m[8]
-				rel.AttrEnd = m[9]
-				rel.RawAttr = source[m[8]:m[9]]
-			}
-		} else if m[14] >= 0 { // Markdown syntax: groups 5..8 -> indices 10..17
-			isEmbed := source[m[10]:m[11]] == "!"
-			if isEmbed {
-				rel.SyntaxKind = "md_image"
-			} else {
-				rel.SyntaxKind = "md_link"
-			}
-			rel.Label = strings.TrimSpace(source[m[12]:m[13]])
-			rel.Asset = strings.TrimSpace(source[m[14]:m[15]])
-			if m[16] >= 0 {
-				rel.AttrStart = m[16]
-				rel.AttrEnd = m[17]
-				rel.RawAttr = source[m[16]:m[17]]
-			}
+		isEmbed := source[m[2]:m[3]] == "!"
+		if isEmbed {
+			rel.SyntaxKind = "md_image"
 		} else {
-			continue
+			rel.SyntaxKind = "md_link"
 		}
-
+		rel.Label = strings.TrimSpace(source[m[4]:m[5]])
+		rel.Asset = strings.TrimSpace(source[m[6]:m[7]])
+		if m[8] >= 0 {
+			rel.AttrStart = m[8]
+			rel.AttrEnd = m[9]
+			rel.RawAttr = source[m[8]:m[9]]
+		}
 		if rel.RawAttr != "" {
 			parseRelationAttrInto(&rel, rel.RawAttr)
 		}

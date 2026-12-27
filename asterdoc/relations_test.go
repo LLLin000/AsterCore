@@ -163,3 +163,32 @@ groups:
 		t.Fatalf("expected lossless round-trip after removing relation")
 	}
 }
+
+func TestInlineRelationsWikilinkSingleBrackets(t *testing.T) {
+	src := `---
+title: Wikilink Brackets Test
+---
+
+参考方案 [[GelMA+10% (Batch #2) [final] & pH7.4]] 以及别名 [[file [v2]|Alias [1]]] 和末尾括号 [[note [final]]]，还有嵌入 ![[img [v1].png|320]]{@plate-1:A1} 以及同行双链 [[Alpha [1]]] 与 [[Beta [2]]]。
+`
+	rels := ExtractInlineRelations(src, false)
+	if len(rels) != 6 {
+		t.Fatalf("expected 6 wikilinks/embeds, got %d: %+v", len(rels), rels)
+	}
+	if rels[0].SyntaxKind != "wiki_link" || rels[0].Asset != "GelMA+10% (Batch #2) [final] & pH7.4" {
+		t.Fatalf("rels[0] mismatch: %+v", rels[0])
+	}
+	if rels[1].SyntaxKind != "wiki_link" || rels[1].Asset != "file [v2]" || rels[1].Label != "Alias [1]" {
+		t.Fatalf("rels[1] mismatch: %+v", rels[1])
+	}
+	if rels[2].SyntaxKind != "wiki_link" || rels[2].Asset != "note [final]" {
+		t.Fatalf("rels[2] mismatch: %+v", rels[2])
+	}
+	if rels[3].SyntaxKind != "wiki_embed" || rels[3].Asset != "img [v1].png" || rels[3].Width != "320" || len(rels[3].Targets) != 1 || rels[3].Targets[0].ObjectID != "plate-1" {
+		t.Fatalf("rels[3] mismatch: %+v", rels[3])
+	}
+	if rels[4].Asset != "Alpha [1]" || rels[5].Asset != "Beta [2]" {
+		t.Fatalf("same-line multiple links mismatch: %+v %+v", rels[4], rels[5])
+	}
+}
+
