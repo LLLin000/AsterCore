@@ -1,8 +1,8 @@
 # AsterLab Vault · AI Agent 协作指南
 
-本目录是 **AsterLab 本地单库（Vault）**，默认所有科学笔记与实验均为纯白纸明文 **`.md`**（永久兼容 `.asterml`，支持标准 Markdown + 成对 `<step>` 步骤块 + YAML 结构化科学卡片），桌面端实时监听目录变更并热刷新。
+本目录是 **AsterLab 本地单库（Vault）**，所有科学笔记与实验均为纯白纸明文 **`.md`**（支持标准 Markdown + 成对 `<step>` 步骤块 + YAML 结构化科学卡片），桌面端实时监听目录变更并热刷新。
 
-- `<项目文件夹>/*.md`（兼容 `.asterml`）：实验设计与执行单源文档
+- `<项目文件夹>/*.md`：实验设计与执行单源文档
 - `<项目文件夹>/data/`：项目原始数据目录（支持 `.csv` / `.tsv` / `.xlsx`、显微原图、`.pdf` 及自由嵌套子目录）
 - `templates/*.md`：无日期复用模板；`assets/`：全局插图与附件
 - `.asterlab/pantry.jsonl`：本库独立储藏室台账（JSONL，按 `type + id` 排序）；`.asterlab/pantry-manuals/`：说明书与贴纸
@@ -177,7 +177,7 @@ slots_per_cell: 3
 ## 4. CLI 校验与离线智能卡片建议
 
 ```bash
-# 1. 校验语法、模块 Schema、公式列类型与 UCUM 单位（支持 .md 与 .asterml）
+# 1. 校验语法、模块 Schema、公式列类型与 UCUM 单位（纯 .md 科学笔记）
 asterlab asterdoc.validate ./项目目录/实验计划.md
 
 # 2. 评估实验就绪度（对照、独立 n、孔板分配等）

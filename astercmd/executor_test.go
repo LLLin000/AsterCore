@@ -197,7 +197,7 @@ pinned_wells: [A2]
 
 func TestExecuteBatchOnFileIdempotency(t *testing.T) {
 	dir := t.TempDir()
-	docPath := filepath.Join(dir, "exp.asterml")
+	docPath := filepath.Join(dir, "exp.md")
 	journalPath := filepath.Join(dir, "cmd-journal.json")
 	if err := asterdoc.WriteFileAtomic(docPath, []byte("---\ntitle: 幂等测试\n---\n\n")); err != nil {
 		t.Fatal(err)

@@ -1026,7 +1026,7 @@ func executeSingleOp(source, cmdID string, args map[string]any, plateFormat, exc
 	return "", "", "", "", &CommandError{Code: "UNKNOWN_COMMAND", Message: fmt.Sprintf("未实现的命令 %q", cmdID)}
 }
 
-// --- Idempotency Journal (stored in `.asterlab/cache/cmd-journal.json`, never in `.asterml`) ---
+// --- Idempotency Journal (stored in `.asterlab/cache/cmd-journal.json`, never in `.md`) ---
 
 type journalEntry struct {
 	Key    string      `json:"key"`

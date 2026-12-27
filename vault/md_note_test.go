@@ -9,13 +9,13 @@ import (
 )
 
 func TestIsNoteFileName(t *testing.T) {
-	yes := []string{"note.md", "NOTE.MD", "protocol.Md", "exp.asterml", "EXP.ASTERML", "sub/dir/test.md"}
+	yes := []string{"note.md", "NOTE.MD", "protocol.Md", "sub/dir/test.md"}
 	for _, name := range yes {
 		if !IsNoteFileName(name) {
 			t.Fatalf("expected IsNoteFileName(%q) == true", name)
 		}
 	}
-	no := []string{"", "readme.txt", "image.png", "data.csv", "note.mdx", "foo.asterml.bak", ".md.tmp"}
+	no := []string{"", "readme.txt", "image.png", "data.csv", "note.mdx", "legacy.asterml", ".md.tmp"}
 	for _, name := range no {
 		if IsNoteFileName(name) {
 			t.Fatalf("expected IsNoteFileName(%q) == false", name)
@@ -23,7 +23,7 @@ func TestIsNoteFileName(t *testing.T) {
 	}
 }
 
-func TestVaultSupportsMDAndAsterMLIdentically(t *testing.T) {
+func TestVaultSupportsPureMDNotes(t *testing.T) {
 	v, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -41,7 +41,7 @@ duration: 14d
 
 # GPV 小鼠创面记录
 
-参考 [[基线方案]] 与 [[GPV/旧实验]]。
+参考 [[基线方案]] 与 [[GPV/对照实验]]。
 
 <step id="s1" day="0" at="09:00" duration="30m" mode="hands_on">
 ### 造模与给药
@@ -53,7 +53,7 @@ duration: 14d
 </step>
 `
 	baseContent := "---\ntitle: 基线方案\ndate: 2026-07-20\n---\n\n# 基线方案\n\n纯白纸笔记。\n"
-	legacyContent := "---\nasterml: \"2.1\"\ntitle: 旧实验\nscheduled_date: \"2026-07-25\"\n---\n\n# 旧实验\n\n链接到 [[GPV 小鼠创面记录]]。\n"
+	peerContent := "---\ntitle: 对照实验\ndate: 2026-07-25\n---\n\n# 对照实验\n\n链接到 [[GPV 小鼠创面记录]]。\n"
 
 	if err := asterdoc.WriteFileAtomic(v.AbsPath("GPV/创面记录.md"), []byte(mdContent)); err != nil {
 		t.Fatal(err)
@@ -61,7 +61,7 @@ duration: 14d
 	if err := asterdoc.WriteFileAtomic(v.AbsPath("基线方案.md"), []byte(baseContent)); err != nil {
 		t.Fatal(err)
 	}
-	if err := asterdoc.WriteFileAtomic(v.AbsPath("GPV/旧实验.asterml"), []byte(legacyContent)); err != nil {
+	if err := asterdoc.WriteFileAtomic(v.AbsPath("GPV/对照实验.md"), []byte(peerContent)); err != nil {
 		t.Fatal(err)
 	}
 	// Non-note file should be ignored by ScanTree
@@ -74,7 +74,7 @@ duration: 14d
 		t.Fatal(err)
 	}
 	if len(files) != 3 {
-		t.Fatalf("expected 3 note files (.md + .asterml), got %d: %+v", len(files), files)
+		t.Fatalf("expected 3 .md note files, got %d: %+v", len(files), files)
 	}
 
 	idx := NewVaultIndex(v)
@@ -95,14 +95,14 @@ duration: 14d
 			len(mdDoc.StepSummaries), mdDoc.HandsOnMin, mdDoc.TotalSpanMin)
 	}
 
-	// Cross-extension backlinks: .md -> .md AND .asterml -> .md
+	// Bidirectional backlinks across .md notes
 	blBase := idx.BacklinksFor("基线方案.md")
 	if len(blBase) != 1 || blBase[0].SourceRel != "GPV/创面记录.md" {
 		t.Fatalf("expected backlink from .md to 基线方案.md, got %+v", blBase)
 	}
 	blMD := idx.BacklinksFor("GPV/创面记录.md")
-	if len(blMD) != 1 || blMD[0].SourceRel != "GPV/旧实验.asterml" {
-		t.Fatalf("expected backlink from .asterml to .md, got %+v", blMD)
+	if len(blMD) != 1 || blMD[0].SourceRel != "GPV/对照实验.md" {
+		t.Fatalf("expected backlink from 对照实验.md to 创面记录.md, got %+v", blMD)
 	}
 
 	// Full-text search hits .md files
@@ -143,7 +143,7 @@ func TestVaultDefaultsToMDInterpolatesTemplateVarsAndModernAgentGuide(t *testing
 		t.Fatal(err)
 	}
 
-	// 1. CreateExperiment defaults to `.md` and interpolates {{title}} / {{date}} / {{time}}.
+	// 1. CreateExperiment creates `.md` and interpolates {{title}} / {{date}} / {{time}}.
 	tpl := "---\ntitle: {{title}}\nstage: planned\n---\n\n# {{title}}\n\n记录时间：{{date}} {{time}}\n"
 	mdExp, err := v.CreateExperiment("水凝胶", "成胶动力学", "2026-12-27", tpl)
 	if err != nil {
@@ -164,14 +164,17 @@ func TestVaultDefaultsToMDInterpolatesTemplateVarsAndModernAgentGuide(t *testing
 	if !strings.Contains(string(mdRaw), "# 成胶动力学") || !strings.Contains(string(mdRaw), "2026-12-27") {
 		t.Fatalf("expected interpolated title and date in %s:\n%s", mdExp.RelPath, string(mdRaw))
 	}
-
-	// 2. Explicit `.asterml` title preserves `.asterml` backward compatibility.
-	legacyExp, err := v.CreateExperiment("水凝胶", "历史方案.asterml", "2026-12-27", tpl)
-	if err != nil {
-		t.Fatalf("CreateExperiment explicit .asterml: %v", err)
+	if strings.Contains(string(mdRaw), "asterml:") {
+		t.Fatalf("plain .md experiment should not be polluted with legacy asterml frontmatter:\n%s", string(mdRaw))
 	}
-	if !strings.HasSuffix(legacyExp.RelPath, ".asterml") {
-		t.Fatalf("expected explicit .asterml preserved, got %q", legacyExp.RelPath)
+
+	// 2. CreateNote always produces `.md` without legacy frontmatter clutter.
+	note, err := v.CreateNote("水凝胶", "随手实验记录.md", "2026-12-27", "")
+	if err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+	if note.RelPath != "水凝胶/随手实验记录.md" {
+		t.Fatalf("unexpected CreateNote relPath: %q", note.RelPath)
 	}
 
 	// 3. SeedTemplates defaults extensionless seed names to `.md`.

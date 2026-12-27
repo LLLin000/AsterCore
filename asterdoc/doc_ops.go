@@ -11,15 +11,12 @@ import (
 )
 
 // SetFrontmatterMetadata updates title, date (scheduled_date), and status on
-// a single-source AsterML file cleanly while preserving the body untouched.
+// a single-source `.md` scientific note cleanly while preserving the body untouched.
 func SetFrontmatterMetadata(source, title, dateYMD, status string) string {
 	fm, fmEnd, hasFM := ScanFrontmatter(source)
 	body := source
 	if hasFM {
 		body = source[fmEnd:]
-	}
-	if strings.TrimSpace(fm.AsterML) == "" {
-		fm.AsterML = EnvelopeFormatVersion
 	}
 	if strings.TrimSpace(title) != "" {
 		fm.Title = strings.TrimSpace(title)
@@ -82,9 +79,6 @@ func SetFrontmatterStartTime(source, startTimeHHMM string) string {
 	if hasFM {
 		body = source[fmEnd:]
 	}
-	if strings.TrimSpace(fm.AsterML) == "" {
-		fm.AsterML = EnvelopeFormatVersion
-	}
 	fm.StartTime = NormalizeStartTimeHHMM(startTimeHHMM)
 	fmBytes, err := yaml.Marshal(fm)
 	if err != nil {
@@ -105,9 +99,6 @@ func SetFrontmatterPlanSnapshot(source, sha256Hex string) string {
 	if hasFM {
 		body = source[fmEnd:]
 	}
-	if strings.TrimSpace(fm.AsterML) == "" {
-		fm.AsterML = EnvelopeFormatVersion
-	}
 	fm.PlanSnapshot = strings.ToLower(strings.TrimSpace(sha256Hex))
 	fmBytes, err := yaml.Marshal(fm)
 	if err != nil {
@@ -122,7 +113,7 @@ func SetFrontmatterPlanSnapshot(source, sha256Hex string) string {
 }
 
 // ClearExecutionDataForTemplate creates a clean date-free template copy from
-// an experiment `.asterml` file by removing frontmatter date/status and clearing
+// an experiment `.md` file by removing frontmatter date/status and clearing
 // inline execution values (done flags, actuals, timer runs, table row readouts).
 // ClearExecutionDataForTemplate removes all execution state (timers, readouts,
 // checklists, observations, plan_snapshot, seal, and step statuses) to produce a clean template.
@@ -345,7 +336,7 @@ func stripBodyExecutionArtifacts(body string) string {
 }
 
 // FlattenEnvelopeToSingleSource folds any legacy ```asterlab-exec``` ledger and
-// ````asterlab-record```` markdown section into the single authoritative `.asterml`
+// ````asterlab-record```` markdown section into the single authoritative `.md`
 // module tree & document body, guaranteeing zero duplicated design copies.
 func FlattenEnvelopeToSingleSource(raw string) (string, error) {
 	env, err := ParseEnvelope(raw)
@@ -433,9 +424,6 @@ func FlattenEnvelopeToSingleSource(raw string) (string, error) {
 	}
 	fm := env.Frontmatter
 	fm.Seal = nil
-	if fm.AsterML == "" {
-		fm.AsterML = EnvelopeFormatVersion
-	}
 	if env.Execution != nil && fm.Stage == "" {
 		fm.Stage = env.Execution.Status
 	}

@@ -72,7 +72,7 @@ type ScheduledStep struct {
 	Observations     []StepObservation  `json:"observations,omitempty"`
 }
 
-// ScheduleProjection is the complete reactive schedule & execution summary for one `.md` / `.asterml` document.
+// ScheduleProjection is the complete reactive schedule & execution summary for one `.md` document.
 type ScheduleProjection struct {
 	ScheduledDate        string            `json:"scheduledDate,omitempty"`
 	StartTime            string            `json:"startTime,omitempty"`
@@ -109,7 +109,7 @@ func EffectiveTime(st ScheduledStep) time.Time {
 }
 
 // ProjectSchedule deterministically derives PlannedAt / ActualAt / ForecastAt,
-// orthogonal step dimensions, active timers, and in-situ observations from a single `.md` / `.asterml`.
+// orthogonal step dimensions, active timers, and in-situ observations from a single `.md` document.
 func ProjectSchedule(doc *Document, graph *SciGraph, now time.Time) ScheduleProjection {
 	if doc == nil {
 		return ScheduleProjection{}

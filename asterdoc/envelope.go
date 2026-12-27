@@ -18,14 +18,14 @@ import (
 const EnvelopeFormatVersion = "2.1"
 
 // EnvelopeSeal records tamper-evident cryptographic digests for the locked Design
-// blueprint and Execution fact ledger inside a single `.asterml` file.
+// blueprint and Execution fact ledger inside a single `.md` scientific note.
 type EnvelopeSeal struct {
 	DesignSHA256    string `yaml:"design_sha256,omitempty" json:"design_sha256,omitempty"`
 	FrozenAt        string `yaml:"frozen_at,omitempty" json:"frozen_at,omitempty"`
 	ExecutionSHA256 string `yaml:"execution_sha256,omitempty" json:"execution_sha256,omitempty"`
 }
 
-// EnvelopeFrontmatter is the YAML control plane at byte 0 of an `.asterml` file.
+// EnvelopeFrontmatter is the YAML control plane at byte 0 of a `.md` scientific note.
 // Calendar views can index metadata in O(1) without parsing step blocks.
 type EnvelopeFrontmatter struct {
 	AsterML       string        `yaml:"asterml,omitempty" json:"asterml,omitempty"`
@@ -42,7 +42,7 @@ type EnvelopeFrontmatter struct {
 }
 
 // ExecutionLedger holds typed operational facts persisted in ```asterlab-exec```
-// inside a single `.asterml` file without duplicating the Design blueprint.
+// inside a single `.md` scientific note without duplicating the Design blueprint.
 type ExecutionLedger struct {
 	Schema       int              `yaml:"schema" json:"schema"`
 	RunID        string           `yaml:"run_id,omitempty" json:"run_id,omitempty"`
@@ -68,7 +68,7 @@ type RecordSection struct {
 	FenceEnd   int    `yaml:"-" json:"-"`
 }
 
-// Envelope represents the parsed multi-stage structure of one single `.asterml` file.
+// Envelope represents the parsed multi-stage structure of one single `.md` scientific note.
 type Envelope struct {
 	Raw            string
 	Frontmatter    EnvelopeFrontmatter
@@ -466,9 +466,9 @@ func (e *Envelope) VerifyDesignSeal() (sealed bool, valid bool) {
 	return true, actual == strings.TrimSpace(e.Frontmatter.Seal.DesignSHA256)
 }
 
-// ParseEnvelope splits a single `.asterml` file into Frontmatter, DesignSource,
+// ParseEnvelope splits a single `.md` scientific note into Frontmatter, DesignSource,
 // ExecutionLedger (`asterlab-exec`), and RecordSection (`asterlab-record`).
-// Plain `.asterml` files without frontmatter/exec/record parse cleanly as unsealed Design files.
+// Plain `.md` files without frontmatter/exec/record parse cleanly as unsealed Design files.
 func ParseEnvelope(raw string) (*Envelope, error) {
 	env := &Envelope{Raw: raw}
 	fm, fmEnd, hasFM := ScanFrontmatter(raw)
@@ -637,11 +637,8 @@ func parseRecordBody(body string) (RecordSection, error) {
 
 // ComposeEnvelope serializes Frontmatter, pure Design source, optional ExecutionLedger
 // (```asterlab-exec```), and optional RecordSection (````asterlab-record````) into
-// one self-contained canonical `.asterml` UTF-8 file.
+// one self-contained canonical `.md` UTF-8 scientific note.
 func ComposeEnvelope(fm EnvelopeFrontmatter, designSource string, exec *ExecutionLedger, rec *RecordSection) (string, error) {
-	if strings.TrimSpace(fm.AsterML) == "" {
-		fm.AsterML = EnvelopeFormatVersion
-	}
 	if fm.ScheduledDate != "" {
 		if norm := NormalizeDateYMD(fm.ScheduledDate); norm != "" {
 			fm.ScheduledDate = norm
@@ -703,9 +700,6 @@ func PatchEnvelopeExecution(raw string, exec ExecutionLedger) (string, error) {
 		return "", err
 	}
 	fm := env.Frontmatter
-	if strings.TrimSpace(fm.AsterML) == "" {
-		fm.AsterML = EnvelopeFormatVersion
-	}
 	if strings.TrimSpace(exec.DesignSHA256) == "" {
 		if fm.Seal != nil && fm.Seal.DesignSHA256 != "" {
 			exec.DesignSHA256 = fm.Seal.DesignSHA256
@@ -749,9 +743,6 @@ func PatchEnvelopeRecord(raw string, rec RecordSection) (string, error) {
 		return "", err
 	}
 	fm := env.Frontmatter
-	if strings.TrimSpace(fm.AsterML) == "" {
-		fm.AsterML = EnvelopeFormatVersion
-	}
 	designSlice := env.DesignSource
 	if env.DesignEnd > env.FrontmatterEnd {
 		designSlice = raw[env.FrontmatterEnd:env.DesignEnd]
@@ -760,7 +751,7 @@ func PatchEnvelopeRecord(raw string, rec RecordSection) (string, error) {
 }
 
 // ForkEnvelopeAsDraft clones the Design blueprint of an existing experiment envelope into
-// a brand-new unsealed draft `.asterml` file, recording `repeat_of` provenance while clearing
+// a brand-new unsealed draft `.md` scientific note, recording `repeat_of` provenance while clearing
 // execution history, seal, and notebook records.
 func ForkEnvelopeAsDraft(raw string, newID, scheduledDate string) (string, error) {
 	env, err := ParseEnvelope(raw)
@@ -772,7 +763,6 @@ func ForkEnvelopeAsDraft(raw string, newID, scheduledDate string) (string, error
 		designSrc = StampScheduledDate(designSrc, dateNorm)
 	}
 	fm := EnvelopeFrontmatter{
-		AsterML:       EnvelopeFormatVersion,
 		ID:            strings.TrimSpace(newID),
 		Title:         env.Frontmatter.Title,
 		ScheduledDate: NormalizeDateYMD(scheduledDate),

@@ -2,7 +2,7 @@
 // Markdown fence rendering pipeline built directly on mygo/ui/markdown.Options.
 //
 // Supported native chat fences (zero LLM JSON UI DSL, zero prompt tax):
-//   - ```asterlab / ```asterml : native .asterml scientific block preview + 1-click Insert into Note
+//   - ```asterlab / ```asterml : native .md scientific block preview + 1-click Insert into Note
 //   - ```svg                   : native GPU vector figure + auto backdrop plate + Source toggle + Zoom
 //   - ```diff                  : semantic unified diff view via mygo/ui/editor.ParsePatch
 //   - ```csv / ```tsv          : compact scrollable tabular preview (capped for UI smoothness)
@@ -41,7 +41,7 @@ import (
 // Config configures the shared chatfence Markdown extension bundle.
 type Config struct {
 	Tokens tokens.Tokens
-	// OnInsertAsterML inserts a fenced .asterml block into the active note.
+	// OnInsertAsterML inserts a fenced scientific block into the active .md note.
 	// Kept for backward compatibility; when OnInsertAsterMLChecked is also set,
 	// OnInsertAsterMLChecked takes precedence so failed inserts (e.g. ModeLab
 	// shield block) do not prematurely mark the card as inserted.
@@ -75,7 +75,7 @@ type MediaArtifact struct {
 }
 
 var (
-	reCodeFileLine = regexp.MustCompile(`^([A-Za-z0-9_./-]+\.(?:asterml|md|csv|tsv|py|R|go|json|yaml|yml))(?::L?(\d+))?$`)
+	reCodeFileLine = regexp.MustCompile(`^([A-Za-z0-9_./-]+\.(?:md|csv|tsv|py|R|go|json|yaml|yml))(?::L?(\d+))?$`)
 	reInternalID   = regexp.MustCompile(`(?i)\b(?:SC-\d+[a-z]*|blk[-_][a-z0-9_-]+)\b`)
 )
 
@@ -238,29 +238,29 @@ func ParseAsterLabFence(raw string) ParsedAsterLabFence {
 }
 
 // IsInsertableAsterLabKind reports whether a ```asterlab fence kind represents
-// an insertable .asterml document/protocol/plate/dilution/timer/schedule module
+// an insertable .md document/protocol/plate/dilution/timer/schedule module
 // rather than an ephemeral live-query or catalog card.
 //
 // Ephemeral live-query cards suppressed from showing "插入笔记":
 //   - vivarium / animal_cohort / vivarium_select: live animal-facility cohort query
-//     snapshot (acts on vivarium:// via "高亮选中" / "打开动物房", not an .asterml block).
+//     snapshot (acts on vivarium:// via "高亮选中" / "打开动物房", not an .md block).
 //   - calendar_agenda / calendar: live cross-domain daily agenda / overlap query
 //     snapshot (acts on calendar:// via "打开日历"; distinct from schedule_calendar,
 //     which is a document-owned multi-day protocol timeline).
 //   - krt_table: live workspace-aggregated STAR Methods Key Resources Table audit
-//     (acts on krt:// via "打开 KRT", not a single-document .asterml module).
+//     (acts on krt:// via "打开 KRT", not a single-document .md module).
 //   - antibody: live external/catalog antibody lookup card (acts on pantry:// via
 //     "收入储藏室"; distinct from document-embedded datasheet / reagent_card specs).
 //
 // Document-insertable kinds that keep "插入笔记":
-//   - plate / plate_map / plate_layout (maps to .asterml `plate` module)
+//   - plate / plate_map / plate_layout (maps to .md `plate` module)
 //   - mass_volume / solid_prep / wv_prep / weigh_prep (solid weighing w/v prep)
 //   - dilution / ratio_dilution / serial_dilution / mastermix / ratio_prep /
-//     solution_prep / calculator / cell_seeding (maps to .asterml `calculator` / prep)
-//   - timer / timer_plan (maps to .asterml `timer` / bench segments)
-//   - protocol_brief / design_note (maps to .asterml `prose` / protocol section)
+//     solution_prep / calculator / cell_seeding (maps to .md `calculator` / prep)
+//   - timer / timer_plan (maps to .md `timer` / bench segments)
+//   - protocol_brief / design_note (maps to .md `prose` / protocol section)
 //   - datasheet / reagent_card (reagent spec embedded into protocol notes)
-//   - schedule_calendar / schedule / timeline (maps to multi-day .asterml schedule)
+//   - schedule_calendar / schedule / timeline (maps to multi-day .md schedule)
 //   - standard_curve / dose_response / gel_lanes / wb_membrane / thermocycler / pcr /
 //     param_table / checklist / data_table / group_table / qc_gate & standard asterdoc kinds
 func IsInsertableAsterLabKind(kind string) bool {

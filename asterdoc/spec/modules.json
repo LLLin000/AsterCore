@@ -547,7 +547,7 @@
         {"name": "exclusion_criteria", "type": "string"},
         {"name": "planned_run_count", "type": "int"},
         {"name": "planned_run_relationship", "type": "string"},
-        {"name": "scheduled_date", "type": "string", "description": "计划执行日期（YYYY-MM-DD），存储于 .asterml 供实验日程排程与展示"},
+        {"name": "scheduled_date", "type": "string", "description": "计划执行日期（YYYY-MM-DD），存储于 .md 科学笔记供实验日程排程与展示"},
         {"name": "status", "type": "enum", "values": ["planned", "in_progress", "completed"], "description": "实验状态"},
         {"name": "conclusion", "type": "string", "description": "实验结果与结论摘要"},
         {"name": "outcome", "type": "string", "description": "实验结论判定（符合预期/需重做/作废）"}

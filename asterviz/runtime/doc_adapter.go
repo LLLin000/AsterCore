@@ -252,8 +252,6 @@ func (a *AsterDocAdapter) resolveFrontmatter(field string) (any, bool) {
 	}
 	fm := a.env.Frontmatter
 	switch field {
-	case "asterml":
-		return fm.AsterML, true
 	case "id":
 		return fm.ID, true
 	case "title":

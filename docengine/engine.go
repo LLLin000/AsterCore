@@ -91,7 +91,7 @@ func (e *Engine) Rev() uint64 {
 	return e.rev
 }
 
-// Source returns the canonical serialized .asterml source string.
+// Source returns the canonical serialized .md scientific note source string.
 func (e *Engine) Source() string {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -1553,7 +1553,7 @@ func (e *Engine) ApplyTx(req TxRequest) (*TxResult, error) {
 		}
 	}
 
-	// Materialize all dirty plates and persist Stratum-1 + Stratum-2 inline into .asterml (Decision T1).
+	// Materialize all dirty plates and persist Stratum-1 + Stratum-2 inline into .md (Decision T1).
 	plateIDs := make([]string, 0, len(dirtyPlates))
 	for pid := range dirtyPlates {
 		plateIDs = append(plateIDs, pid)

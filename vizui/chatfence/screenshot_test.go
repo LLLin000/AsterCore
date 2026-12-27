@@ -60,8 +60,8 @@ overage_pct: 10
 ### 4. 原生 ` + "```diff```" + ` 笔记修订对比围栏
 
 ` + "```diff" + `
---- a/exp_cck8.asterml
-+++ b/exp_cck8.asterml
+--- a/exp_cck8.md
++++ b/exp_cck8.md
 @@ -12,2 +12,3 @@
  replicates: 3
 -overage_pct: 10

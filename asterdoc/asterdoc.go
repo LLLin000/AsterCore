@@ -74,7 +74,7 @@ type BlockParseError struct {
 // Document is a parsed AsterML source. Source is always the canonical text;
 // Modules are derived from it. Title is resolved from YAML frontmatter `title:`,
 // an `experiment@1` module title, or the first top-level Markdown `# H1` heading
-// so pure Markdown `.asterml` files never degrade to blank untitled documents.
+// so pure Markdown `.md` files never degrade to blank untitled documents.
 // In resilient mode, BlockErrors records blocks that failed parsing/validation
 // while valid blocks (and tolerated chat-card preview blocks) remain in Modules.
 type Document struct {
@@ -88,7 +88,7 @@ type Document struct {
 
 var rows = "ABCDEFGH"
 
-// ExtractTitle returns the canonical title of an `.asterml` source without
+// ExtractTitle returns the canonical title of a `.md` scientific note without
 // requiring any structured `asterlab` modules: YAML frontmatter `title:` takes
 // precedence, followed by the first top-level Markdown `# H1` heading outside
 // fenced code blocks.
@@ -103,7 +103,7 @@ func ExtractTitle(source string) string {
 	return extractFirstH1Heading(source[bodyStart:])
 }
 
-// MarkdownBody returns the lossless Markdown body of an `.asterml` source after
+// MarkdownBody returns the lossless Markdown body of a `.md` scientific note after
 // stripping any leading UTF-8 BOM and YAML frontmatter control plane.
 func MarkdownBody(source string) string {
 	_, bodyStart, hasFM := ScanFrontmatter(source)

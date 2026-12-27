@@ -75,10 +75,10 @@ func TestVaultIndexSearchBacklinksTimersAndBases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if err := asterdoc.WriteFileAtomic(v.AbsPath("exp-a.asterml"), []byte(sampleExperimentA)); err != nil {
+	if err := asterdoc.WriteFileAtomic(v.AbsPath("exp-a.md"), []byte(sampleExperimentA)); err != nil {
 		t.Fatalf("WriteFileAtomic exp-a: %v", err)
 	}
-	if err := asterdoc.WriteFileAtomic(v.AbsPath("基线实验.asterml"), []byte(sampleExperimentBase)); err != nil {
+	if err := asterdoc.WriteFileAtomic(v.AbsPath("基线实验.md"), []byte(sampleExperimentBase)); err != nil {
 		t.Fatalf("WriteFileAtomic base: %v", err)
 	}
 
@@ -88,8 +88,8 @@ func TestVaultIndexSearchBacklinksTimersAndBases(t *testing.T) {
 	}
 
 	hits := idx.SearchFullText("CCK8", 10)
-	if len(hits) == 0 || hits[0].RelPath != "exp-a.asterml" {
-		t.Fatalf("SearchFullText expected exp-a.asterml hit, got %+v", hits)
+	if len(hits) == 0 || hits[0].RelPath != "exp-a.md" {
+		t.Fatalf("SearchFullText expected exp-a.md hit, got %+v", hits)
 	}
 
 	timers := idx.ActiveTimers()
@@ -97,13 +97,13 @@ func TestVaultIndexSearchBacklinksTimersAndBases(t *testing.T) {
 		t.Fatalf("ActiveTimers mismatch: %+v", timers)
 	}
 
-	links := idx.BacklinksFor("基线实验.asterml")
-	if len(links) != 1 || links[0].SourceRel != "exp-a.asterml" || links[0].Kind != "wikilink" {
+	links := idx.BacklinksFor("基线实验.md")
+	if len(links) != 1 || links[0].SourceRel != "exp-a.md" || links[0].Kind != "wikilink" {
 		t.Fatalf("BacklinksFor mismatch: %+v", links)
 	}
 
 	rows := idx.QueryBases(BasesQuery{Status: "in_progress", Tag: "cck8"})
-	if len(rows) != 1 || rows[0].RelPath != "exp-a.asterml" || rows[0].GroupCount != 2 {
+	if len(rows) != 1 || rows[0].RelPath != "exp-a.md" || rows[0].GroupCount != 2 {
 		t.Fatalf("QueryBases mismatch: %+v", rows)
 	}
 
@@ -123,10 +123,10 @@ func TestVaultSnapshotsRenameRewriteAndLocalSplit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if err := asterdoc.WriteFileAtomic(v.AbsPath("基线实验.asterml"), []byte(sampleExperimentBase)); err != nil {
+	if err := asterdoc.WriteFileAtomic(v.AbsPath("基线实验.md"), []byte(sampleExperimentBase)); err != nil {
 		t.Fatalf("WriteFileAtomic base: %v", err)
 	}
-	if err := asterdoc.WriteFileAtomic(v.AbsPath("exp-a.asterml"), []byte(sampleExperimentA)); err != nil {
+	if err := asterdoc.WriteFileAtomic(v.AbsPath("exp-a.md"), []byte(sampleExperimentA)); err != nil {
 		t.Fatalf("WriteFileAtomic exp-a: %v", err)
 	}
 
@@ -136,27 +136,27 @@ func TestVaultSnapshotsRenameRewriteAndLocalSplit(t *testing.T) {
 	})
 	defer unsub()
 
-	if err := v.RecordSnapshot("exp-a.asterml", sampleExperimentA, true); err != nil {
+	if err := v.RecordSnapshot("exp-a.md", sampleExperimentA, true); err != nil {
 		t.Fatalf("RecordSnapshot: %v", err)
 	}
-	snaps := v.ListSnapshots("exp-a.asterml")
+	snaps := v.ListSnapshots("exp-a.md")
 	if len(snaps) != 1 {
 		t.Fatalf("expected 1 snapshot, got %d", len(snaps))
 	}
-	restored, err := v.ReadSnapshot("exp-a.asterml", snaps[0].ID)
+	restored, err := v.ReadSnapshot("exp-a.md", snaps[0].ID)
 	if err != nil || !strings.Contains(restored, "20261120_CCK8筛选") {
 		t.Fatalf("ReadSnapshot failed: err=%v", err)
 	}
 
 	// Rename referenced file -> [[基线实验]] should rewrite to [[新基线实验]]
-	newRel, err := v.Rename("基线实验.asterml", "新基线实验.asterml")
+	newRel, err := v.Rename("基线实验.md", "新基线实验.md")
 	if err != nil {
 		t.Fatalf("Rename: %v", err)
 	}
-	if newRel != "新基线实验.asterml" {
+	if newRel != "新基线实验.md" {
 		t.Fatalf("unexpected newRel: %s", newRel)
 	}
-	updatedBytes, err := os.ReadFile(v.AbsPath("exp-a.asterml"))
+	updatedBytes, err := os.ReadFile(v.AbsPath("exp-a.md"))
 	if err != nil {
 		t.Fatalf("ReadFile exp-a: %v", err)
 	}

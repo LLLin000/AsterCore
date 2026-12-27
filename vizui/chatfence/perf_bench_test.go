@@ -163,8 +163,8 @@ events:
 
 func buildBenchUnifiedDiff50Lines() string {
 	var sb strings.Builder
-	sb.WriteString("--- a/experiments/cck8_dose_response.asterml\n")
-	sb.WriteString("+++ b/experiments/cck8_dose_response.asterml\n")
+	sb.WriteString("--- a/experiments/cck8_dose_response.md\n")
+	sb.WriteString("+++ b/experiments/cck8_dose_response.md\n")
 	// Hunk 1: 10 context + 10 removed + 10 added = 30 body lines (old=20, new=20)
 	sb.WriteString("@@ -1,20 +1,20 @@\n")
 	for i := 1; i <= 10; i++ {
@@ -338,7 +338,7 @@ func TestChatFenceRenderPerfReport(t *testing.T) {
 			name:     "Closed upgrade: diff fence -> RenderDiffBlock (50-line diff)",
 			lang:     "diff",
 			body:     diff50,
-			wantText: "变更对比 · experiments/cck8_dose_response.asterml",
+			wantText: "变更对比 · experiments/cck8_dose_response.md",
 		},
 		{
 			name:     "Closed upgrade: 20-row csv table",

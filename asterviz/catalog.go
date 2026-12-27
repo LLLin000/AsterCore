@@ -26,7 +26,7 @@ type ComponentCapability struct {
 //
 // Deprecated: Per AsterCore/docs/asterviz-next-rfc.md (AsterViz v3), LLM-authored
 // JSON scene composition is retired from the AsterNous tool surface. Use native
-// .asterml blocks (```asterlab) and AsterCore/vizui/chatfence instead.
+// .md scientific blocks (```asterlab) and AsterCore/vizui/chatfence instead.
 type CapabilityCatalog struct {
 	Version            string                `json:"version"`
 	Actions            []string              `json:"actions"`

@@ -54,7 +54,7 @@ const (
 	StepSkipped    StepStatus = "skipped"
 )
 
-// StepNode represents one unified executable step in an `.md` or `.asterml` document,
+// StepNode represents one unified executable step in a `.md` document,
 // derived from the primary paired `<step ...>...</step>` syntax, or legacy explicit
 // `#@` / `<!-- aster:step -->` headings and fenced `step@1` YAML modules.
 type StepNode struct {
@@ -100,7 +100,7 @@ type StepNode struct {
 	Children       []*StepNode `json:"children,omitempty"`
 }
 
-// StepTree is the parsed hierarchical step projection for an `.asterml` document.
+// StepTree is the parsed hierarchical step projection for a `.md` document.
 type StepTree struct {
 	Roots       []*StepNode          `json:"roots"`
 	Flat        []*StepNode          `json:"flat"`

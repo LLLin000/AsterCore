@@ -8,7 +8,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// SegmentKind classifies a top-level contiguous slice of an `.asterml` document body.
+// SegmentKind classifies a top-level contiguous slice of a `.md` document body.
 type SegmentKind uint8
 
 const (
@@ -17,7 +17,7 @@ const (
 	SegmentModule
 )
 
-// DocSegment is one lossless top-level slice of an `.asterml` body (after YAML frontmatter).
+// DocSegment is one lossless top-level slice of a `.md` body (after YAML frontmatter).
 // Start and End are exact byte offsets into the full Document.Source string.
 type DocSegment struct {
 	Kind   SegmentKind

@@ -34,7 +34,7 @@ func TestInspectExperimentCompletenessAndDate(t *testing.T) {
 		t.Fatalf("empty plate check failed: %+v", meta)
 	}
 
-	raw, err := os.ReadFile("testdata/inhibition-zone.asterml")
+	raw, err := os.ReadFile("testdata/inhibition-zone.md")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,7 +7,7 @@ import (
 )
 
 func TestInstantiateTemplateRemapsIDs(t *testing.T) {
-	raw, err := os.ReadFile("testdata/cck8-experiment.asterml")
+	raw, err := os.ReadFile("testdata/cck8-experiment.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestInstantiateTemplateRemapsIDs(t *testing.T) {
 }
 
 func TestInstantiateTemplateIndependence(t *testing.T) {
-	raw, _ := os.ReadFile("testdata/cck8-experiment.asterml")
+	raw, _ := os.ReadFile("testdata/cck8-experiment.md")
 	source := string(raw)
 	out, _ := InstantiateTemplate(source, nil)
 	// edit instance
@@ -73,7 +73,7 @@ func TestInstantiateTemplateIndependence(t *testing.T) {
 }
 
 func TestInstantiateTemplateComplexAllModules(t *testing.T) {
-	raw, err := os.ReadFile("testdata/template-complex.asterml")
+	raw, err := os.ReadFile("testdata/template-complex.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestInstantiateTemplateComplexAllModules(t *testing.T) {
 }
 
 func TestInstantiateTemplateStepUsesRemapped(t *testing.T) {
-	raw, err := os.ReadFile("testdata/template-complex.asterml")
+	raw, err := os.ReadFile("testdata/template-complex.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestInstantiateTemplateStepUsesRemapped(t *testing.T) {
 }
 
 func TestInstantiateTemplateReferenceTargetsRemapped(t *testing.T) {
-	raw, err := os.ReadFile("testdata/template-complex.asterml")
+	raw, err := os.ReadFile("testdata/template-complex.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func TestInstantiateTemplateReferenceTargetsRemapped(t *testing.T) {
 }
 
 func TestInstantiateTemplateInstanceIndependence(t *testing.T) {
-	raw, err := os.ReadFile("testdata/template-complex.asterml")
+	raw, err := os.ReadFile("testdata/template-complex.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +271,7 @@ func TestInstantiateTemplateInstanceIndependence(t *testing.T) {
 }
 
 func TestInstantiateTemplateWorkflowEdgesPreserved(t *testing.T) {
-	raw, err := os.ReadFile("testdata/template-complex.asterml")
+	raw, err := os.ReadFile("testdata/template-complex.md")
 	if err != nil {
 		t.Fatal(err)
 	}

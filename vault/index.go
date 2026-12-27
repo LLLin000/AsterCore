@@ -24,7 +24,7 @@ type indexCacheFile struct {
 	Docs          map[string]IndexedDoc `json:"docs"`
 }
 
-// IndexedDoc holds cached Obsidian-MetadataCache-equivalent metadata for one `.md` or `.asterml` file.
+// IndexedDoc holds cached Obsidian-MetadataCache-equivalent metadata for one `.md` file.
 type IndexedDoc struct {
 	RelPath       string               `json:"relPath"`
 	Title         string               `json:"title"`
@@ -81,7 +81,7 @@ type IndexedStepSummary struct {
 	ObsCount        int    `json:"obsCount,omitempty"`
 }
 
-// DocRef is a lightweight back-reference from Pantry/Vivarium or Unscheduled agenda to an `.asterml` file.
+// DocRef is a lightweight back-reference from Pantry/Vivarium or Unscheduled agenda to a `.md` scientific note.
 type DocRef struct {
 	RelPath string `json:"relPath"`
 	Title   string `json:"title"`
@@ -132,7 +132,7 @@ type TodayAgendaProjection struct {
 	Unscheduled       []DocRef      `json:"unscheduled,omitempty"`
 }
 
-// VaultTimerEntry represents a running/paused timer inside any `.asterml` file in the Vault.
+// VaultTimerEntry represents a running/paused timer inside any `.md` scientific note in the Vault.
 type VaultTimerEntry struct {
 	RelPath     string `json:"relPath"`
 	DocTitle    string `json:"docTitle"`
@@ -255,7 +255,7 @@ func (idx *VaultIndex) saveCacheLocked() {
 	_ = asterdoc.WriteFileAtomic(idx.cachePath(), data)
 }
 
-// Refresh incrementally re-indexes only `.asterml` files whose ModTime or Size changed.
+// Refresh incrementally re-indexes only `.md` files whose ModTime or Size changed.
 func (idx *VaultIndex) Refresh() error {
 	if idx == nil || idx.vault == nil {
 		return nil
@@ -526,7 +526,7 @@ func indexOneSource(f FileEntry, src string, mtime int64) IndexedDoc {
 	}
 }
 
-// SearchFullText searches titles, steps, metadata, and every line of non-template `.md`/`.asterml` files.
+// SearchFullText searches titles, steps, metadata, and every line of non-template `.md` files.
 func (idx *VaultIndex) SearchFullText(query string, limit int) []SearchHit {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if idx == nil || q == "" {
@@ -652,7 +652,7 @@ func (idx *VaultIndex) RelationsFor(relPath, objectID, subTarget string) []Index
 	return out
 }
 
-// ActiveTimers aggregates running/paused timers across all Vault `.asterml` files.
+// ActiveTimers aggregates running/paused timers across all Vault `.md` files.
 func (idx *VaultIndex) ActiveTimers() []VaultTimerEntry {
 	if idx == nil {
 		return nil

@@ -230,7 +230,7 @@ func TestResolveOperationTargetInContext_AndParametricMatrix(t *testing.T) {
 }
 
 func TestDiagnosePlateSampleUnitIdentityAndCrossPlateLinkage(t *testing.T) {
-	// Reproduce exact w1_step3_design.asterml broken sample-identity mapping:
+	// Reproduce exact w1_step3_design.md broken sample-identity mapping:
 	// Control is declared 2x3, yet Plate 1 saved g-1 (2 wells), g-1-1 (3 wells), g-1-2 (1 well),
 	// and Plate 2 Drug A (2x3) saved raw Group ID g-2 across 6 wells.
 	brokenSrc := `---

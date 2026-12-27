@@ -1,7 +1,7 @@
 // Package vault implements AsterLab's Obsidian-style single-library transparent
 // filesystem vault: one root directory containing `.asterlab/` system state,
-// `assets/` media/attachments, `templates/` date-free `.asterml` templates,
-// and arbitrary user project folders holding `.asterml` experiments.
+// `assets/` media/attachments, `templates/` date-free `.md` templates,
+// and arbitrary user project folders holding `.md` experiments.
 package vault
 
 import (
@@ -60,28 +60,25 @@ type Config struct {
 }
 
 // IsNoteFileName reports whether name has a supported scientific notebook extension
-// (`.md` or `.asterml`, case-insensitive).
+// (`.md`, case-insensitive).
 func IsNoteFileName(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
-	return strings.HasSuffix(lower, ".md") || strings.HasSuffix(lower, ".asterml")
+	return strings.HasSuffix(lower, ".md")
 }
 
 func trimNoteExt(p string) string {
 	lower := strings.ToLower(p)
-	if strings.HasSuffix(lower, ".asterml") {
-		return p[:len(p)-len(".asterml")]
-	}
 	if strings.HasSuffix(lower, ".md") {
 		return p[:len(p)-len(".md")]
 	}
 	return p
 }
 
-// FileEntry summarizes one `.md` or `.asterml` experiment or template discovered on disk.
+// FileEntry summarizes one `.md` experiment or template discovered on disk.
 type FileEntry struct {
 	RelPath    string // slash-separated path relative to VaultRoot
 	AbsPath    string
-	Name       string // base filename without .md/.asterml
+	Name       string // base filename without .md
 	Folder     string // parent folder relpath ("" for root)
 	IsTemplate bool
 	IsAsset    bool
@@ -321,7 +318,7 @@ func (v *Vault) SeedTemplates(seeds map[string]string) error {
 	return nil
 }
 
-// ScanTree reads the vault folder hierarchy and all `.md` and `.asterml` file entries.
+// ScanTree reads the vault folder hierarchy and all `.md` file entries.
 // `.asterlab/` is always excluded; `assets/` is placed at the bottom (or omitted when HideAssetsInTree).
 func (v *Vault) ScanTree() (*TreeNode, []FileEntry, error) {
 	rootNode := &TreeNode{
@@ -564,15 +561,11 @@ func interpolateTemplateVars(src, title, dateYMD, timeHHMM string) string {
 	).Replace(src)
 }
 
-// CreateNote creates a new `.md` scientific note (default) or `.asterml` if title explicitly ends
-// with `.asterml`, inside folderRel. Plain notes keep pure clean Markdown without forced modules.
+// CreateNote creates a new `.md` scientific note inside folderRel.
+// Plain notes keep pure clean Markdown without forced modules.
 func (v *Vault) CreateNote(folderRel, title, dateYMD, initialContent string) (FileEntry, error) {
 	rawTitle := strings.TrimSpace(title)
-	ext := ".md"
-	if strings.HasSuffix(strings.ToLower(rawTitle), ".asterml") {
-		ext = ".asterml"
-		rawTitle = trimNoteExt(rawTitle)
-	} else if strings.HasSuffix(strings.ToLower(rawTitle), ".md") {
+	if strings.HasSuffix(strings.ToLower(rawTitle), ".md") {
 		rawTitle = trimNoteExt(rawTitle)
 	}
 	baseTitle := strings.TrimSpace(rawTitle)
@@ -583,7 +576,7 @@ func (v *Vault) CreateNote(folderRel, title, dateYMD, initialContent string) (Fi
 	if err := os.MkdirAll(dirAbs, 0o755); err != nil {
 		return FileEntry{}, err
 	}
-	targetAbs := v.uniqueNotePath(dirAbs, SanitizeFileName(baseTitle), ext)
+	targetAbs := v.uniqueNotePath(dirAbs, SanitizeFileName(baseTitle), ".md")
 	stemTitle := trimNoteExt(filepath.Base(targetAbs))
 	now := time.Now()
 	normDate := asterdoc.NormalizeDateYMD(dateYMD)
@@ -619,16 +612,12 @@ func (v *Vault) CreateNote(folderRel, title, dateYMD, initialContent string) (Fi
 	return v.inspectFileEntry(targetAbs, rel, folderRel), nil
 }
 
-// CreateExperiment creates a new `.md` experiment file (default) in folderRel ("" for root),
-// or `.asterml` when title explicitly ends with `.asterml`, with optional template source,
-// placeholder interpolation, and scheduled date, avoiding filename collisions.
+// CreateExperiment creates a new `.md` experiment file in folderRel ("" for root)
+// with optional template source, placeholder interpolation, and scheduled date,
+// avoiding filename collisions.
 func (v *Vault) CreateExperiment(folderRel, title, dateYMD, templateSource string) (FileEntry, error) {
 	rawTitle := strings.TrimSpace(title)
-	ext := ".md"
-	if strings.HasSuffix(strings.ToLower(rawTitle), ".asterml") {
-		ext = ".asterml"
-		rawTitle = trimNoteExt(rawTitle)
-	} else if strings.HasSuffix(strings.ToLower(rawTitle), ".md") {
+	if strings.HasSuffix(strings.ToLower(rawTitle), ".md") {
 		rawTitle = trimNoteExt(rawTitle)
 	}
 	baseTitle := strings.TrimSpace(rawTitle)
@@ -639,7 +628,7 @@ func (v *Vault) CreateExperiment(folderRel, title, dateYMD, templateSource strin
 	if err := os.MkdirAll(dirAbs, 0o755); err != nil {
 		return FileEntry{}, err
 	}
-	targetAbs := v.uniqueNotePath(dirAbs, SanitizeFileName(baseTitle), ext)
+	targetAbs := v.uniqueNotePath(dirAbs, SanitizeFileName(baseTitle), ".md")
 	if strings.TrimSpace(templateSource) == "" {
 		return FileEntry{}, fmt.Errorf("缺少初始实验内容")
 	}
@@ -688,7 +677,7 @@ func (v *Vault) SetExperimentStartTime(relPath, startTimeHHMM string) error {
 	return asterdoc.WriteFileAtomic(abs, []byte(updated))
 }
 
-// DuplicateFile creates a non-colliding copy in the same folder (`<Name> 2.md` / `<Name> 2.asterml`),
+// DuplicateFile creates a non-colliding copy in the same folder (`<Name> 2.md`),
 // optionally assigning a new target date (for biological repeats).
 func (v *Vault) DuplicateFile(relPath, targetDateYMD string) (FileEntry, error) {
 	abs := v.AbsPath(relPath)
@@ -697,12 +686,8 @@ func (v *Vault) DuplicateFile(relPath, targetDateYMD string) (FileEntry, error) 
 		return FileEntry{}, err
 	}
 	dirAbs := filepath.Dir(abs)
-	ext := filepath.Ext(abs)
-	if !IsNoteFileName("x" + ext) {
-		ext = ".md"
-	}
 	base := strings.TrimSuffix(filepath.Base(abs), filepath.Ext(abs))
-	nextAbs := v.uniqueNotePath(dirAbs, base, ext)
+	nextAbs := v.uniqueNotePath(dirAbs, base, ".md")
 	newTitle := strings.TrimSuffix(filepath.Base(nextAbs), filepath.Ext(nextAbs))
 	repeatOf := strings.TrimSuffix(filepath.ToSlash(relPath), filepath.Ext(relPath))
 	src, prepErr := asterdoc.PrepareRepeatExperiment(string(rawBytes), newTitle, strings.TrimSpace(targetDateYMD), repeatOf)
@@ -736,11 +721,7 @@ func (v *Vault) SaveAsTemplate(relPath, templateName string) (FileEntry, error) 
 	if err != nil {
 		return FileEntry{}, err
 	}
-	ext := filepath.Ext(abs)
-	if !IsNoteFileName("x" + ext) {
-		ext = ".md"
-	}
-	targetAbs := v.uniqueNotePath(v.TemplatesDir(), SanitizeFileName(base), ext)
+	targetAbs := v.uniqueNotePath(v.TemplatesDir(), SanitizeFileName(base), ".md")
 	if err := asterdoc.WriteFileAtomic(targetAbs, []byte(clean)); err != nil {
 		return FileEntry{}, err
 	}
@@ -1016,7 +997,7 @@ func (v *Vault) ImportAssetFile(srcPath string) (string, error) {
 	return v.ImportAssetBytes(data, filepath.Base(srcPath))
 }
 
-// UpdateFileDate updates an `.asterml` file's date metadata on disk.
+// UpdateFileDate updates a `.md` file's date metadata on disk.
 func (v *Vault) UpdateFileDate(relPath, dateYMD string) error {
 	abs := v.AbsPath(relPath)
 	raw, err := os.ReadFile(abs)
@@ -1026,10 +1007,6 @@ func (v *Vault) UpdateFileDate(relPath, dateYMD string) error {
 	fe := v.inspectFileEntry(abs, relPath, v.RelPath(filepath.Dir(abs)))
 	updated := asterdoc.SetFrontmatterMetadata(string(raw), fe.Title, dateYMD, fe.Status)
 	return asterdoc.WriteFileAtomic(abs, []byte(updated))
-}
-
-func (v *Vault) uniqueAsterMLPath(dirAbs, baseStem string) string {
-	return v.uniqueNotePath(dirAbs, baseStem, ".asterml")
 }
 
 func (v *Vault) uniqueNotePath(dirAbs, baseStem, ext string) string {
@@ -1099,8 +1076,8 @@ func NormalizeFolderPath(raw string) (string, error) {
 	return strings.Join(cleaned, "/"), nil
 }
 
-// MigrateLegacyExperiments safely imports any existing `legacyDataDir/experiments/*/experiment.asterml`
-// into the vault once, flattening legacy exec/record sections into single-source `.asterml`.
+// MigrateLegacyExperiments safely imports any existing `legacyDataDir/experiments/*/experiment.md`
+// into the vault once, flattening legacy exec/record sections into single-source `.md`.
 func (v *Vault) MigrateLegacyExperiments(legacyDataDir string) (int, error) {
 	if strings.TrimSpace(legacyDataDir) == "" {
 		return 0, nil
@@ -1119,7 +1096,7 @@ func (v *Vault) MigrateLegacyExperiments(legacyDataDir string) (int, error) {
 		if !de.IsDir() {
 			continue
 		}
-		srcFile := filepath.Join(expRoot, de.Name(), "experiment.asterml")
+		srcFile := filepath.Join(expRoot, de.Name(), "experiment.md")
 		rawBytes, rErr := os.ReadFile(srcFile)
 		if rErr != nil {
 			continue
@@ -1145,7 +1122,7 @@ func (v *Vault) MigrateLegacyExperiments(legacyDataDir string) (int, error) {
 		if strings.TrimSpace(title) == "" {
 			title = de.Name()
 		}
-		target := v.uniqueAsterMLPath(v.Root, SanitizeFileName(title))
+		target := v.uniqueNotePath(v.Root, SanitizeFileName(title), ".md")
 		if wErr := asterdoc.WriteFileAtomic(target, []byte(flat)); wErr == nil {
 			migrated++
 		}

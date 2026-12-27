@@ -34,7 +34,7 @@ stage: "in_progress"
 		"```asterlab\n" +
 		"kind: timer\nid: tm_treat\nschema: 1\ntitle: 8 h 加药孵育\nmode: countdown\nduration:\n  value: 8\n  unit: h\nstatus: running\nstarted_at: \"2026-12-07T10:00:00+08:00\"\n```\n"
 
-	rel := "2026/biofilm.asterml"
+	rel := "2026/biofilm.md"
 	if err := os.MkdirAll(filepath.Dir(v.AbsPath(rel)), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestVaultIndexTodayAgendaAndCacheRebuildParity(t *testing.T) {
 	}
 
 	// 1. Today scheduled active experiment
-	writeDoc("exp/today.asterml", `---
+	writeDoc("exp/today.md", `---
 asterml: "2.1"
 title: 今日配液
 scheduled_date: "2026-12-07"
@@ -95,7 +95,7 @@ stage: "planned"
 `)
 
 	// 2. Yesterday incomplete in_progress experiment
-	writeDoc("exp/overdue.asterml", `---
+	writeDoc("exp/overdue.md", `---
 asterml: "2.1"
 title: 昨日未完实验
 scheduled_date: "2026-12-06"
@@ -108,7 +108,7 @@ stage: "in_progress"
 `)
 
 	// 3. Running passive wait experiment
-	writeDoc("exp/wait.asterml", `---
+	writeDoc("exp/wait.md", `---
 asterml: "2.1"
 title: 材料平衡中
 scheduled_date: "2026-12-07"
@@ -120,7 +120,7 @@ stage: "in_progress"
 `+"```asterlab\nkind: timer\nid: tm_wait\nschema: 1\nmode: window\nanchor: t0\noffset:\n  value: 24\n  unit: h\nstatus: running\nstarted_at: \"2026-12-07T08:00:00+08:00\"\n```\n")
 
 	// 4. Unscheduled freeform note
-	writeDoc("exp/free.asterml", `---
+	writeDoc("exp/free.md", `---
 asterml: "2.1"
 title: 自由草稿思路
 stage: "planned"
@@ -134,16 +134,16 @@ stage: "planned"
 		t.Fatal(err)
 	}
 	ag := idx.TodayAgenda(now)
-	if len(ag.TodayActions) != 1 || ag.TodayActions[0].RelPath != "exp/today.asterml" {
+	if len(ag.TodayActions) != 1 || ag.TodayActions[0].RelPath != "exp/today.md" {
 		t.Fatalf("TodayActions mismatch: %+v", ag.TodayActions)
 	}
-	if len(ag.OverdueIncomplete) != 1 || ag.OverdueIncomplete[0].RelPath != "exp/overdue.asterml" {
+	if len(ag.OverdueIncomplete) != 1 || ag.OverdueIncomplete[0].RelPath != "exp/overdue.md" {
 		t.Fatalf("OverdueIncomplete mismatch: %+v", ag.OverdueIncomplete)
 	}
-	if len(ag.Waiting) != 1 || ag.Waiting[0].RelPath != "exp/wait.asterml" {
+	if len(ag.Waiting) != 1 || ag.Waiting[0].RelPath != "exp/wait.md" {
 		t.Fatalf("Waiting mismatch: %+v", ag.Waiting)
 	}
-	if len(ag.Unscheduled) != 1 || ag.Unscheduled[0].RelPath != "exp/free.asterml" {
+	if len(ag.Unscheduled) != 1 || ag.Unscheduled[0].RelPath != "exp/free.md" {
 		t.Fatalf("Unscheduled mismatch: %+v", ag.Unscheduled)
 	}
 
@@ -182,7 +182,7 @@ stage: "in_progress"
 #@ 步骤 2 {after=t0+24h}
 - [ ] 检测
 `
-	rel := "bench/exp.asterml"
+	rel := "bench/exp.md"
 	_ = os.MkdirAll(filepath.Dir(v.AbsPath(rel)), 0o755)
 	_ = os.WriteFile(v.AbsPath(rel), []byte(src), 0o644)
 	idx := NewVaultIndex(v)
@@ -209,7 +209,7 @@ stage: "in_progress"
 #@ 步骤一 {#s1}
 使用 @pantry.VAN-01
 `
-	rel := "2026/modern.asterml"
+	rel := "2026/modern.md"
 	if err := os.MkdirAll(filepath.Dir(v.AbsPath(rel)), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ duration:
 ` + "```\n\n" + `#@ 今日主动检测 {#step_03 after=t0+24h}
 - [ ] 上机检测
 `
-	rel := "2026/resume.asterml"
+	rel := "2026/resume.md"
 	_ = os.MkdirAll(filepath.Dir(v.AbsPath(rel)), 0o755)
 	_ = os.WriteFile(v.AbsPath(rel), []byte(src), 0o644)
 
@@ -338,7 +338,7 @@ func TestAgendaForDateDualDimensionAndFutureNeverOverdue(t *testing.T) {
 	}
 
 	// Past completed experiment (2026-12-05)
-	writeDoc("exp/past_done.asterml", `---
+	writeDoc("exp/past_done.md", `---
 asterml: "2.1"
 title: 前日已完成染色
 scheduled_date: "2026-12-05"
@@ -350,7 +350,7 @@ stage: "completed"
 - [x] 完成拍照
 `)
 	// Yesterday overdue in_progress (2026-12-06)
-	writeDoc("exp/overdue.asterml", `---
+	writeDoc("exp/overdue.md", `---
 asterml: "2.1"
 title: 昨日未完检测
 scheduled_date: "2026-12-06"
@@ -362,7 +362,7 @@ stage: "in_progress"
 - [ ] 读取 OD450
 `)
 	// Today active experiment (2026-12-07)
-	writeDoc("exp/today.asterml", `---
+	writeDoc("exp/today.md", `---
 asterml: "2.1"
 title: 今日配液
 scheduled_date: "2026-12-07"
@@ -374,7 +374,7 @@ stage: "in_progress"
 - [ ] 稀释梯度
 `)
 	// Tomorrow planned experiment (2026-12-08)
-	writeDoc("exp/tomorrow.asterml", `---
+	writeDoc("exp/tomorrow.md", `---
 asterml: "2.1"
 title: 明日流式检测
 scheduled_date: "2026-12-08"
@@ -394,10 +394,10 @@ stage: "planned"
 	// 1. Querying past date (2026-12-05) surfaces completed records on that date,
 	// while real-time overdue stays anchored to now (2026-12-07) -> only yesterday's overdue.
 	past := idx.AgendaForDate(time.Date(2026, 12, 5, 12, 0, 0, 0, loc), now)
-	if len(past.DateCompleted) != 1 || past.DateCompleted[0].RelPath != "exp/past_done.asterml" {
+	if len(past.DateCompleted) != 1 || past.DateCompleted[0].RelPath != "exp/past_done.md" {
 		t.Fatalf("expected completed record on past date 2026-12-05, got %+v", past.DateCompleted)
 	}
-	if len(past.OverdueIncomplete) != 1 || past.OverdueIncomplete[0].RelPath != "exp/overdue.asterml" {
+	if len(past.OverdueIncomplete) != 1 || past.OverdueIncomplete[0].RelPath != "exp/overdue.md" {
 		t.Fatalf("expected real-time overdue anchored to now, got %+v", past.OverdueIncomplete)
 	}
 
@@ -406,13 +406,13 @@ stage: "planned"
 	if len(future.DateActions) != 0 || len(future.DateCompleted) != 0 {
 		t.Fatalf("expected empty date-scoped actions on 2026-12-10, got actions=%+v completed=%+v", future.DateActions, future.DateCompleted)
 	}
-	if len(future.OverdueIncomplete) != 1 || future.OverdueIncomplete[0].RelPath != "exp/overdue.asterml" {
+	if len(future.OverdueIncomplete) != 1 || future.OverdueIncomplete[0].RelPath != "exp/overdue.md" {
 		t.Fatalf("future targetDate must not mark today/tomorrow overdue; got %+v", future.OverdueIncomplete)
 	}
 
 	// 3. Querying tomorrow (2026-12-08) surfaces tomorrow's action in DateActions.
 	tomorrow := idx.AgendaForDate(time.Date(2026, 12, 8, 12, 0, 0, 0, loc), now)
-	if len(tomorrow.DateActions) != 1 || tomorrow.DateActions[0].RelPath != "exp/tomorrow.asterml" {
+	if len(tomorrow.DateActions) != 1 || tomorrow.DateActions[0].RelPath != "exp/tomorrow.md" {
 		t.Fatalf("expected tomorrow DateActions, got %+v", tomorrow.DateActions)
 	}
 
@@ -442,7 +442,7 @@ func TestAgendaH04SubDayOverdueUnscheduledAndCompletedAccuracy(t *testing.T) {
 	// - fixed 09:00 (overdue at 15:00)
 	// - relative after=t0+2h -> 11:00 (overdue at 15:00)
 	// - fixed 16:00 (NOT overdue at 15:00)
-	writeDoc("exp/timed.asterml", `---
+	writeDoc("exp/timed.md", `---
 asterml: "2.1"
 title: 同日时刻精确测试
 scheduled_date: "2026-12-07"
@@ -461,7 +461,7 @@ stage: "in_progress"
 `)
 
 	// - window 14:00-16:00: NOT overdue at 15:00, OVERDUE at 16:05
-	writeDoc("exp/window.asterml", `---
+	writeDoc("exp/window.md", `---
 asterml: "2.1"
 title: 时间窗口测试
 scheduled_date: "2026-12-07"
@@ -474,7 +474,7 @@ stage: "planned"
 `)
 
 	// - untimed date-only on 2026-12-07: NOT overdue on 2026-12-07 15:00, OVERDUE on 2026-12-08 08:00
-	writeDoc("exp/dateonly.asterml", `---
+	writeDoc("exp/dateonly.md", `---
 asterml: "2.1"
 title: 无时刻仅日期实验
 scheduled_date: "2026-12-07"
@@ -488,7 +488,7 @@ stage: "planned"
 	// 2. Unscheduled fix: doc WITHOUT top-level scheduled_date, but with a scheduled future step:
 	//    (a) explicit future step date/time `{at=2026-12-10T09:00}`
 	//    (b) relative future step from started timer `{after=t0+48h}` -> Dec 9
-	writeDoc("exp/no_fm_date_future_at.asterml", `---
+	writeDoc("exp/no_fm_date_future_at.md", `---
 asterml: "2.1"
 title: 无顶层日期但步骤含未来时刻
 stage: "planned"
@@ -497,7 +497,7 @@ stage: "planned"
 #@ 未来上机 {#s_fut at=2026-12-10T09:00}
 - [ ] 流式采集
 `)
-	writeDoc("exp/no_fm_date_future_rel.asterml", `---
+	writeDoc("exp/no_fm_date_future_rel.md", `---
 asterml: "2.1"
 title: 无顶层日期但相对未来步骤
 stage: "in_progress"
@@ -508,7 +508,7 @@ stage: "in_progress"
 - [ ] 48h 读数
 `)
 	// Truly unscheduled freeform doc
-	writeDoc("exp/truly_unscheduled.asterml", `---
+	writeDoc("exp/truly_unscheduled.md", `---
 asterml: "2.1"
 title: 纯草稿待安排
 stage: "planned"
@@ -520,7 +520,7 @@ stage: "planned"
 
 	// 3. Completed accuracy:
 	// (a) doc-level stage: completed with mixed completed & pending steps -> pending MUST NOT appear in DateCompleted
-	writeDoc("exp/mixed_completed.asterml", `---
+	writeDoc("exp/mixed_completed.md", `---
 asterml: "2.1"
 title: 混合完成状态文档
 scheduled_date: "2026-12-05"
@@ -535,7 +535,7 @@ stage: "completed"
 - [ ] 未勾选
 `)
 	// (b) doc-level stage: completed with ONLY pending step -> DateCompleted MUST remain empty
-	writeDoc("exp/all_pending_doc_completed.asterml", `---
+	writeDoc("exp/all_pending_doc_completed.md", `---
 asterml: "2.1"
 title: 仅文档标完成但步骤待办
 scheduled_date: "2026-12-04"
@@ -547,7 +547,7 @@ stage: "completed"
 - [ ] 未执行
 `)
 	// (c) Multi-day PlannedAt (Dec 5) vs ActualAt (Dec 6) vs CompletedAt (Dec 7)
-	writeDoc("exp/multiday_timestamps.asterml", `---
+	writeDoc("exp/multiday_timestamps.md", `---
 asterml: "2.1"
 title: 三时态分离实验
 scheduled_date: "2026-12-05"
@@ -559,7 +559,7 @@ stage: "completed"
 - [x] 完成记录
 `)
 	// (d) Started on Dec 6 (ActualAt = Dec 6), still in_progress, planned Dec 5 -> DateActions on Dec 6
-	writeDoc("exp/started_in_progress.asterml", `---
+	writeDoc("exp/started_in_progress.md", `---
 asterml: "2.1"
 title: 进行中实际启动日期
 scheduled_date: "2026-12-05"
@@ -584,22 +584,22 @@ stage: "in_progress"
 	for _, e := range ag15.OverdueIncomplete {
 		overdueIDs[e.RelPath+":"+e.StepID] = true
 	}
-	if !overdueIDs["exp/timed.asterml:t0"] || !overdueIDs["exp/timed.asterml:s_rel"] {
+	if !overdueIDs["exp/timed.md:t0"] || !overdueIDs["exp/timed.md:s_rel"] {
 		t.Fatalf("expected t0 (09:00) and s_rel (11:00) overdue at 15:00, got %+v", ag15.OverdueIncomplete)
 	}
-	if overdueIDs["exp/timed.asterml:s_later"] {
+	if overdueIDs["exp/timed.md:s_later"] {
 		t.Fatalf("s_later (16:00) must NOT be overdue at 15:00")
 	}
-	if overdueIDs["exp/window.asterml:s_win"] {
+	if overdueIDs["exp/window.md:s_win"] {
 		t.Fatalf("window 14:00-16:00 must NOT be overdue at 15:00")
 	}
-	if overdueIDs["exp/dateonly.asterml:s_date"] {
+	if overdueIDs["exp/dateonly.md:s_date"] {
 		t.Fatalf("untimed date-only 2026-12-07 must NOT be overdue on 2026-12-07 15:00")
 	}
 
-	// Unscheduled must ONLY contain truly_unscheduled.asterml (NOT the 2 docs with future steps).
-	if len(ag15.Unscheduled) != 1 || ag15.Unscheduled[0].RelPath != "exp/truly_unscheduled.asterml" {
-		t.Fatalf("expected only truly_unscheduled.asterml in Unscheduled, got %+v", ag15.Unscheduled)
+	// Unscheduled must ONLY contain truly_unscheduled.md (NOT the 2 docs with future steps).
+	if len(ag15.Unscheduled) != 1 || ag15.Unscheduled[0].RelPath != "exp/truly_unscheduled.md" {
+		t.Fatalf("expected only truly_unscheduled.md in Unscheduled, got %+v", ag15.Unscheduled)
 	}
 
 	// --- Assertions at now = 2026-12-07 16:05 (after window 14:00-16:00 end) ---
@@ -608,10 +608,10 @@ stage: "in_progress"
 	foundWinOverdue := false
 	foundDateOnlyOverdue := false
 	for _, e := range ag1605.OverdueIncomplete {
-		if e.RelPath == "exp/window.asterml" && e.StepID == "s_win" {
+		if e.RelPath == "exp/window.md" && e.StepID == "s_win" {
 			foundWinOverdue = true
 		}
-		if e.RelPath == "exp/dateonly.asterml" && e.StepID == "s_date" {
+		if e.RelPath == "exp/dateonly.md" && e.StepID == "s_date" {
 			foundDateOnlyOverdue = true
 		}
 	}
@@ -627,7 +627,7 @@ stage: "in_progress"
 	agNext := idx.AgendaForDate(nowNextDay, nowNextDay)
 	foundDateOnlyNextDay := false
 	for _, e := range agNext.OverdueIncomplete {
-		if e.RelPath == "exp/dateonly.asterml" && e.StepID == "s_date" {
+		if e.RelPath == "exp/dateonly.md" && e.StepID == "s_date" {
 			foundDateOnlyNextDay = true
 		}
 	}
@@ -637,8 +637,8 @@ stage: "in_progress"
 
 	// --- Future date query 2026-12-10 surfaces step without frontmatter date ---
 	agDec10 := idx.AgendaForDate(time.Date(2026, 12, 10, 12, 0, 0, 0, loc), now15)
-	if len(agDec10.DateActions) != 1 || agDec10.DateActions[0].RelPath != "exp/no_fm_date_future_at.asterml" {
-		t.Fatalf("expected no_fm_date_future_at.asterml on 2026-12-10 DateActions, got %+v", agDec10.DateActions)
+	if len(agDec10.DateActions) != 1 || agDec10.DateActions[0].RelPath != "exp/no_fm_date_future_at.md" {
+		t.Fatalf("expected no_fm_date_future_at.md on 2026-12-10 DateActions, got %+v", agDec10.DateActions)
 	}
 
 	// --- Historical Completed accuracy ---
@@ -662,7 +662,7 @@ stage: "in_progress"
 	}
 	foundStarted := false
 	for _, a := range agDec6.DateActions {
-		if a.RelPath == "exp/started_in_progress.asterml" && a.StepID == "s_started" {
+		if a.RelPath == "exp/started_in_progress.md" && a.StepID == "s_started" {
 			foundStarted = true
 		}
 	}
@@ -673,7 +673,7 @@ stage: "in_progress"
 	// 2026-12-07: multiday_timestamps MUST appear in DateCompleted with distinct PlannedAt/ActualAt/CompletedAt
 	foundMultiDone := false
 	for _, c := range ag15.DateCompleted {
-		if c.RelPath == "exp/multiday_timestamps.asterml" && c.StepID == "s_multi" {
+		if c.RelPath == "exp/multiday_timestamps.md" && c.StepID == "s_multi" {
 			foundMultiDone = true
 			if c.PlannedAt.Day() != 5 || c.ActualAt.Day() != 6 || c.CompletedAt.Day() != 7 {
 				t.Fatalf("expected PlannedAt=5 ActualAt=6 CompletedAt=7, got %+v", c)

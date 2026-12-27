@@ -13,7 +13,7 @@
 1. **Prompt 税与高错误率（B5 基准实证）**：`AsterCore/asterviz/catalog.go` 的 `InteractiveSceneJSONSchema()` 达 248 行 / 10.8 KB，混合了 `column`/`row`/`flow_inline` 布局原语、`plate_grid`/`gel_lanes` 领域原语与 `vessel`/`slider` 控件原语，每轮冷前缀消耗 ~2,500–3,000 tokens。B5 基准中 B/C/D 三组 120 次运行调用 `viz` **0 次**；A 组调用 24 次失败 13 次（错误率 **>54%**，含单题连续 6 次 `VIZ_BINDING_ERROR`）。
 2. **「通用拼积木」悖论**：给模型 69 个未训练过的私有组件原语，模型既没有足够先验把拼装写对，也难以拼出符合 AsterLab `90/10` 纸面美学与精密科研密度的界面；越想支持"未设计过的组件"，越容易滑向维护一套脆弱的迷你浏览器引擎。
 3. **竞品路线对照结论**：
-   - **Google A2UI (`a2ui-project/a2ui`)**：即便是带 18 组件目录的 A2UI 1.0 + Express DSL，仍需为每个组件写 Catalog/Validator/State-Binding，本质上与旧 `asterviz` 同构；在科研笔记本中同时维护「A2UI DSL + 原生 `.asterml`」会造成双真源与格式分裂，**明确放弃（含混合方案）**。
+   - **Google A2UI (`a2ui-project/a2ui`)**：即便是带 18 组件目录的 A2UI 1.0 + Express DSL，仍需为每个组件写 Catalog/Validator/State-Binding，本质上与旧 `asterviz` 同构；在科研笔记本中同时维护「A2UI DSL + 原生 `.md`」会造成双真源与格式分裂，**明确放弃（含混合方案）**。
    - **OpenAI ChatGPT Intelligent UI (`DIL` / `<AppBlock>`)**：依靠对基座模型做 `DIL`（Markdown+JSX+JS）专有后训练 + 服务端高频重编译 + Web Worker React Reconciler，属于闭源巨头专属路线，不适合通用多模型桌面端原生 Go 应用，**明确放弃**。
    - **Tern (`stencil-hq/tern`) 的聊天内多格式渲染**：**不要求 LLM 调用庞大的 JSON UI 工具**，而是把「标准 Markdown 围栏升级为原生 GPU 图形（带统一顶栏：源码切换 / 复制 / 点击放大 / 流式保护 / 解析失败自动退回代码块）+ 工具侧通道媒体路径卡片」作为统一渲染管线。这与 AsterLab 的「纯白纸 Markdown + 后端语义连缀」哲学高度一致，且 **`mygo@v1.0.0-beta.14` 的 `ui/markdown.Options` 已原生内置对应扩展钩子**。
 
@@ -21,9 +21,9 @@
 
 ## 2. AsterViz v3 新定位与职责边界
 
-**AsterViz 不再是"面向 LLM 的生成式 JSON UI 语言"，而是 AsterLab 与 AsterNous 共享的「原生 `.asterml` 科学组件渲染引擎 + 聊天内多格式 Markdown 围栏渲染层」：**
+**AsterViz 不再是"面向 LLM 的生成式 JSON UI 语言"，而是 AsterLab 与 AsterNous 共享的「原生 `.md` 科学组件渲染引擎 + 聊天内多格式 Markdown 围栏渲染层」：**
 
-1. **人机同源单一真源**：笔记正文与聊天预览共享同一套 `.asterml` 语法（```` ```asterlab ```` 块）与 `AsterCore/vizui` 确定性渲染器；所有配液、孔板、稀释、凝胶、拟合计算统一走确定性 `SciGraph` / `scimath`，零私有 UI 表达式语言。
+1. **人机同源单一真源**：笔记正文与聊天预览共享同一套 `.md` 语法（```` ```asterlab ```` 块）与 `AsterCore/vizui` 确定性渲染器；所有配液、孔板、稀释、凝胶、拟合计算统一走确定性 `SciGraph` / `scimath`，零私有 UI 表达式语言。
 2. **零新增 LLM 工具税**：彻底移除 LLM 侧 `viz` 工具与 `asterviz-inline` 私有协议，不增加任何 Schema token 负担；LLM 只需在标准 Markdown 中自然输出 ```` ```asterlab ````、```` ```svg ````、LaTeX、表格、```` ```diff ````，或通过 `eval` 生成 SVG/PNG/独立 HTML 文件。
 3. **样式与布局主权归宿主**：严格遵守 Tern 与 AsterLab 设计原则——字体、留白、90/10 主题 Token、暗室纯黑适配与响应式密度由 `AsterUI` / `AsterCore/vizui` 掌控，LLM 永不传递原始布局 spacer 或硬编码色值。
 
@@ -43,7 +43,7 @@
 
 ## 3. 响应式尺寸契约（保留 `WidgetSize` ↔ `DensityLevel`）
 
-原生 `.asterml` 科学块在不同宿主表面继续沿用 4 档确定性密度映射，用户本地零 LLM 调用即可切换：
+原生 `.md` 科学块在不同宿主表面继续沿用 4 档确定性密度映射，用户本地零 LLM 调用即可切换：
 
 | `WidgetSize` | `DensityLevel` | 适用表面 | 呈现内容 |
 |---|---|---|---|
@@ -67,13 +67,13 @@
 
 | Tern 支持的聊天格式 | 实现机制（MyGo `v1.0.0-beta.14` 落地方式） | AsterLab 决策 | 科研场景价值与取舍理由 |
 |---|---|---|---|
-| **Pluggable Embed（Tern `embed.rs`）→ ```` ```asterlab ```` / ```` ```asterml ````** | `markdown.Options.Code["asterlab"]` 调用 `AsterCore/vizui` 原生块渲染 | **必做（P0 核心）** | 孔板、配液、稀释、PCR、凝胶、日程在聊天里所见即所得，一键落盘进当前 `.asterml` 笔记 |
+| **Pluggable Embed（Tern `embed.rs`）→ ```` ```asterlab ```` / ```` ```asterml ````** | `markdown.Options.Code["asterlab"]` 调用 `AsterCore/vizui` 原生块渲染 | **必做（P0 核心）** | 孔板、配液、稀释、PCR、凝胶、日程在聊天里所见即所得，一键落盘进当前 `.md` 笔记 |
 | **Raw SVG 围栏（```` ```svg ````）** | `markdown.Options.Code["svg"]` 原生矢量绘制 + 暗/亮模式自动底板适配 + 点击放大灯箱 + 源码切换 | **必做（P0 核心）** | 现代 LLM 手写 SVG 能力极强，天然覆盖实验流程图、信号通路示意图、装置简图等"未预设组件"，彻底替代 69 组件 DSL |
 | **LaTeX 数学公式（`$...$`、`$$...$$`、```` ```math ```` / ```` ```latex ````）** | `markdown.Options.Math` + `Options.InlineMath`（基线对齐，选区复制还原 `$tex$`） | **必做（P0 核心）** | 浓度推导、4PL 方程、动力学公式与统计学表达刚需 |
 | **Unified Diff（```` ```diff ````）** | `markdown.Options.Code["diff"]` 复用现有 `editor.ParsePatch`（支持行内语义着色与统一/分栏切换） | **必做（P0）** | 笔记修订、SOP 版本对比与 `edit` 提案预览 |
 | **Markdown 表格 & CSV/TSV（```` ```csv ```` / ```` ```tsv ````）** | GFM 表格原生渲染 + `Options.Code["csv"/"tsv"]` 紧凑可横向滚动数据表 | **必做（P1）** | 酶标仪原始读数预览、试剂对照表、实验分组矩阵 |
 | **提示框（Obsidian Callout `> [!NOTE]`/`[!WARNING]`/`[!CAUTION]`）** | `markdown.Options.Block` 拦截引用块首行 `[!KIND]`，渲染为克制单侧色条提示块 | **必做（P1）** | 比 Tern 的私有 `:::callout` 更契合纯白纸 Markdown 与 Obsidian 生态，粘贴进笔记无缝通用 |
-| **引用芯片与源码/笔记跳转（Citations + `file:line`）** | `Options.Preview` 悬停预览卡 + `LinkIcon` + `LinkColor` + `CodeLink` + `OnLink` | **必做（P1）** | 原生承接 `doi://`、`pmid://`、`vault://`、`pantry://` 证据芯片与 `exp.asterml:L42` 点击直跳 |
+| **引用芯片与源码/笔记跳转（Citations + `file:line`）** | `Options.Preview` 悬停预览卡 + `LinkIcon` + `LinkColor` + `CodeLink` + `OnLink` | **必做（P1）** | 原生承接 `doi://`、`pmid://`、`vault://`、`pantry://` 证据芯片与 `exp.md:L42` 点击直跳 |
 | **侧通道媒体与产物卡片（Tern `media` / `tern-media.ts`）** | `Options.LoadImage` 异步解码 + 会话相对 URI（`media://` / `./assets/`）；图片（PNG/JPG/WebP/SVG）原位可放大预览；PDF/独立 `.html` 渲染为附件卡片（点一下用系统默认应用/浏览器打开） | **必做（P0/P1）** | `eval` 运行 Python/R 产出的 Matplotlib/Seaborn 高质量科研图、热图或高自由度交互 HTML 报告直接呈现在聊天流，且**不把 Base64 塞进 LLM 上下文** |
 | **Mermaid / Graphviz（```` ```mermaid ```` / ```` ```dot ````）** | 待评估（仅在存在零 JS/零 Chromium 的轻量纯 Go 布局器时引入） | **延后 / 可选** | 多数科研示意图用 ```` ```svg ```` 或 `eval` 产图更精准美观；不为流程图引入重型 JS 运行时 |
 | **非标准排版指令（`:::tabs` / `:::columns` / `:::cards` / `:::stats` / `:::steps`）** | — | **明确不做** | 破坏纯 Markdown 通用性，违背反膨胀铁律；列表、表格与标准标题足以表达结构 |
@@ -85,7 +85,7 @@
 
 1. **Phase 1 · 瘦身与止损（随 Harness Wave A / P0 同步）**：
    - 从 `AsterNous` 工具层摘除 `viz` 工具与 `InteractiveSceneJSONSchema`（释放 ~2.5K–3K 冷前缀 tokens）；
-   - 标记 `asterviz` 旧场景编排文件与 `vizui/scene_card.go` 为 `Deprecated`，确保 `AsterLab` 现有全部 `.asterml` 原生块与单测不受影响；
+   - 标记 `asterviz` 旧场景编排文件与 `vizui/scene_card.go` 为 `Deprecated`，确保 `AsterLab` 现有全部 `.md` 原生块与单测不受影响；
    - 在 `AsterNous/ui` 落地首批围栏处理器：```` ```asterlab ````（调用 `vizui` 原生块 + 一键插入笔记）、```` ```svg ````（矢量预览 + 暗亮底板 + 源码切换）、```` ```diff ```` 与 `eval` 侧通道 PNG/SVG/HTML 媒体卡片。
 2. **Phase 2 · 聊天多格式体验完善（P1）**：
    - 抽离 `AsterCore/vizui/chatfence` 统一封装 `mygo/ui/markdown.Options`（供 `AsterNous/ui` 独立运行与 `AsterLab` 嵌入式聊天共用）；

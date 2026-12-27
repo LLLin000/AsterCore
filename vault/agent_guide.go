@@ -12,7 +12,7 @@ const AgentGuideFileName = "AGENTS.md"
 
 // DefaultVaultAgentGuide is seeded once into new Vault roots (never overwriting
 // existing user edits) so any zero-context AI Agent (Claude Code, Cursor, Codex,
-// Antigravity, etc.) immediately knows how to read, author, and validate `.asterml`
+// Antigravity, etc.) immediately knows how to read, author, and validate `.md`
 // experiments and inspect Vault-local Pantry inventory.
 //
 //go:embed agent_guide.md

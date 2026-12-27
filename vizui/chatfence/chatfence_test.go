@@ -156,7 +156,7 @@ func TestResolveScientificCodeLink(t *testing.T) {
 		{"doi://10.1038/s41586-024-00001-1", "doi://10.1038/s41586-024-00001-1", true},
 		{"pmid://38123456", "pmid://38123456", true},
 		{"pmc://PMC10987654", "pmc://PMC10987654", true},
-		{"vault://exp/cck8.asterml", "vault://exp/cck8.asterml", true},
+		{"vault://exp/cck8.md", "vault://exp/cck8.md", true},
 		{"pantry://pbs-10x", "pantry://pbs-10x", true},
 		{"vivarium://cages/C-101", "vivarium://cages/C-101", true},
 		{"calendar://upcoming", "calendar://upcoming", true},
@@ -171,7 +171,7 @@ func TestResolveScientificCodeLink(t *testing.T) {
 		{"ui://state", "ui://state", true},
 		{"cfg://prefs/theme_preset", "cfg://prefs/theme_preset", true},
 		// Workspace file:line paths
-		{"exp/cck8.asterml:L42", "vault://exp/cck8.asterml#L42", true},
+		{"exp/cck8.md:L42", "vault://exp/cck8.md#L42", true},
 		{"plate.csv", "vault://plate.csv", true},
 		// Rejections: bare prefixes, whitespace/CR, unknown schemes
 		{"doi://", "", false},
@@ -245,8 +245,8 @@ func TestApplyRegistersAllFenceHandlers(t *testing.T) {
 
 func TestRenderDiffBlockUnifiedPatchInHeadlessTester(t *testing.T) {
 	unifiedPatch := strings.Join([]string{
-		"--- a/exp_cck8.asterml",
-		"+++ b/exp_cck8.asterml",
+		"--- a/exp_cck8.md",
+		"+++ b/exp_cck8.md",
 		"@@ -12,2 +12,3 @@",
 		" replicates: 3",
 		"-overage_pct: 10",
@@ -817,7 +817,7 @@ func TestIsInsertableAsterLabKind(t *testing.T) {
 	}
 	for _, k := range insertable {
 		if !IsInsertableAsterLabKind(k) {
-			t.Errorf("IsInsertableAsterLabKind(%q) = false, want true (insertable .asterml module)", k)
+			t.Errorf("IsInsertableAsterLabKind(%q) = false, want true (insertable .md module)", k)
 		}
 	}
 }
