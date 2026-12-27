@@ -206,8 +206,8 @@ func TestVaultRelatedDocsAndHybridSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	related := idx.RelatedDocs("抗菌/万古霉素抑菌圈第2轮.asterml", 3)
-	if len(related) == 0 || related[0].RelPath != "抗菌/万古霉素液体共培养抑菌测试.asterml" {
+	related := idx.RelatedDocs("抗菌/万古霉素抑菌圈第2轮.md", 3)
+	if len(related) == 0 || related[0].RelPath != "抗菌/万古霉素液体共培养抑菌测试.md" {
 		t.Fatalf("expected 万古霉素液体共培养抑菌测试 as top related doc, got %+v", related)
 	}
 

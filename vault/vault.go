@@ -307,7 +307,7 @@ func (v *Vault) SeedTemplates(seeds map[string]string) error {
 	for name, content := range seeds {
 		fname := SanitizeFileName(name)
 		if !IsNoteFileName(fname) {
-			fname += ".asterml"
+			fname += ".md"
 		}
 		target := filepath.Join(v.TemplatesDir(), fname)
 		clean, err := asterdoc.ClearExecutionDataForTemplate(content, trimNoteExt(fname))
@@ -553,10 +553,85 @@ func (v *Vault) CreateFolder(parentRel, name string) (string, error) {
 	return v.RelPath(targetAbs), nil
 }
 
-// CreateExperiment creates a new `.asterml` file in folderRel ("" for root)
-// with optional template source and scheduled date, avoiding filename collisions.
+func interpolateTemplateVars(src, title, dateYMD, timeHHMM string) string {
+	if !strings.Contains(src, "{{") {
+		return src
+	}
+	return strings.NewReplacer(
+		"{{title}}", title,
+		"{{date}}", dateYMD,
+		"{{time}}", timeHHMM,
+	).Replace(src)
+}
+
+// CreateNote creates a new `.md` scientific note (default) or `.asterml` if title explicitly ends
+// with `.asterml`, inside folderRel. Plain notes keep pure clean Markdown without forced modules.
+func (v *Vault) CreateNote(folderRel, title, dateYMD, initialContent string) (FileEntry, error) {
+	rawTitle := strings.TrimSpace(title)
+	ext := ".md"
+	if strings.HasSuffix(strings.ToLower(rawTitle), ".asterml") {
+		ext = ".asterml"
+		rawTitle = trimNoteExt(rawTitle)
+	} else if strings.HasSuffix(strings.ToLower(rawTitle), ".md") {
+		rawTitle = trimNoteExt(rawTitle)
+	}
+	baseTitle := strings.TrimSpace(rawTitle)
+	if baseTitle == "" {
+		baseTitle = "未命名笔记"
+	}
+	dirAbs := v.AbsPath(folderRel)
+	if err := os.MkdirAll(dirAbs, 0o755); err != nil {
+		return FileEntry{}, err
+	}
+	targetAbs := v.uniqueNotePath(dirAbs, SanitizeFileName(baseTitle), ext)
+	stemTitle := trimNoteExt(filepath.Base(targetAbs))
+	now := time.Now()
+	normDate := asterdoc.NormalizeDateYMD(dateYMD)
+	tplDate := normDate
+	if tplDate == "" {
+		tplDate = now.Format("2006-01-02")
+	}
+	src := interpolateTemplateVars(initialContent, stemTitle, tplDate, now.Format("15:04"))
+	if strings.TrimSpace(src) == "" {
+		if normDate != "" {
+			src = fmt.Sprintf("---\ntitle: %s\ndate: %s\n---\n\n# %s\n\n", stemTitle, normDate, stemTitle)
+		} else {
+			src = fmt.Sprintf("# %s\n\n", stemTitle)
+		}
+	} else {
+		if normDate != "" {
+			src = asterdoc.SetFrontmatterMetadata(src, stemTitle, normDate, "planned")
+		} else if _, _, hasFM := asterdoc.ScanFrontmatter(src); hasFM {
+			src = asterdoc.SetFrontmatterMetadata(src, stemTitle, "", "")
+		}
+	}
+	if err := asterdoc.WriteFileAtomic(targetAbs, []byte(src)); err != nil {
+		return FileEntry{}, err
+	}
+	if folderRel != TemplatesDirName && !strings.HasPrefix(folderRel, TemplatesDirName+"/") {
+		v.Config.LastProjectDir = folderRel
+		_ = v.SaveConfig()
+	}
+	rel := v.RelPath(targetAbs)
+	if v.Events != nil {
+		v.Events.Emit(VaultEvent{Kind: EventCreate, RelPath: rel})
+	}
+	return v.inspectFileEntry(targetAbs, rel, folderRel), nil
+}
+
+// CreateExperiment creates a new `.md` experiment file (default) in folderRel ("" for root),
+// or `.asterml` when title explicitly ends with `.asterml`, with optional template source,
+// placeholder interpolation, and scheduled date, avoiding filename collisions.
 func (v *Vault) CreateExperiment(folderRel, title, dateYMD, templateSource string) (FileEntry, error) {
-	baseTitle := strings.TrimSpace(title)
+	rawTitle := strings.TrimSpace(title)
+	ext := ".md"
+	if strings.HasSuffix(strings.ToLower(rawTitle), ".asterml") {
+		ext = ".asterml"
+		rawTitle = trimNoteExt(rawTitle)
+	} else if strings.HasSuffix(strings.ToLower(rawTitle), ".md") {
+		rawTitle = trimNoteExt(rawTitle)
+	}
+	baseTitle := strings.TrimSpace(rawTitle)
 	if baseTitle == "" {
 		baseTitle = "未命名实验"
 	}
@@ -564,18 +639,24 @@ func (v *Vault) CreateExperiment(folderRel, title, dateYMD, templateSource strin
 	if err := os.MkdirAll(dirAbs, 0o755); err != nil {
 		return FileEntry{}, err
 	}
-	targetAbs := v.uniqueAsterMLPath(dirAbs, SanitizeFileName(baseTitle))
+	targetAbs := v.uniqueNotePath(dirAbs, SanitizeFileName(baseTitle), ext)
 	if strings.TrimSpace(templateSource) == "" {
 		return FileEntry{}, fmt.Errorf("缺少初始实验内容")
 	}
-	src := templateSource
+	now := time.Now()
+	normDate := asterdoc.NormalizeDateYMD(dateYMD)
+	tplDate := normDate
+	if tplDate == "" {
+		tplDate = now.Format("2006-01-02")
+	}
+	src := interpolateTemplateVars(templateSource, baseTitle, tplDate, now.Format("15:04"))
 	// Instantiate template via asterdoc.InstantiateTemplate so module IDs and internal
 	// references are freshly remapped instead of duplicating template IDs.
 	if instantiated, instErr := asterdoc.InstantiateTemplate(src, nil); instErr == nil && strings.TrimSpace(instantiated) != "" {
 		src = instantiated
 	}
-	if norm := asterdoc.NormalizeDateYMD(dateYMD); norm != "" {
-		src = asterdoc.SetFrontmatterMetadata(src, baseTitle, norm, "planned")
+	if normDate != "" {
+		src = asterdoc.SetFrontmatterMetadata(src, baseTitle, normDate, "planned")
 	} else {
 		src = asterdoc.SetFrontmatterMetadata(src, baseTitle, "", "planned")
 	}
@@ -618,7 +699,7 @@ func (v *Vault) DuplicateFile(relPath, targetDateYMD string) (FileEntry, error) 
 	dirAbs := filepath.Dir(abs)
 	ext := filepath.Ext(abs)
 	if !IsNoteFileName("x" + ext) {
-		ext = ".asterml"
+		ext = ".md"
 	}
 	base := strings.TrimSuffix(filepath.Base(abs), filepath.Ext(abs))
 	nextAbs := v.uniqueNotePath(dirAbs, base, ext)
@@ -657,7 +738,7 @@ func (v *Vault) SaveAsTemplate(relPath, templateName string) (FileEntry, error) 
 	}
 	ext := filepath.Ext(abs)
 	if !IsNoteFileName("x" + ext) {
-		ext = ".asterml"
+		ext = ".md"
 	}
 	targetAbs := v.uniqueNotePath(v.TemplatesDir(), SanitizeFileName(base), ext)
 	if err := asterdoc.WriteFileAtomic(targetAbs, []byte(clean)); err != nil {
@@ -957,7 +1038,7 @@ func (v *Vault) uniqueNotePath(dirAbs, baseStem, ext string) string {
 		stem = "未命名实验"
 	}
 	if !IsNoteFileName("x" + ext) {
-		ext = ".asterml"
+		ext = ".md"
 	}
 	cand := filepath.Join(dirAbs, stem+ext)
 	if _, err := os.Stat(cand); os.IsNotExist(err) {

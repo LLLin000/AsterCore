@@ -143,7 +143,7 @@ func TestHomePinsLifecycle_FileRename(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Rename: %v", err)
 	}
-	if newRel != "Biofilm/新实验名.asterml" {
+	if newRel != "Biofilm/新实验名.md" {
 		t.Fatalf("unexpected newRel: %q", newRel)
 	}
 	resolved, err := v.ResolveHomePins(nil)
@@ -186,7 +186,7 @@ func TestHomePinsLifecycle_FileMove(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Move: %v", err)
 	}
-	if movedRel != "Archive/迁移测试.asterml" {
+	if movedRel != "Archive/迁移测试.md" {
 		t.Fatalf("unexpected movedRel: %q", movedRel)
 	}
 	pins, err := v.LoadHomePins()
@@ -264,7 +264,7 @@ func TestHomePinsLifecycle_FolderMoveUpdatesDescendants(t *testing.T) {
 	if byID[pSub.ID].Target != "Dest/ProjRenamed/Sub" {
 		t.Fatalf("subfolder pin mismatch: %+v", byID[pSub.ID])
 	}
-	if byID[pChild.ID].Target != "Dest/ProjRenamed/Sub/深层实验.asterml" {
+	if byID[pChild.ID].Target != "Dest/ProjRenamed/Sub/深层实验.md" {
 		t.Fatalf("descendant file pin mismatch: %+v", byID[pChild.ID])
 	}
 	if byID[pSibling.ID].Target != expSibling.RelPath {

@@ -160,10 +160,10 @@ var (
 	reStandaloneAsterComm   = regexp.MustCompile(`^[ \t]*<!--\s*aster:(step|section)(?:\s+([^>]*?))?\s*-->[ \t]*$`)
 	reStepTaskLine          = regexp.MustCompile(`^[ \t]*[-*+][ \t]+\[([ xX])\][ \t]*(.*)$`)
 	reStepBulletLine        = regexp.MustCompile(`^[ \t]*[-*+][ \t]+(.+)$`)
-	reStepOrderedLine       = regexp.MustCompile(`^[ \t]*\d+[.)][ \t]+(.+)$`)
-	reLeadingStepNumPunct   = regexp.MustCompile(`^(?:\d+(?:\.\d+)*[.、:：)）][ \t]*|[一二三四五六七八九十]+[、.：:][ \t]*|(?:步骤[ \t]*[\d一二三四五六七八九十]+|(?i)step[ \t]*\d+)[.、:：\s]+)`)
-	reLeadingStepNumSpaced  = regexp.MustCompile(`^\d+[ \t]+`)
-	reLeadingUnitAfterNum   = regexp.MustCompile(`(?i)^(?:nm|um|μm|mm|cm|ml|ul|μl|l|mg|ug|μg|g|kg|min|mins|h|hr|hrs|s|sec|secs|d|days?|°c|℃|%|rpm|v|ma|kda|bp|kb|m|mm|μm|nm|x|×|次|倍|孔)(?:[\s/·,，。()（）]|$)`)
+	reStepOrderedLine         = regexp.MustCompile(`^[ \t]*\d+[.)][ \t]+(.+)$`)
+	reLeadingStepKeyword      = regexp.MustCompile(`^(?:步骤[ \t]*[\d一二三四五六七八九十]+|(?i)step[ \t]*\d+)(?:[.、:：)）][ \t]*|[ \t]+)`)
+	reLeadingStepChinese      = regexp.MustCompile(`^(?:[一二三四五六七八九十]+[、.：:][ \t]*|[（(][一二三四五六七八九十]+[）)][ \t]*)`)
+	reLeadingUnitAfterNum     = regexp.MustCompile(`(?i)^(?:nm|um|μm|µm|mm|cm|m|ml|ul|μl|µl|l|mg|ug|μg|µg|ng|pg|g|kg|min|mins|h|hr|hrs|s|sec|secs|d|days?|wk|wks|°c|℃|%|rpm|xg|×g|v|ma|w|hz|khz|pa|kpa|mpa|kda|bp|kb|mm|um|μm|µm|nm|pm|mol|mmol|umol|μmol|µmol|au|od|cfu|pfu|iu|u|x|×)(?:[\s/·,，。()（）\-]|$)|^(?:小时|分钟|分|秒|天|日|周|月|年|微升|毫升|升|微克|毫克|克|千克|摄氏度|度|次|倍|孔|组|皿|管|只|株|代)`)
 )
 
 // ParseHeadingMetaComment locates a trailing `<!-- aster:step ... -->` or
@@ -261,17 +261,150 @@ func applyStepAttrTokens(out *ParsedHeadingStep, attrContent string) {
 }
 
 // LeadingStepNumberPrefixLen returns the byte length of a redundant leading
-// numeric or Chinese numbering prefix such as "1. ", "01 ", "1.1 ", "一、", or "步骤 1："
-// at the start of a step title (preserving scientific quantities like "405 nm 光交联"
-// and preserving the entire title if stripping would leave it empty).
+// numeric or Chinese numbering prefix such as "1. ", "1、", "1) ", "1）", "2.1 ",
+// "01 ", "一、", "Step 1:", or "步骤 1：" at the start of a step title.
+// Scientific quantities and clock times ("48 h 成熟生物膜", "24 小时孵育",
+// "37°C 孵育", "5% 脱脂奶粉", "100 mL PBS", "0.5 mL 裂解液", "09:00 接种")
+// are NEVER treated as step ordinals, and the full title is preserved if
+// stripping would leave it empty.
 func LeadingStepNumberPrefixLen(title string) int {
-	trimmedLen := len(strings.TrimSpace(title))
-	if loc := reLeadingStepNumPunct.FindStringIndex(title); loc != nil && loc[0] == 0 && loc[1] < trimmedLen {
+	if title == "" {
+		return 0
+	}
+	hasRemainder := func(end int) bool {
+		return end > 0 && end < len(title) && strings.TrimSpace(title[end:]) != ""
+	}
+	skipSpaces := func(idx int) int {
+		for idx < len(title) && (title[idx] == ' ' || title[idx] == '\t') {
+			idx++
+		}
+		return idx
+	}
+
+	// 1. Explicit keyword ordinals: "Step 1: ...", "步骤 1：...", "步骤一、..."
+	if loc := reLeadingStepKeyword.FindStringIndex(title); loc != nil && loc[0] == 0 && hasRemainder(loc[1]) {
 		return loc[1]
 	}
-	if loc := reLeadingStepNumSpaced.FindStringIndex(title); loc != nil && loc[0] == 0 && loc[1] < trimmedLen {
-		if !reLeadingUnitAfterNum.MatchString(title[loc[1]:]) {
-			return loc[1]
+
+	// 2. Chinese numeral ordinals: "一、...", "二. ...", "（一）..."
+	if loc := reLeadingStepChinese.FindStringIndex(title); loc != nil && loc[0] == 0 && hasRemainder(loc[1]) {
+		return loc[1]
+	}
+
+	// 3. Arabic numeral ordinals starting at byte 0.
+	if title[0] < '0' || title[0] > '9' {
+		return 0
+	}
+	seg0End := 0
+	for seg0End < len(title) && title[seg0End] >= '0' && title[seg0End] <= '9' {
+		seg0End++
+	}
+	seg0 := title[:seg0End]
+
+	// Scan optional multi-level dotted segments (e.g. "2.1", "1.2.3").
+	numEnd := seg0End
+	dotCount := 0
+	for numEnd < len(title) && title[numEnd] == '.' {
+		dStart := numEnd + 1
+		dEnd := dStart
+		for dEnd < len(title) && title[dEnd] >= '0' && title[dEnd] <= '9' {
+			dEnd++
+		}
+		if dEnd == dStart {
+			break
+		}
+		numEnd = dEnd
+		dotCount++
+	}
+
+	seg0AllZero := true
+	for i := 0; i < len(seg0); i++ {
+		if seg0[i] != '0' {
+			seg0AllZero = false
+			break
+		}
+	}
+	if seg0AllZero {
+		// Reject "0. ...", "0.5 mL ...", "00 ..." (steps are 1-based).
+		return 0
+	}
+
+	rest := title[numEnd:]
+	if rest == "" {
+		return 0
+	}
+
+	// Match explicit trailing ordinal punctuation after single or multi-level numbers:
+	// '.', '、', ')', '）', ':', '：'
+	matchPunct := func() (int, bool) {
+		switch {
+		case rest[0] == '.':
+			// Require whitespace or non-ASCII (e.g. "1. 常规步骤", "1.常规步骤") so filenames like "1.csv" never match.
+			afterDot := numEnd + 1
+			if afterDot < len(title) && (title[afterDot] == ' ' || title[afterDot] == '\t' || title[afterDot] >= 0x80) {
+				end := skipSpaces(afterDot)
+				return end, hasRemainder(end)
+			}
+			return 0, false
+		case strings.HasPrefix(rest, "、"):
+			end := skipSpaces(numEnd + len("、"))
+			return end, hasRemainder(end)
+		case rest[0] == ')':
+			end := skipSpaces(numEnd + 1)
+			return end, hasRemainder(end)
+		case strings.HasPrefix(rest, "）"):
+			end := skipSpaces(numEnd + len("）"))
+			return end, hasRemainder(end)
+		case rest[0] == ':':
+			// Reject clock times like "09:00 接种" where ':' is followed immediately by a digit.
+			afterColon := numEnd + 1
+			if afterColon < len(title) && title[afterColon] >= '0' && title[afterColon] <= '9' {
+				return 0, false
+			}
+			end := skipSpaces(afterColon)
+			return end, hasRemainder(end)
+		case strings.HasPrefix(rest, "："):
+			afterColon := numEnd + len("：")
+			if afterColon < len(title) && title[afterColon] >= '0' && title[afterColon] <= '9' {
+				return 0, false
+			}
+			end := skipSpaces(afterColon)
+			return end, hasRemainder(end)
+		}
+		return 0, false
+	}
+	if end, ok := matchPunct(); ok {
+		return end
+	}
+
+	// Multi-level dotted ordinal followed by whitespace (e.g. "2.1 子步骤", "1.2.3 详述"),
+	// rejecting decimals followed by scientific units (e.g. "1.5 h 孵育", "2.5 mL PBS").
+	if dotCount >= 1 && (rest[0] == ' ' || rest[0] == '\t') {
+		end := skipSpaces(numEnd)
+		if hasRemainder(end) && !reLeadingUnitAfterNum.MatchString(title[end:]) {
+			return end
+		}
+		return 0
+	}
+
+	// Zero-padded 2-digit legacy step labels ("01 配制前驱液", "02-孵育", "01·洗膜"),
+	// strictly rejecting non-zero-padded bare numbers ("48 h 成熟生物膜", "24 小时", "100 mL").
+	if dotCount == 0 && len(seg0) == 2 && seg0[0] == '0' && seg0[1] >= '1' && seg0[1] <= '9' {
+		var end int
+		switch {
+		case rest[0] == ' ' || rest[0] == '\t':
+			end = skipSpaces(numEnd)
+		case rest[0] == '-':
+			end = skipSpaces(numEnd + 1)
+		case strings.HasPrefix(rest, "·"):
+			end = skipSpaces(numEnd + len("·"))
+		case strings.HasPrefix(rest, "—"):
+			end = skipSpaces(numEnd + len("—"))
+		default:
+			return 0
+		}
+		if hasRemainder(end) && !reLeadingUnitAfterNum.MatchString(title[end:]) {
+			return end
 		}
 	}
 	return 0
