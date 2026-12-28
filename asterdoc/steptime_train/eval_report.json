@@ -1,0 +1,408 @@
+{
+  "model_version": "step-time-kb-v1.0.0",
+  "seed": 20261228,
+  "train_seconds": 14.95,
+  "architecture": "directional_anchor_tiny_mlp_h32_residual_dense_skip_int8",
+  "weight_bytes": 67520,
+  "weight_kb": 65.94,
+  "calibration": {
+    "T_role": 0.8,
+    "T_anchor": 0.4,
+    "abstain_thresh": 0.52,
+    "held_out_role_ece": 0.0289,
+    "blind_role_ece": 0.0327
+  },
+  "splits": {
+    "train_mentions": 1481,
+    "val_mentions": 187,
+    "held_out_test_mentions": 521,
+    "unseen_blind_mentions": 79
+  },
+  "ablation": {
+    "1_rule_baseline": {
+      "held_out_role": {
+        "count": 521,
+        "accuracy": 0.8925,
+        "macro_f1": 0.8582,
+        "per_class": {
+          "hands_on": {
+            "precision": 1.0,
+            "recall": 0.3913,
+            "f1": 0.5625,
+            "support": 92
+          },
+          "wait": {
+            "precision": 0.7705,
+            "recall": 1.0,
+            "f1": 0.8704,
+            "support": 188
+          },
+          "cycle": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 33
+          },
+          "ignore": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 208
+          }
+        }
+      },
+      "held_out_anchor": {
+        "count": 521,
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "per_class": {
+          "step_duration": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 273
+          },
+          "overnight_wait": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 40
+          },
+          "followup_offset": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 74
+          },
+          "noise": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 134
+          }
+        }
+      },
+      "held_out_ignore_fp": 0.0,
+      "blind_role": {
+        "count": 79,
+        "accuracy": 0.8228,
+        "macro_f1": 0.7618,
+        "per_class": {
+          "hands_on": {
+            "precision": 1.0,
+            "recall": 0.125,
+            "f1": 0.2222,
+            "support": 16
+          },
+          "wait": {
+            "precision": 0.7021,
+            "recall": 1.0,
+            "f1": 0.825,
+            "support": 33
+          },
+          "cycle": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 5
+          },
+          "ignore": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 25
+          }
+        }
+      },
+      "blind_anchor": {
+        "count": 79,
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "per_class": {
+          "step_duration": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 50
+          },
+          "overnight_wait": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 4
+          },
+          "followup_offset": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 6
+          },
+          "noise": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 19
+          }
+        }
+      },
+      "blind_ignore_fp": 0.0
+    },
+    "2_linear_kb": {
+      "held_out_role": {
+        "count": 521,
+        "accuracy": 0.9789,
+        "macro_f1": 0.9845,
+        "per_class": {
+          "hands_on": {
+            "precision": 0.9787,
+            "recall": 1.0,
+            "f1": 0.9892,
+            "support": 92
+          },
+          "wait": {
+            "precision": 1.0,
+            "recall": 0.9415,
+            "f1": 0.9699,
+            "support": 188
+          },
+          "cycle": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 33
+          },
+          "ignore": {
+            "precision": 0.9585,
+            "recall": 1.0,
+            "f1": 0.9788,
+            "support": 208
+          }
+        }
+      },
+      "held_out_anchor": {
+        "count": 521,
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "per_class": {
+          "step_duration": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 273
+          },
+          "overnight_wait": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 40
+          },
+          "followup_offset": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 74
+          },
+          "noise": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 134
+          }
+        }
+      },
+      "held_out_ignore_fp": 0.0,
+      "blind_role": {
+        "count": 79,
+        "accuracy": 0.9873,
+        "macro_f1": 0.9912,
+        "per_class": {
+          "hands_on": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 16
+          },
+          "wait": {
+            "precision": 0.9706,
+            "recall": 1.0,
+            "f1": 0.9851,
+            "support": 33
+          },
+          "cycle": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 5
+          },
+          "ignore": {
+            "precision": 1.0,
+            "recall": 0.96,
+            "f1": 0.9796,
+            "support": 25
+          }
+        }
+      },
+      "blind_anchor": {
+        "count": 79,
+        "accuracy": 0.9873,
+        "macro_f1": 0.9908,
+        "per_class": {
+          "step_duration": {
+            "precision": 0.9804,
+            "recall": 1.0,
+            "f1": 0.9901,
+            "support": 50
+          },
+          "overnight_wait": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 4
+          },
+          "followup_offset": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 6
+          },
+          "noise": {
+            "precision": 1.0,
+            "recall": 0.9474,
+            "f1": 0.973,
+            "support": 19
+          }
+        }
+      },
+      "blind_ignore_fp": 0.04
+    },
+    "3_ours_tiny_mlp_int8": {
+      "held_out_role": {
+        "count": 521,
+        "accuracy": 0.9942,
+        "macro_f1": 0.9962,
+        "per_class": {
+          "hands_on": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 92
+          },
+          "wait": {
+            "precision": 1.0,
+            "recall": 0.984,
+            "f1": 0.992,
+            "support": 188
+          },
+          "cycle": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 33
+          },
+          "ignore": {
+            "precision": 0.9858,
+            "recall": 1.0,
+            "f1": 0.9928,
+            "support": 208
+          }
+        }
+      },
+      "held_out_anchor": {
+        "count": 521,
+        "accuracy": 0.9942,
+        "macro_f1": 0.9959,
+        "per_class": {
+          "step_duration": {
+            "precision": 1.0,
+            "recall": 0.989,
+            "f1": 0.9945,
+            "support": 273
+          },
+          "overnight_wait": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 40
+          },
+          "followup_offset": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 74
+          },
+          "noise": {
+            "precision": 0.9781,
+            "recall": 1.0,
+            "f1": 0.9889,
+            "support": 134
+          }
+        }
+      },
+      "held_out_ignore_fp": 0.0,
+      "blind_role": {
+        "count": 79,
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "per_class": {
+          "hands_on": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 16
+          },
+          "wait": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 33
+          },
+          "cycle": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 5
+          },
+          "ignore": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 25
+          }
+        }
+      },
+      "blind_anchor": {
+        "count": 79,
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "per_class": {
+          "step_duration": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 50
+          },
+          "overnight_wait": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 4
+          },
+          "followup_offset": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 6
+          },
+          "noise": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 19
+          }
+        }
+      },
+      "blind_ignore_fp": 0.0,
+      "blind_errors": []
+    }
+  }
+}
