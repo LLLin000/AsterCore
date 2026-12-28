@@ -73,31 +73,41 @@ type StepNode struct {
 	OpenTagEnd     int         `json:"openTagEnd,omitempty"`
 	CloseTagStart  int         `json:"closeTagStart,omitempty"`
 	CloseTagEnd    int         `json:"closeTagEnd,omitempty"`
-	DateYMD        string      `json:"dateYMD,omitempty"`
-	Duration       string      `json:"duration,omitempty"`
-	DurationMin    int         `json:"durationMin,omitempty"`
-	HasDuration    bool        `json:"hasDuration,omitempty"`
-	Mode           ActionKind  `json:"mode,omitempty"`
-	DayInherited   bool        `json:"dayInherited,omitempty"`
-	Optional       bool        `json:"optional,omitempty"`
-	ActionKind     ActionKind  `json:"actionKind,omitempty"`
-	Status         StepStatus  `json:"status,omitempty"`
-	FixedTimeHHMM  string      `json:"fixedTimeHHMM,omitempty"`
-	RelativeAfter  string      `json:"relativeAfter,omitempty"`
-	WindowSpec     string      `json:"windowSpec,omitempty"`
-	DayOffset      *int        `json:"dayOffset,omitempty"`
-	Line           int         `json:"line"`      // 1-based line number
-	LineStart      int         `json:"lineStart"` // Exact byte start of tag/heading/fence
-	LineEnd        int         `json:"lineEnd"`   // Exact byte end of opening tag/heading line
-	ScopeEnd       int         `json:"scopeEnd"`  // Exact byte end of this step's owned scope
-	OwnChecksDone  int         `json:"ownChecksDone"`
-	OwnChecksTotal int         `json:"ownChecksTotal"`
-	ChecksDone     int         `json:"checksDone"`  // Own + rolled-up descendants
-	ChecksTotal    int         `json:"checksTotal"` // Own + rolled-up descendants
-	RunningTimers  int         `json:"runningTimers"`
-	OwnedModuleIDs []string    `json:"ownedModuleIds,omitempty"`
-	Items          []StepItem  `json:"items,omitempty"`
-	Children       []*StepNode `json:"children,omitempty"`
+	DateYMD            string                `json:"dateYMD,omitempty"`
+	Duration           string                `json:"duration,omitempty"`
+	DurationMin        int                   `json:"durationMin,omitempty"`
+	DurationSec        int                   `json:"durationSec,omitempty"`
+	HasDuration        bool                  `json:"hasDuration,omitempty"`
+	ExplicitDuration   bool                  `json:"explicitDuration,omitempty"`
+	ExplicitMode       bool                  `json:"explicitMode,omitempty"`
+	DurationInferred   bool                  `json:"durationInferred,omitempty"`
+	ModeInferred       bool                  `json:"modeInferred,omitempty"`
+	InferredHandsOnSec int                   `json:"inferredHandsOnSec,omitempty"`
+	InferredWaitSec    int                   `json:"inferredWaitSec,omitempty"`
+	InferredOvernight  bool                  `json:"inferredOvernight,omitempty"`
+	InferredFollowup   string                `json:"inferredFollowup,omitempty"`
+	InferredSegments   []InferredTimeSegment `json:"inferredSegments,omitempty"`
+	Mode               ActionKind            `json:"mode,omitempty"`
+	DayInherited       bool                  `json:"dayInherited,omitempty"`
+	Optional           bool                  `json:"optional,omitempty"`
+	ActionKind         ActionKind            `json:"actionKind,omitempty"`
+	Status             StepStatus            `json:"status,omitempty"`
+	FixedTimeHHMM      string                `json:"fixedTimeHHMM,omitempty"`
+	RelativeAfter      string                `json:"relativeAfter,omitempty"`
+	WindowSpec         string                `json:"windowSpec,omitempty"`
+	DayOffset          *int                  `json:"dayOffset,omitempty"`
+	Line               int                   `json:"line"`      // 1-based line number
+	LineStart          int                   `json:"lineStart"` // Exact byte start of tag/heading/fence
+	LineEnd            int                   `json:"lineEnd"`   // Exact byte end of opening tag/heading line
+	ScopeEnd           int                   `json:"scopeEnd"`  // Exact byte end of this step's owned scope
+	OwnChecksDone      int                   `json:"ownChecksDone"`
+	OwnChecksTotal     int                   `json:"ownChecksTotal"`
+	ChecksDone         int                   `json:"checksDone"`  // Own + rolled-up descendants
+	ChecksTotal        int                   `json:"checksTotal"` // Own + rolled-up descendants
+	RunningTimers      int                   `json:"runningTimers"`
+	OwnedModuleIDs     []string              `json:"ownedModuleIds,omitempty"`
+	Items              []StepItem            `json:"items,omitempty"`
+	Children           []*StepNode           `json:"children,omitempty"`
 }
 
 // StepTree is the parsed hierarchical step projection for a `.md` document.
@@ -1116,39 +1126,42 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 				title = firstNonEmpty(parsed.ID, "步骤 "+num)
 			}
 			nd := &StepNode{
-				ID:            id,
-				Anchor:        parsed.Anchor,
-				Title:         title,
-				Number:        num,
-				Level:         1,
-				Depth:         0,
-				SourceKind:    "step_tag",
-				HeadingSyntax: "step_tag",
-				RoleProb:      1.0,
-				IsStepTag:     true,
-				OpenTagStart:  off,
-				OpenTagEnd:    off + openEndRel,
-				CloseTagStart: off + closeStartRel,
-				CloseTagEnd:   off + len(lineText),
-				DateYMD:       parsed.DateYMD,
-				Duration:      parsed.Duration,
-				DurationMin:   parsed.DurationMin,
-				HasDuration:   parsed.HasDuration,
-				Mode:          parsed.Mode,
-				DayInherited:  dayInherited,
-				Optional:      parsed.Optional,
-				ActionKind:    parsed.Mode,
-				Status:        parsed.Status,
-				FixedTimeHHMM: parsed.FixedTimeHHMM,
-				RelativeAfter: parsed.RelativeAfter,
-				WindowSpec:    parsed.WindowSpec,
-				DayOffset:     dayOff,
-				Line:          lineNum,
-				LineStart:     off,
-				LineEnd:       off + openEndRel,
-				ScopeEnd:      lineEnd,
+				ID:               id,
+				Anchor:           parsed.Anchor,
+				Title:            title,
+				Number:           num,
+				Level:            1,
+				Depth:            0,
+				SourceKind:       "step_tag",
+				HeadingSyntax:    "step_tag",
+				RoleProb:         1.0,
+				IsStepTag:        true,
+				OpenTagStart:     off,
+				OpenTagEnd:       off + openEndRel,
+				CloseTagStart:    off + closeStartRel,
+				CloseTagEnd:      off + len(lineText),
+				DateYMD:          parsed.DateYMD,
+				Duration:         parsed.Duration,
+				DurationMin:      parsed.DurationMin,
+				HasDuration:      parsed.HasDuration,
+				ExplicitDuration: parsed.HasDuration,
+				ExplicitMode:     parsed.HasExplicitMode,
+				Mode:             parsed.Mode,
+				DayInherited:     dayInherited,
+				Optional:         parsed.Optional,
+				ActionKind:       parsed.Mode,
+				Status:           parsed.Status,
+				FixedTimeHHMM:    parsed.FixedTimeHHMM,
+				RelativeAfter:    parsed.RelativeAfter,
+				WindowSpec:       parsed.WindowSpec,
+				DayOffset:        dayOff,
+				Line:             lineNum,
+				LineStart:        off,
+				LineEnd:          off + openEndRel,
+				ScopeEnd:         lineEnd,
 			}
 			collectStepLineItem(nd, inner, lineNum, off+openEndRel)
+			applyStepProseTiming(nd, parsed, []StepProseLine{{Text: inner, LineKind: ClassifyStepLineKind(inner)}})
 			tree.Roots = append(tree.Roots, nd)
 			tree.Flat = append(tree.Flat, nd)
 			tree.ByID[nd.ID] = nd
@@ -1212,46 +1225,49 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 				id := allocID(firstNonEmpty(parsed.ID, parsed.Anchor), "step-"+num)
 
 				nd := &StepNode{
-					ID:            id,
-					Anchor:        parsed.Anchor,
-					Number:        num,
-					Level:         1,
-					Depth:         0,
-					SourceKind:    "step_tag",
-					HeadingSyntax: "step_tag",
-					RoleProb:      1.0,
-					IsStepTag:     true,
-					OpenTagStart:  off,
-					OpenTagEnd:    off + len(lineText),
-					CloseTagStart: closeStartOff,
-					CloseTagEnd:   closeStartOff + closeLineTextLen,
-					DateYMD:       parsed.DateYMD,
-					Duration:      parsed.Duration,
-					DurationMin:   parsed.DurationMin,
-					HasDuration:   parsed.HasDuration,
-					Mode:          parsed.Mode,
-					DayInherited:  dayInherited,
-					Optional:      parsed.Optional,
-					ActionKind:    parsed.Mode,
-					Status:        parsed.Status,
-					FixedTimeHHMM: parsed.FixedTimeHHMM,
-					RelativeAfter: parsed.RelativeAfter,
-					WindowSpec:    parsed.WindowSpec,
-					DayOffset:     dayOff,
-					Line:          lineNum,
-					LineStart:     off,
-					LineEnd:       off + len(lineText),
-					ScopeEnd:      closeLineEndOff,
+					ID:               id,
+					Anchor:           parsed.Anchor,
+					Number:           num,
+					Level:            1,
+					Depth:            0,
+					SourceKind:       "step_tag",
+					HeadingSyntax:    "step_tag",
+					RoleProb:         1.0,
+					IsStepTag:        true,
+					OpenTagStart:     off,
+					OpenTagEnd:       off + len(lineText),
+					CloseTagStart:    closeStartOff,
+					CloseTagEnd:      closeStartOff + closeLineTextLen,
+					DateYMD:          parsed.DateYMD,
+					Duration:         parsed.Duration,
+					DurationMin:      parsed.DurationMin,
+					HasDuration:      parsed.HasDuration,
+					ExplicitDuration: parsed.HasDuration,
+					ExplicitMode:     parsed.HasExplicitMode,
+					Mode:             parsed.Mode,
+					DayInherited:     dayInherited,
+					Optional:         parsed.Optional,
+					ActionKind:       parsed.Mode,
+					Status:           parsed.Status,
+					FixedTimeHHMM:    parsed.FixedTimeHHMM,
+					RelativeAfter:    parsed.RelativeAfter,
+					WindowSpec:       parsed.WindowSpec,
+					DayOffset:        dayOff,
+					Line:             lineNum,
+					LineStart:        off,
+					LineEnd:          off + len(lineText),
+					ScopeEnd:         closeLineEndOff,
 				}
 
 				// Extract title (first #..#### heading, else #..###### heading, else first plain text line)
-				// and collect checklists / action lists inside <step>...</step> while respecting code fences.
+				// and collect checklists / action lists / prose lines inside <step>...</step> while respecting code fences.
 				var headingTitle, deepHeadingTitle, fallbackTitle string
 				headingLvl := 0
 				inInnerFence := false
 				innerTicks := 0
 				innerOff := lineEnd
 				innerLineNo := lineNum + 1
+				var proseLines []StepProseLine
 				for j := lineIdx + 1; j < closeIdx; j++ {
 					jRaw := lines[j]
 					jText := strings.TrimRight(jRaw, "\r\n")
@@ -1263,6 +1279,12 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 							innerOff += len(jRaw)
 							innerLineNo++
 							continue
+						}
+						if jTrim != "" {
+							proseLines = append(proseLines, StepProseLine{
+								Text:     jText,
+								LineKind: ClassifyStepLineKind(jText),
+							})
 						}
 						if pm := rePlainHeadingLine.FindStringSubmatch(jText); pm != nil {
 							lvl := len(pm[1])
@@ -1295,6 +1317,7 @@ func ParseStepTreeExcludingLine(source string, doc *Document, activeByteOffset i
 				if headingLvl > 0 {
 					nd.Level = headingLvl
 				}
+				applyStepProseTiming(nd, parsed, proseLines)
 				tree.Roots = append(tree.Roots, nd)
 				tree.Flat = append(tree.Flat, nd)
 				tree.ByID[nd.ID] = nd

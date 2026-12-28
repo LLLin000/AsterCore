@@ -58,18 +58,24 @@ type ScheduledStep struct {
 	DayInherited     bool               `json:"dayInherited,omitempty"`
 	DateYMD          string             `json:"dateYMD,omitempty"`
 	AtHHMM           string             `json:"atHHMM,omitempty"`
-	HasDuration      bool               `json:"hasDuration,omitempty"`
-	DurationMin      int                `json:"durationMin,omitempty"`
-	DurationSec      int                `json:"durationSec,omitempty"`
-	HandsOnSec       int                `json:"handsOnSec,omitempty"`
-	DependsOnAnchor  string             `json:"dependsOnAnchor,omitempty"`
-	DependsOnParam   string             `json:"dependsOnParam,omitempty"`
-	ChecksDone       int                `json:"checksDone"`
-	ChecksTotal      int                `json:"checksTotal"`
-	HasRunningTimer  bool               `json:"hasRunningTimer,omitempty"`
-	RunningTimerID   string             `json:"runningTimerId,omitempty"`
-	CyclicDependency bool               `json:"cyclicDependency,omitempty"`
-	Observations     []StepObservation  `json:"observations,omitempty"`
+	HasDuration      bool                  `json:"hasDuration,omitempty"`
+	DurationMin      int                   `json:"durationMin,omitempty"`
+	DurationSec      int                   `json:"durationSec,omitempty"`
+	DurationInferred bool                  `json:"durationInferred,omitempty"`
+	ModeInferred     bool                  `json:"modeInferred,omitempty"`
+	HandsOnSec       int                   `json:"handsOnSec,omitempty"`
+	WaitSec          int                   `json:"waitSec,omitempty"`
+	Overnight        bool                  `json:"overnight,omitempty"`
+	FollowupHint     string                `json:"followupHint,omitempty"`
+	Segments         []InferredTimeSegment `json:"segments,omitempty"`
+	DependsOnAnchor  string                `json:"dependsOnAnchor,omitempty"`
+	DependsOnParam   string                `json:"dependsOnParam,omitempty"`
+	ChecksDone       int                   `json:"checksDone"`
+	ChecksTotal      int                   `json:"checksTotal"`
+	HasRunningTimer  bool                  `json:"hasRunningTimer,omitempty"`
+	RunningTimerID   string                `json:"runningTimerId,omitempty"`
+	CyclicDependency bool                  `json:"cyclicDependency,omitempty"`
+	Observations     []StepObservation     `json:"observations,omitempty"`
 }
 
 // ScheduleProjection is the complete reactive schedule & execution summary for one `.md` document.
@@ -86,6 +92,7 @@ type ScheduleProjection struct {
 	ActualStart          time.Time         `json:"actualStart,omitempty"`
 	HasExplicitStartTime bool              `json:"hasExplicitStartTime,omitempty"`
 	HandsOnSec           int               `json:"handsOnSec"`
+	WaitSec              int               `json:"waitSec,omitempty"`
 	TotalSpanSec         int               `json:"totalSpanSec"`
 	Steps                []ScheduledStep   `json:"steps,omitempty"`
 	ActiveTimers         []ProjectedTimer  `json:"activeTimers,omitempty"`
@@ -472,22 +479,37 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 			}
 		}
 
-		// Explicit duration & critical scientific rule: wait steps NEVER contribute to HandsOnSec!
+		// Explicit & prose-inferred duration; critical scientific rule: wait steps NEVER contribute to HandsOnSec!
 		hasDuration := false
 		durationMin := 0
+		waitSum := 0
 		if sn.IsStepTag {
 			if sn.HasDuration {
-				if dur, ok := ParseDurationString(sn.Duration); ok && dur > 0 {
-					tagDurSec := int(math.Round(dur.Seconds()))
+				tagDurSec := sn.DurationSec
+				if tagDurSec <= 0 {
+					if dur, ok := ParseDurationString(sn.Duration); ok && dur > 0 {
+						tagDurSec = int(math.Round(dur.Seconds()))
+					}
+				}
+				if tagDurSec > 0 {
 					hasDuration = true
 					durationMin = sn.DurationMin
+					if durationMin <= 0 {
+						durationMin = max(1, int(math.Round(float64(tagDurSec)/60.0)))
+					}
 					stepDurationSec = tagDurSec
-					if ak == ActionWait {
+					if sn.DurationInferred && !sn.ExplicitMode && (sn.InferredHandsOnSec > 0 || sn.InferredWaitSec > 0) {
+						handsOnSum = sn.InferredHandsOnSec
+						waitSum = sn.InferredWaitSec
+					} else if ak == ActionWait {
 						handsOnSum = 0
+						waitSum = tagDurSec
 					} else {
 						handsOnSum = tagDurSec
+						waitSum = 0
 					}
 					proj.HandsOnSec += handsOnSum - timerBudgetHandsOn
+					proj.WaitSec += waitSum
 					proj.TotalSpanSec += stepDurationSec - timerBudgetSpan
 				}
 			} else {
@@ -500,6 +522,10 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 				if stepDurationSec > 0 {
 					hasDuration = true
 					durationMin = int(math.Round(float64(stepDurationSec) / 60.0))
+					if ak == ActionWait {
+						waitSum = stepDurationSec
+						proj.WaitSec += waitSum
+					}
 				}
 			}
 		} else {
@@ -509,6 +535,10 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 			if stepDurationSec > 0 {
 				hasDuration = true
 				durationMin = int(math.Round(float64(stepDurationSec) / 60.0))
+				if ak == ActionWait {
+					waitSum = stepDurationSec
+					proj.WaitSec += waitSum
+				}
 			}
 		}
 
@@ -727,32 +757,38 @@ func projectScheduleWithBase(doc *Document, graph *SciGraph, proj ScheduleProjec
 		}
 
 		proj.Steps = append(proj.Steps, ScheduledStep{
-			StepID:          sn.ID,
-			Number:          sn.Number,
-			Title:           sn.Title,
-			Anchor:          sn.Anchor,
-			ActionKind:      ak,
-			TimeConstraint:  tc,
-			Status:          stStatus,
-			PlannedAt:       plannedAt,
-			WindowEnd:       windowEnd,
-			ActualAt:        stepActual,
-			CompletedAt:     stepCompletedAt,
-			DayOffset:       sn.DayOffset,
-			DayInherited:    sn.DayInherited,
-			DateYMD:         stepDateYMD,
-			AtHHMM:          stepAtHHMM,
-			HasDuration:     hasDuration,
-			DurationMin:     durationMin,
-			DurationSec:     stepDurationSec,
-			HandsOnSec:      handsOnSum,
-			DependsOnAnchor: depAnchor,
-			DependsOnParam:  depParam,
-			ChecksDone:      sn.ChecksDone,
-			ChecksTotal:     sn.ChecksTotal,
-			HasRunningTimer: hasRunningTimer,
-			RunningTimerID:  runningTimerID,
-			Observations:    obs,
+			StepID:           sn.ID,
+			Number:           sn.Number,
+			Title:            sn.Title,
+			Anchor:           sn.Anchor,
+			ActionKind:       ak,
+			TimeConstraint:   tc,
+			Status:           stStatus,
+			PlannedAt:        plannedAt,
+			WindowEnd:        windowEnd,
+			ActualAt:         stepActual,
+			CompletedAt:      stepCompletedAt,
+			DayOffset:        sn.DayOffset,
+			DayInherited:     sn.DayInherited,
+			DateYMD:          stepDateYMD,
+			AtHHMM:           stepAtHHMM,
+			HasDuration:      hasDuration,
+			DurationMin:      durationMin,
+			DurationSec:      stepDurationSec,
+			DurationInferred: sn.DurationInferred,
+			ModeInferred:     sn.ModeInferred,
+			HandsOnSec:       handsOnSum,
+			WaitSec:          waitSum,
+			Overnight:        sn.InferredOvernight,
+			FollowupHint:     sn.InferredFollowup,
+			Segments:         sn.InferredSegments,
+			DependsOnAnchor:  depAnchor,
+			DependsOnParam:   depParam,
+			ChecksDone:       sn.ChecksDone,
+			ChecksTotal:      sn.ChecksTotal,
+			HasRunningTimer:  hasRunningTimer,
+			RunningTimerID:   runningTimerID,
+			Observations:     obs,
 		})
 	}
 
