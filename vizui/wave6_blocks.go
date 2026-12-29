@@ -344,19 +344,29 @@ func RenderRandomizationContent(tok tokens.Tokens, st *RandomizationState, mobil
 				wave1StatusBadge(tok, "已审计解盲 ✓", "success")
 			}
 		})
-		if st.Model.Blinded && !st.ReadOnly && (st.OnUnblind != nil || st.OnUnblindAudit != nil) {
+	})
+
+	ui.Show(func() bool {
+		_ = st.Rev.Get()
+		return st.Model.Blinded && !st.ReadOnly && (st.OnUnblind != nil || st.OnUnblindAudit != nil)
+	}, func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				wave1CompactInput("rnd-unblind-actor:"+st.ID, st.UnblindActor, "操作人", float32(tok.Spacing48)*2, tok, nil)
-				wave1CompactInput("rnd-unblind-reason:"+st.ID, st.UnblindReason, "解盲原因（必填）", float32(tok.Spacing48)*3, tok, func(v string) {
-					if strings.TrimSpace(v) != "" && st.UnblindErr.Peek() != "" {
-						st.UnblindErr.Set("")
-					}
+				wave1CompactInputWith("rnd-unblind-actor:"+st.ID, st.UnblindActor, "操作人", float32(tok.Spacing48)*2, tok, wave1InputOpts{
+					OnCommit: func(string) { trimDraftOnCommit(st.UnblindActor) },
+				})
+				wave1CompactInputWith("rnd-unblind-reason:"+st.ID, st.UnblindReason, "解盲原因（必填）", float32(tok.Spacing48)*3, tok, wave1InputOpts{
+					OnChange: func(v string) {
+						if strings.TrimSpace(v) != "" && st.UnblindErr.Peek() != "" {
+							st.UnblindErr.Set("")
+						}
+					},
+					OnCommit: func(string) { trimDraftOnCommit(st.UnblindReason) },
 				})
 				wave1PillKey(tok, "rnd-unblind:"+st.ID, "解盲", false, func() {
 					reason := strings.TrimSpace(st.UnblindReason.Peek())
 					if reason == "" {
 						st.UnblindErr.Set("解盲必须填写审计原因")
-						bumpRev(st.Rev)
 						return
 					}
 					actor := strings.TrimSpace(st.UnblindActor.Peek())
@@ -374,7 +384,6 @@ func RenderRandomizationContent(tok tokens.Tokens, st *RandomizationState, mobil
 					}
 					if err := asterdoc.UnblindRandomization(&st.Model, actor, reason, time.Now().UTC().Format(time.RFC3339)); err != nil {
 						st.UnblindErr.Set(err.Error())
-						bumpRev(st.Rev)
 						return
 					}
 					if st.OnUnblind != nil {
@@ -386,10 +395,15 @@ func RenderRandomizationContent(tok tokens.Tokens, st *RandomizationState, mobil
 					}
 				})
 			})
-			if st.UnblindErr.Peek() != "" {
-				wave1StatusBadge(tok, st.UnblindErr.Peek(), "danger")
-			}
-		}
+			ui.Dynamic(func() {
+				if errMsg := st.UnblindErr.Get(); errMsg != "" {
+					wave1StatusBadge(tok, errMsg, "danger")
+				}
+			})
+		})
+	})
+
+	wave1Show(st.Rev, func() {
 		if len(st.Model.UnblindAudit) > 0 {
 			latest := st.Model.UnblindAudit[len(st.Model.UnblindAudit)-1]
 			actor := latest.Operator

@@ -210,7 +210,7 @@ func RenderProportionalTimelineContent(tok tokens.Tokens, st *ProportionalTimeli
 				ui.Spacer()
 				extra := ""
 				if len(m.CrossDayMarks) > 0 {
-					extra = " · 含跨天孵育"
+					extra = " · 含跨天等待"
 				}
 				ui.Text(fmt.Sprintf("总耗时 %s%s", asterdoc.FormatCompactMin(m.TotalSpanMin), extra)).Style(
 					s.FontSize(float32(tok.TextData)),
@@ -256,7 +256,7 @@ func RenderProportionalTimelineContent(tok tokens.Tokens, st *ProportionalTimeli
 			}
 			geo.RatioBar(tok, []geo.RatioSegment{
 				{Fraction: float32(m.HandsOnMin / totalHW), Color: mid, Label: "手操作"},
-				{Fraction: float32(m.WaitMin / totalHW), Color: waitCol, Label: "等待/孵育"},
+				{Fraction: float32(m.WaitMin / totalHW), Color: waitCol, Label: "等待"},
 			}, geo.WithRatioHeight(float32(tok.Spacing8)*0.75), geo.WithRatioLabel("手操作与等待占比"))
 		}
 		renderProportionalTimelineCanvas(tok, st, mobile)
@@ -273,7 +273,7 @@ func RenderProportionalTimelineContent(tok tokens.Tokens, st *ProportionalTimeli
 				akText := "手操作"
 				akTone := "accent"
 				if interval.ActionKind == "wait" {
-					akText = "等待/孵育"
+					akText = "等待"
 					akTone = "neutral"
 				}
 				actualText := ""

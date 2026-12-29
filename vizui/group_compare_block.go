@@ -84,6 +84,33 @@ func RenderGroupCompareContent(tok tokens.Tokens, st *GroupCompareState, mobile 
 		return
 	}
 	rev := st.ensureRev()
+	submitUnblind := func() {
+		reason := strings.TrimSpace(st.UnblindReason.Peek())
+		if reason == "" {
+			st.UnblindErr.Set("解盲必须填写审计原因 (Reason)")
+			return
+		}
+		actor := strings.TrimSpace(st.UnblindActor.Peek())
+		if actor == "" {
+			actor = defaultAuditActor()
+		}
+		st.UnblindErr.Set("")
+		if st.OnUnblindAudit != nil {
+			st.OnUnblindAudit(actor, reason)
+			st.touch(true)
+			return
+		}
+		if st.OnUnblind != nil {
+			st.OnUnblind()
+			return
+		}
+		if err := asterdoc.UnblindGroupCompare(&st.Model, actor, reason, time.Now().UTC().Format(time.RFC3339)); err != nil {
+			st.UnblindErr.Set(err.Error())
+			return
+		}
+		st.touch(true)
+	}
+
 	wave1Show(rev, func() {
 		eval := asterdoc.EvaluateGroupCompare(st.Model)
 
@@ -137,47 +164,40 @@ func RenderGroupCompareContent(tok tokens.Tokens, st *GroupCompareState, mobile 
 						st.touch(true)
 					})
 				}
-				if st.Model.Blinded {
-					wave1CompactInput("gc-unblind-actor:"+st.ID, st.UnblindActor, "操作人", float32(tok.Spacing48)*2, tok, nil)
-					wave1CompactInput("gc-unblind-reason:"+st.ID, st.UnblindReason, "解盲原因（必填）", float32(tok.Spacing48)*3, tok, func(v string) {
+			})
+		}
+	})
+
+	// Keep unblind inputs outside wave1Show(rev) so test-kind switches or validation updates never unmount focused inputs.
+	ui.Show(func() bool {
+		_ = rev.Get()
+		return !st.ReadOnly && st.Model.Blinded
+	}, func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				wave1CompactInputWith("gc-unblind-actor:"+st.ID, st.UnblindActor, "操作人", float32(tok.Spacing48)*2, tok, wave1InputOpts{
+					OnCommit: func(string) { trimDraftOnCommit(st.UnblindActor) },
+				})
+				wave1CompactInputWith("gc-unblind-reason:"+st.ID, st.UnblindReason, "解盲原因（必填）", float32(tok.Spacing48)*3, tok, wave1InputOpts{
+					OnChange: func(v string) {
 						if strings.TrimSpace(v) != "" && st.UnblindErr.Peek() != "" {
 							st.UnblindErr.Set("")
 						}
-					})
-					wave1PillKey(tok, "gc-unblind:"+st.ID, "记录原因并解盲", false, func() {
-						reason := strings.TrimSpace(st.UnblindReason.Peek())
-						if reason == "" {
-							st.UnblindErr.Set("解盲必须填写审计原因 (Reason)")
-							bumpRev(rev)
-							return
-						}
-						actor := strings.TrimSpace(st.UnblindActor.Peek())
-						if actor == "" {
-							actor = defaultAuditActor()
-						}
-						st.UnblindErr.Set("")
-						if st.OnUnblindAudit != nil {
-							st.OnUnblindAudit(actor, reason)
-							st.touch(true)
-							return
-						}
-						if st.OnUnblind != nil {
-							st.OnUnblind()
-							return
-						}
-						if err := asterdoc.UnblindGroupCompare(&st.Model, actor, reason, time.Now().UTC().Format(time.RFC3339)); err != nil {
-							st.UnblindErr.Set(err.Error())
-							bumpRev(rev)
-							return
-						}
-						st.touch(true)
-					})
+					},
+					OnCommit: func(string) { trimDraftOnCommit(st.UnblindReason) },
+				})
+				wave1PillKey(tok, "gc-unblind:"+st.ID, "记录原因并解盲", false, submitUnblind)
+			})
+			ui.Dynamic(func() {
+				if errMsg := st.UnblindErr.Get(); errMsg != "" {
+					wave1StatusBadge(tok, errMsg, "danger")
 				}
 			})
-			if st.Model.Blinded && st.UnblindErr.Peek() != "" {
-				wave1StatusBadge(tok, st.UnblindErr.Peek(), "danger")
-			}
-		}
+		})
+	})
+
+	wave1Show(rev, func() {
+		eval := asterdoc.EvaluateGroupCompare(st.Model)
 
 		if len(st.Model.UnblindAudit) > 0 {
 			latest := st.Model.UnblindAudit[len(st.Model.UnblindAudit)-1]

@@ -35,7 +35,9 @@ func wave1Show(rev *ui.Signal[uint64], body func()) {
 		body()
 		return
 	}
-	ui.Show(func() bool { return rev.Get()%2 == 0 }, body, body)
+	ui.DynamicOn(rev.Get, func(uint64) {
+		body()
+	})
 }
 
 func bumpRev(rev *ui.Signal[uint64]) {
@@ -352,7 +354,20 @@ func normalizeCalcSourceMode(raw string, hasExplicitRef bool, manualCount int) s
 	return "bound"
 }
 
+type wave1InputOpts struct {
+	OnChange func(string)
+	OnCommit func(string)
+	OnFocus  func(bool)
+}
+
 func wave1CompactInput(key string, sig *ui.Signal[string], ph string, width float32, tok tokens.Tokens, onValid func(string)) {
+	wave1CompactInputWith(key, sig, ph, width, tok, wave1InputOpts{
+		OnChange: onValid,
+		OnCommit: onValid,
+	})
+}
+
+func wave1CompactInputWith(key string, sig *ui.Signal[string], ph string, width float32, tok tokens.Tokens, opts wave1InputOpts) {
 	ti := ui.TextInputBase(sig).Placeholder(ph)
 	if key != "" {
 		ti.Key(key)
@@ -374,11 +389,98 @@ func wave1CompactInput(key string, sig *ui.Signal[string], ph string, width floa
 	} else {
 		attrs = append(attrs, s.MinWidth(84), s.Grow(1))
 	}
-	ti.Style(attrs...).OnChange(func() {
-		if onValid != nil {
-			onValid(sig.Peek())
+	el := ti.Style(attrs...)
+	el.OnChange(func() {
+		if opts.OnChange != nil {
+			opts.OnChange(sig.Peek())
 		}
 	})
+	ti.OnSubmit(func() {
+		if opts.OnCommit != nil {
+			opts.OnCommit(sig.Peek())
+		} else if opts.OnChange != nil {
+			opts.OnChange(sig.Peek())
+		}
+	})
+	el.OnFocus(func(focused bool) {
+		if opts.OnFocus != nil {
+			opts.OnFocus(focused)
+		}
+		if !focused && opts.OnCommit != nil {
+			opts.OnCommit(sig.Peek())
+		}
+	})
+}
+
+// wave1FieldPair binds a field label and its fixed-width control into an atomic,
+// non-splittable horizontal group (NoShrink) so parent Wrap rows never orphan a
+// label on one line while its input drops to the next.
+func wave1FieldPair(tok tokens.Tokens, label string, control func()) {
+	ui.Row().Style(
+		s.Align(s.Center),
+		s.Gap(float32(tok.Spacing4)),
+		s.NoShrink(true),
+	).Children(func() {
+		ui.Text(label).Style(
+			s.FontSize(float32(tok.TextMeta)),
+			s.TextColor(tok.TextMuted),
+			s.SingleLine(true),
+			s.NoShrink(true),
+		)
+		if control != nil {
+			control()
+		}
+	})
+}
+
+// wave1GrowFieldPair binds a field label and a flexible (width==0) input into an
+// atomic non-wrapping horizontal row that grows to fill available space while
+// never splitting the label from its input across wrap lines.
+func wave1GrowFieldPair(tok tokens.Tokens, label string, minWidth float32, control func()) {
+	if minWidth <= 0 {
+		minWidth = 160
+	}
+	ui.Row().Style(
+		s.Align(s.Center),
+		s.Gap(float32(tok.Spacing4)),
+		s.Grow(1),
+		s.MinWidth(minWidth),
+		s.MaxWidth(s.Fill),
+	).Children(func() {
+		ui.Text(label).Style(
+			s.FontSize(float32(tok.TextMeta)),
+			s.TextColor(tok.TextMuted),
+			s.SingleLine(true),
+			s.NoShrink(true),
+		)
+		if control != nil {
+			control()
+		}
+	})
+}
+
+func parseFiniteFloat(raw string) (float64, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	return v, true
+}
+
+func trimDraftOnCommit(sig *ui.Signal[string]) string {
+	if sig == nil {
+		return ""
+	}
+	raw := sig.Peek()
+	trimmed := strings.TrimSpace(raw)
+	if trimmed != raw {
+		sig.Set(trimmed)
+	}
+	return trimmed
 }
 
 // renderCalcBindingBar renders the interactive SourceMode ("关联容器" vs "独立手动"),
@@ -400,29 +502,73 @@ func renderCalcBindingBar(
 	onManualCount func(raw string),
 	readOnly bool,
 ) {
+	renderCalcBindingBarWithFocus(
+		tok, prefix, sourceMode, targetRef, containers, groups,
+		manualDraft, explicitDraft,
+		onModeChange, onSelectContainer, onSelectScope, onToggleGroup,
+		onExplicitWells, onManualCount, nil, readOnly,
+	)
+}
+
+func renderCalcBindingBarWithFocus(
+	tok tokens.Tokens,
+	prefix string,
+	sourceMode string,
+	targetRef *asterdoc.OperationTargetRef,
+	containers []ContainerBindingOption,
+	groups []GroupBindingOption,
+	manualDraft *ui.Signal[string],
+	explicitDraft *ui.Signal[string],
+	onModeChange func(mode string),
+	onSelectContainer func(id string),
+	onSelectScope func(scope asterdoc.OperationTargetScope),
+	onToggleGroup func(gid string),
+	onExplicitWells func(raw string),
+	onManualCount func(raw string),
+	onInputFocus func(key string, focused bool),
+	readOnly bool,
+) {
 	if readOnly {
 		return
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-			ui.Text("计算来源").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 			activeSrc := "bound"
 			if sourceMode == "manual" {
 				activeSrc = "manual"
 			}
-			wave1SegmentedSwitcher(tok, prefix+":src", prefix+":src-pill", activeSrc, []wave1SegmentOption{
-				{Key: "bound", Label: "关联容器"},
-				{Key: "manual", Label: "独立手动"},
-			}, func(next string) {
-				if onModeChange != nil {
-					onModeChange(next)
-				}
+			wave1FieldPair(tok, "计算来源", func() {
+				wave1SegmentedSwitcher(tok, prefix+":src", prefix+":src-pill", activeSrc, []wave1SegmentOption{
+					{Key: "bound", Label: "关联容器"},
+					{Key: "manual", Label: "独立手动"},
+				}, func(next string) {
+					if onModeChange != nil {
+						onModeChange(next)
+					}
+				})
 			})
 
 			if sourceMode == "manual" {
-				ui.Text("目标孔数").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 				if manualDraft != nil {
-					wave1CompactInput(prefix+":manual-wells", manualDraft, "12", 56, tok, onManualCount)
+					k := prefix + ":manual-wells"
+					wave1FieldPair(tok, "目标孔数", func() {
+						wave1CompactInputWith(k, manualDraft, "12", 56, tok, wave1InputOpts{
+							OnChange: onManualCount,
+							OnCommit: func(raw string) {
+								if _, ok := parseStrictPositiveInt(raw); ok {
+									raw = trimDraftOnCommit(manualDraft)
+								}
+								if onManualCount != nil {
+									onManualCount(raw)
+								}
+							},
+							OnFocus: func(focused bool) {
+								if onInputFocus != nil {
+									onInputFocus(k, focused)
+								}
+							},
+						})
+					})
 				}
 			} else {
 				for _, opt := range containers {
@@ -457,7 +603,7 @@ func renderCalcBindingBar(
 				}
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				ui.Text("目标作用域").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+				ui.Text("目标作用域").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true), s.NoShrink(true))
 				type scopeOpt struct {
 					scope asterdoc.OperationTargetScope
 					label string
@@ -494,7 +640,7 @@ func renderCalcBindingBar(
 					selected[g] = true
 				}
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-					ui.Text("已选组别").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+					ui.Text("已选组别").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true), s.NoShrink(true))
 					for _, g := range groups {
 						g := g
 						lbl := g.Name
@@ -510,9 +656,26 @@ func renderCalcBindingBar(
 				})
 			}
 			if targetRef.Scope == asterdoc.ScopeExplicitSelection && explicitDraft != nil {
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-					ui.Text("目标孔位").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-					wave1CompactInput(prefix+":explicit-wells", explicitDraft, "如 B2, B3, C4", 0, tok, onExplicitWells)
+				k := prefix + ":explicit-wells"
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+					wave1GrowFieldPair(tok, "目标孔位", 160, func() {
+						wave1CompactInputWith(k, explicitDraft, "如 B2, B3, C4", 0, tok, wave1InputOpts{
+							OnChange: onExplicitWells,
+							OnCommit: func(raw string) {
+								if _, ok := parseWellCSV(raw); ok {
+									raw = trimDraftOnCommit(explicitDraft)
+								}
+								if onExplicitWells != nil {
+									onExplicitWells(raw)
+								}
+							},
+							OnFocus: func(focused bool) {
+								if onInputFocus != nil {
+									onInputFocus(k, focused)
+								}
+							},
+						})
+					})
 				})
 			}
 		}

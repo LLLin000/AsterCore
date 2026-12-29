@@ -3,6 +3,7 @@
 //
 // Supported native chat fences (zero LLM JSON UI DSL, zero prompt tax):
 //   - ```asterlab / ```asterml : native .md scientific block preview + 1-click Insert into Note
+//   - ```mermaid               : native GPU vector diagram via mermaidview (responsive AutoDirection)
 //   - ```svg                   : native GPU vector figure + auto backdrop plate + Source toggle + Zoom
 //   - ```diff                  : semantic unified diff view via mygo/ui/editor.ParsePatch
 //   - ```csv / ```tsv          : compact scrollable tabular preview (capped for UI smoothness)
@@ -27,6 +28,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
+	"github.com/LLLin000/AsterCore/mermaid"
 	"github.com/LLLin000/AsterUI/components"
 	"github.com/LLLin000/AsterUI/icons/lucide"
 	"github.com/LLLin000/AsterUI/tokens"
@@ -51,6 +53,16 @@ type Config struct {
 	OnOpenLink             func(dest string)
 	OnAct                  func(action, targetURI string, params map[string]any)
 	LoadImage              func(url string) (ui.ImageSource, error)
+
+	// Native GPU Mermaid fence options (AsterCore/vizui/mermaidview).
+	MermaidAssetsDir       string
+	MermaidShowDotGrid     bool
+	MermaidContainerWidth  float32 // Optional override for fixed-width drawers (e.g. 360)
+	MermaidFallbackPNGOnly bool    // Forces PNG file export instead of clipboard image write
+	OnExpandMermaid        func(sg *mermaid.SceneGraph, pal mermaid.Palette, source string)
+	OnInsertMermaid        func(fencedMermaid string)
+	OnInsertMermaidChecked func(fencedMermaid string) bool
+	OnToast                func(message string)
 }
 
 // dispatchCardAction routes interactive card actions to cfg.OnAct when set,
@@ -93,6 +105,9 @@ func Apply(opts *markdown.Options, cfg Config) *markdown.Options {
 	}
 	opts.Code["asterml"] = func(b *markdown.CodeBlockView) {
 		renderAsterLabFence(b, cfg)
+	}
+	opts.Code["mermaid"] = func(b *markdown.CodeBlockView) {
+		renderMermaidFence(b, cfg)
 	}
 	opts.Code["svg"] = func(b *markdown.CodeBlockView) {
 		renderSVGFence(b, cfg)
