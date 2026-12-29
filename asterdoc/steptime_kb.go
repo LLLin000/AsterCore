@@ -1,14 +1,15 @@
 package asterdoc
 
 import (
-	"fmt"
 	"math"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // LineKind constants mirroring `steptime_train/features.py` exactly.
@@ -249,10 +250,70 @@ func isFalseUnitContext(runes []rune, start, end int, unitRaw string) bool {
 
 // HarvestTemporalMentions deterministically extracts all temporal mentions from one line in document order.
 func HarvestTemporalMentions(line string) []TemporalMention {
-	if strings.TrimSpace(line) == "" {
+	if line == "" {
 		return nil
 	}
-	runes := []rune(line)
+	var (
+		hasDigit     bool
+		hasNonASCII  bool
+		hasUnitASCII bool
+		hasH         bool
+		hasM         bool
+		hasCycleMul  bool
+		hasCycleWord bool
+		hasRangeSep  bool
+		hasO         bool
+		hasVOrSlash  bool
+	)
+	for i := 0; i < len(line); i++ {
+		b := line[i]
+		if b >= 0x80 {
+			hasNonASCII = true
+			continue
+		}
+		if b >= '0' && b <= '9' {
+			hasDigit = true
+			continue
+		}
+		switch b {
+		case 'h', 'H':
+			hasUnitASCII = true
+			hasH = true
+		case 'm', 'M':
+			hasUnitASCII = true
+			hasM = true
+		case 's', 'S', 'd', 'D', 'w', 'W', 'y', 'Y':
+			hasUnitASCII = true
+		case 'x', 'X', '*':
+			hasCycleMul = true
+		case 'c', 'C', 'r', 'R':
+			hasCycleWord = true
+		case 't', 'T':
+			hasCycleWord = true
+			hasRangeSep = true
+		case '-', '~':
+			hasRangeSep = true
+		case 'o', 'O':
+			hasO = true
+		case 'v', 'V', '/':
+			hasVOrSlash = true
+		}
+	}
+	hasZHTimeUnit := hasNonASCII && (strings.Contains(line, "秒") || strings.Contains(line, "分") || strings.Contains(line, "时") || strings.Contains(line, "天") || strings.Contains(line, "周") || strings.Contains(line, "月") || strings.Contains(line, "年"))
+	hasColloquialHint := hasNonASCII && (strings.Contains(line, "半") || strings.Contains(line, "刻"))
+	hasOvernightHint := (hasNonASCII && (strings.Contains(line, "夜") || strings.Contains(line, "宵"))) || (hasO && hasVOrSlash)
+	hasAnyUnit := hasUnitASCII || hasZHTimeUnit
+	if !(hasDigit && hasAnyUnit) && !hasColloquialHint && !hasOvernightHint {
+		return nil
+	}
+
+	var runes []rune
+	ensureRunes := func() []rune {
+		if runes == nil {
+			runes = []rune(line)
+		}
+		return runes
+	}
 	var mentions []TemporalMention
 	var used [][2]int
 
@@ -260,230 +321,309 @@ func HarvestTemporalMentions(line string) []TemporalMention {
 		if rStart <= 0 {
 			return true
 		}
-		prev := runes[rStart-1]
+		prev := ensureRunes()[rStart-1]
 		if allowUnderscore {
 			return !isASCIIAlnumDotUnderscore(prev)
 		}
 		return !isASCIIAlnumDot(prev)
 	}
 	checkBoundaryRight := func(rEnd int) bool {
-		if rEnd >= len(runes) {
+		rs := ensureRunes()
+		if rEnd >= len(rs) {
 			return true
 		}
-		return !isForbiddenTrailing(runes[rEnd])
+		return !isForbiddenTrailing(rs[rEnd])
 	}
 
 	// 1. Cycle patterns
-	cycleRegexes := []struct {
-		rx         *regexp.Regexp
-		checkLeft  bool
-	}{
-		{reSTCycleMul, true},
-		{reSTCycleZH, false},
-		{reSTCycleEN, true},
+	if hasDigit && hasAnyUnit {
+		if hasCycleMul || (hasNonASCII && strings.Contains(line, "×")) {
+			for _, loc := range reSTCycleMul.FindAllStringSubmatchIndex(line, -1) {
+				rS, rE := byteSpanToRuneSpan(line, loc[0], loc[1])
+				if !checkBoundaryLeft(rS, false) || !checkBoundaryRight(rE) || spanOverlaps(rS, rE, used) {
+					continue
+				}
+				cnt, err1 := strconv.Atoi(line[loc[2]:loc[3]])
+				val, err2 := strconv.ParseFloat(line[loc[4]:loc[5]], 64)
+				unit := line[loc[6]:loc[7]]
+				if err1 != nil || err2 != nil || cnt <= 1 || cnt > 50 || val <= 0 {
+					continue
+				}
+				if isFalseUnitContext(ensureRunes(), rS, rE, unit) {
+					continue
+				}
+				mult, ukind := unitToSecAndKind(unit)
+				if mult <= 0 {
+					continue
+				}
+				unitSec := int(math.Round(val * mult))
+				totalSec := cnt * unitSec
+				if totalSec < 5 {
+					continue
+				}
+				used = append(used, [2]int{rS, rE})
+				mentions = append(mentions, TemporalMention{
+					Start:        rS,
+					End:          rE,
+					Raw:          line[loc[0]:loc[1]],
+					DurationSec:  totalSec,
+					IsCycle:      true,
+					CycleCount:   cnt,
+					CycleUnitSec: unitSec,
+					UnitKind:     ukind,
+				})
+			}
+		}
+		if hasNonASCII && strings.Contains(line, "每") {
+			for _, loc := range reSTCycleZH.FindAllStringSubmatchIndex(line, -1) {
+				rS, rE := byteSpanToRuneSpan(line, loc[0], loc[1])
+				if !checkBoundaryRight(rE) || spanOverlaps(rS, rE, used) {
+					continue
+				}
+				cnt, err1 := strconv.Atoi(line[loc[2]:loc[3]])
+				val, err2 := strconv.ParseFloat(line[loc[4]:loc[5]], 64)
+				unit := line[loc[6]:loc[7]]
+				if err1 != nil || err2 != nil || cnt <= 1 || cnt > 50 || val <= 0 {
+					continue
+				}
+				if isFalseUnitContext(ensureRunes(), rS, rE, unit) {
+					continue
+				}
+				mult, ukind := unitToSecAndKind(unit)
+				if mult <= 0 {
+					continue
+				}
+				unitSec := int(math.Round(val * mult))
+				totalSec := cnt * unitSec
+				if totalSec < 5 {
+					continue
+				}
+				used = append(used, [2]int{rS, rE})
+				mentions = append(mentions, TemporalMention{
+					Start:        rS,
+					End:          rE,
+					Raw:          line[loc[0]:loc[1]],
+					DurationSec:  totalSec,
+					IsCycle:      true,
+					CycleCount:   cnt,
+					CycleUnitSec: unitSec,
+					UnitKind:     ukind,
+				})
+			}
+		}
+		if hasCycleWord && hasUnitASCII {
+			for _, loc := range reSTCycleEN.FindAllStringSubmatchIndex(line, -1) {
+				rS, rE := byteSpanToRuneSpan(line, loc[0], loc[1])
+				if !checkBoundaryLeft(rS, false) || !checkBoundaryRight(rE) || spanOverlaps(rS, rE, used) {
+					continue
+				}
+				cnt, err1 := strconv.Atoi(line[loc[2]:loc[3]])
+				val, err2 := strconv.ParseFloat(line[loc[4]:loc[5]], 64)
+				unit := line[loc[6]:loc[7]]
+				if err1 != nil || err2 != nil || cnt <= 1 || cnt > 50 || val <= 0 {
+					continue
+				}
+				if isFalseUnitContext(ensureRunes(), rS, rE, unit) {
+					continue
+				}
+				mult, ukind := unitToSecAndKind(unit)
+				if mult <= 0 {
+					continue
+				}
+				unitSec := int(math.Round(val * mult))
+				totalSec := cnt * unitSec
+				if totalSec < 5 {
+					continue
+				}
+				used = append(used, [2]int{rS, rE})
+				mentions = append(mentions, TemporalMention{
+					Start:        rS,
+					End:          rE,
+					Raw:          line[loc[0]:loc[1]],
+					DurationSec:  totalSec,
+					IsCycle:      true,
+					CycleCount:   cnt,
+					CycleUnitSec: unitSec,
+					UnitKind:     ukind,
+				})
+			}
+		}
 	}
-	for _, cr := range cycleRegexes {
-		for _, loc := range cr.rx.FindAllStringSubmatchIndex(line, -1) {
+
+	// 2. Compound hour + min
+	if hasDigit && ((hasH && hasM) || (hasZHTimeUnit && strings.Contains(line, "时") && strings.Contains(line, "分"))) {
+		for _, loc := range reSTCompoundHM.FindAllStringSubmatchIndex(line, -1) {
 			rS, rE := byteSpanToRuneSpan(line, loc[0], loc[1])
-			if cr.checkLeft && !checkBoundaryLeft(rS, false) {
+			if !checkBoundaryLeft(rS, false) || !checkBoundaryRight(rE) || spanOverlaps(rS, rE, used) {
 				continue
 			}
-			if !checkBoundaryRight(rE) || spanOverlaps(rS, rE, used) {
+			hVal, err1 := strconv.ParseFloat(line[loc[2]:loc[3]], 64)
+			mVal, err2 := strconv.ParseFloat(line[loc[4]:loc[5]], 64)
+			if err1 != nil || err2 != nil {
 				continue
 			}
-			cnt, err1 := strconv.Atoi(line[loc[2]:loc[3]])
-			val, err2 := strconv.ParseFloat(line[loc[4]:loc[5]], 64)
+			totalSec := int(math.Round(hVal*3600.0 + mVal*60.0))
+			if totalSec <= 0 {
+				continue
+			}
+			used = append(used, [2]int{rS, rE})
+			mentions = append(mentions, TemporalMention{
+				Start:       rS,
+				End:         rE,
+				Raw:         line[loc[0]:loc[1]],
+				DurationSec: totalSec,
+				UnitKind:    "hour",
+			})
+		}
+	}
+
+	// 3. Range durations
+	if hasDigit && hasAnyUnit && (hasRangeSep || (hasNonASCII && (strings.Contains(line, "至") || strings.Contains(line, "到") || strings.Contains(line, "～") || strings.Contains(line, "—") || strings.Contains(line, "–")))) {
+		for _, loc := range reSTRangeDur.FindAllStringSubmatchIndex(line, -1) {
+			rS, rE := byteSpanToRuneSpan(line, loc[0], loc[1])
+			if !checkBoundaryLeft(rS, false) || !checkBoundaryRight(rE) || spanOverlaps(rS, rE, used) {
+				continue
+			}
+			lo, err1 := strconv.ParseFloat(line[loc[2]:loc[3]], 64)
+			hi, err2 := strconv.ParseFloat(line[loc[4]:loc[5]], 64)
 			unit := line[loc[6]:loc[7]]
-			if err1 != nil || err2 != nil || cnt <= 1 || cnt > 50 || val <= 0 {
-				continue
+			// Single-letter unit in range must be immediately attached to second number (matching Python `(?<=\d)[dhms]`)
+			if len(unit) == 1 && (unit[0] == 'd' || unit[0] == 'h' || unit[0] == 'm' || unit[0] == 's' || unit[0] == 'D' || unit[0] == 'H' || unit[0] == 'M' || unit[0] == 'S') {
+				if loc[6] != loc[5] {
+					continue
+				}
 			}
-			if isFalseUnitContext(runes, rS, rE, unit) {
+			if err1 != nil || err2 != nil || lo <= 0 || hi < lo || isFalseUnitContext(ensureRunes(), rS, rE, unit) {
 				continue
 			}
 			mult, ukind := unitToSecAndKind(unit)
 			if mult <= 0 {
 				continue
 			}
-			unitSec := int(math.Round(val * mult))
-			totalSec := cnt * unitSec
+			midSec := int(math.Round(((lo + hi) * 0.5) * mult))
+			if midSec < 5 {
+				continue
+			}
+			used = append(used, [2]int{rS, rE})
+			mentions = append(mentions, TemporalMention{
+				Start:       rS,
+				End:         rE,
+				Raw:         line[loc[0]:loc[1]],
+				DurationSec: midSec,
+				IsRange:     true,
+				UnitKind:    ukind,
+			})
+		}
+	}
+
+	// 4. Single durations
+	if hasDigit && hasAnyUnit {
+		for _, loc := range reSTSingleDur.FindAllStringSubmatchIndex(line, -1) {
+			rS, rE := byteSpanToRuneSpan(line, loc[0], loc[1])
+			if !checkBoundaryLeft(rS, true) || !checkBoundaryRight(rE) || spanOverlaps(rS, rE, used) {
+				continue
+			}
+			val, err := strconv.ParseFloat(line[loc[2]:loc[3]], 64)
+			if err != nil || val <= 0 {
+				continue
+			}
+			var unit string
+			if loc[4] >= 0 && loc[5] > loc[4] {
+				unit = line[loc[4]:loc[5]]
+			} else if loc[6] >= 0 && loc[7] > loc[6] {
+				unit = line[loc[6]:loc[7]]
+			} else if loc[8] >= 0 && loc[9] > loc[8] {
+				unit = line[loc[8]:loc[9]]
+			}
+			if unit == "" || isFalseUnitContext(ensureRunes(), rS, rE, unit) {
+				continue
+			}
+			mult, ukind := unitToSecAndKind(unit)
+			if mult <= 0 {
+				continue
+			}
+			totalSec := int(math.Round(val * mult))
 			if totalSec < 5 {
 				continue
 			}
 			used = append(used, [2]int{rS, rE})
 			mentions = append(mentions, TemporalMention{
-				Start:        rS,
-				End:          rE,
-				Raw:          line[loc[0]:loc[1]],
-				DurationSec:  totalSec,
-				IsCycle:      true,
-				CycleCount:   cnt,
-				CycleUnitSec: unitSec,
-				UnitKind:     ukind,
+				Start:       rS,
+				End:         rE,
+				Raw:         line[loc[0]:loc[1]],
+				DurationSec: totalSec,
+				UnitKind:    ukind,
 			})
 		}
 	}
 
-	// 2. Compound hour + min
-	for _, loc := range reSTCompoundHM.FindAllStringSubmatchIndex(line, -1) {
-		rS, rE := byteSpanToRuneSpan(line, loc[0], loc[1])
-		if !checkBoundaryLeft(rS, false) || !checkBoundaryRight(rE) || spanOverlaps(rS, rE, used) {
-			continue
-		}
-		hVal, err1 := strconv.ParseFloat(line[loc[2]:loc[3]], 64)
-		mVal, err2 := strconv.ParseFloat(line[loc[4]:loc[5]], 64)
-		if err1 != nil || err2 != nil {
-			continue
-		}
-		totalSec := int(math.Round(hVal*3600.0 + mVal*60.0))
-		if totalSec <= 0 {
-			continue
-		}
-		used = append(used, [2]int{rS, rE})
-		mentions = append(mentions, TemporalMention{
-			Start:       rS,
-			End:         rE,
-			Raw:         line[loc[0]:loc[1]],
-			DurationSec: totalSec,
-			UnitKind:    "hour",
-		})
-	}
-
-	// 3. Range durations
-	for _, loc := range reSTRangeDur.FindAllStringSubmatchIndex(line, -1) {
-		rS, rE := byteSpanToRuneSpan(line, loc[0], loc[1])
-		if !checkBoundaryLeft(rS, false) || !checkBoundaryRight(rE) || spanOverlaps(rS, rE, used) {
-			continue
-		}
-		lo, err1 := strconv.ParseFloat(line[loc[2]:loc[3]], 64)
-		hi, err2 := strconv.ParseFloat(line[loc[4]:loc[5]], 64)
-		unit := line[loc[6]:loc[7]]
-		// Single-letter unit in range must be immediately attached to second number (matching Python `(?<=\d)[dhms]`)
-		if len(unit) == 1 && (unit[0] == 'd' || unit[0] == 'h' || unit[0] == 'm' || unit[0] == 's' || unit[0] == 'D' || unit[0] == 'H' || unit[0] == 'M' || unit[0] == 'S') {
-			if loc[6] != loc[5] {
+	// 5. Chinese colloquial durations
+	if hasColloquialHint {
+		for _, loc := range reSTColloquial.FindAllStringSubmatchIndex(line, -1) {
+			rS, rE := byteSpanToRuneSpan(line, loc[0], loc[1])
+			if spanOverlaps(rS, rE, used) {
 				continue
 			}
+			raw := line[loc[0]:loc[1]]
+			sec, ukind := 0, ""
+			switch raw {
+			case "半个小时", "半小时":
+				sec, ukind = 1800, "min"
+			case "一刻钟":
+				sec, ukind = 900, "min"
+			case "半分钟":
+				sec, ukind = 30, "sec"
+			case "半天":
+				sec, ukind = 43200, "hour"
+			}
+			if sec <= 0 {
+				continue
+			}
+			used = append(used, [2]int{rS, rE})
+			mentions = append(mentions, TemporalMention{
+				Start:       rS,
+				End:         rE,
+				Raw:         raw,
+				DurationSec: sec,
+				UnitKind:    ukind,
+			})
 		}
-		if err1 != nil || err2 != nil || lo <= 0 || hi < lo || isFalseUnitContext(runes, rS, rE, unit) {
-			continue
-		}
-		mult, ukind := unitToSecAndKind(unit)
-		if mult <= 0 {
-			continue
-		}
-		midSec := int(math.Round(((lo + hi) * 0.5) * mult))
-		if midSec < 5 {
-			continue
-		}
-		used = append(used, [2]int{rS, rE})
-		mentions = append(mentions, TemporalMention{
-			Start:       rS,
-			End:         rE,
-			Raw:         line[loc[0]:loc[1]],
-			DurationSec: midSec,
-			IsRange:     true,
-			UnitKind:    ukind,
-		})
-	}
-
-	// 4. Single durations
-	for _, loc := range reSTSingleDur.FindAllStringSubmatchIndex(line, -1) {
-		rS, rE := byteSpanToRuneSpan(line, loc[0], loc[1])
-		if !checkBoundaryLeft(rS, true) || !checkBoundaryRight(rE) || spanOverlaps(rS, rE, used) {
-			continue
-		}
-		val, err := strconv.ParseFloat(line[loc[2]:loc[3]], 64)
-		if err != nil || val <= 0 {
-			continue
-		}
-		var unit string
-		if loc[4] >= 0 && loc[5] > loc[4] {
-			unit = line[loc[4]:loc[5]]
-		} else if loc[6] >= 0 && loc[7] > loc[6] {
-			unit = line[loc[6]:loc[7]]
-		} else if loc[8] >= 0 && loc[9] > loc[8] {
-			unit = line[loc[8]:loc[9]]
-		}
-		if unit == "" || isFalseUnitContext(runes, rS, rE, unit) {
-			continue
-		}
-		mult, ukind := unitToSecAndKind(unit)
-		if mult <= 0 {
-			continue
-		}
-		totalSec := int(math.Round(val * mult))
-		if totalSec < 5 {
-			continue
-		}
-		used = append(used, [2]int{rS, rE})
-		mentions = append(mentions, TemporalMention{
-			Start:       rS,
-			End:         rE,
-			Raw:         line[loc[0]:loc[1]],
-			DurationSec: totalSec,
-			UnitKind:    ukind,
-		})
-	}
-
-	// 5. Chinese colloquial durations
-	for _, loc := range reSTColloquial.FindAllStringSubmatchIndex(line, -1) {
-		rS, rE := byteSpanToRuneSpan(line, loc[0], loc[1])
-		if spanOverlaps(rS, rE, used) {
-			continue
-		}
-		raw := line[loc[0]:loc[1]]
-		sec, ukind := 0, ""
-		switch raw {
-		case "半个小时", "半小时":
-			sec, ukind = 1800, "min"
-		case "一刻钟":
-			sec, ukind = 900, "min"
-		case "半分钟":
-			sec, ukind = 30, "sec"
-		case "半天":
-			sec, ukind = 43200, "hour"
-		}
-		if sec <= 0 {
-			continue
-		}
-		used = append(used, [2]int{rS, rE})
-		mentions = append(mentions, TemporalMention{
-			Start:       rS,
-			End:         rE,
-			Raw:         raw,
-			DurationSec: sec,
-			UnitKind:    ukind,
-		})
 	}
 
 	// 6. Overnight
-	for _, loc := range reSTOvernight.FindAllStringSubmatchIndex(line, -1) {
-		rS, rE := byteSpanToRuneSpan(line, loc[0], loc[1])
-		if spanOverlaps(rS, rE, used) {
-			continue
-		}
-		raw := line[loc[0]:loc[1]]
-		low := strings.ToLower(raw)
-		if low == "overnight" || low == "o/n" {
-			if rS > 0 && isASCIILetter(runes[rS-1]) {
+	if hasOvernightHint {
+		for _, loc := range reSTOvernight.FindAllStringSubmatchIndex(line, -1) {
+			rS, rE := byteSpanToRuneSpan(line, loc[0], loc[1])
+			if spanOverlaps(rS, rE, used) {
 				continue
 			}
-			if rE < len(runes) && isASCIILetter(runes[rE]) {
-				continue
+			raw := line[loc[0]:loc[1]]
+			low := strings.ToLower(raw)
+			if low == "overnight" || low == "o/n" {
+				rs := ensureRunes()
+				if rS > 0 && isASCIILetter(rs[rS-1]) {
+					continue
+				}
+				if rE < len(rs) && isASCIILetter(rs[rE]) {
+					continue
+				}
 			}
+			used = append(used, [2]int{rS, rE})
+			mentions = append(mentions, TemporalMention{
+				Start:       rS,
+				End:         rE,
+				Raw:         raw,
+				IsOvernight: true,
+				UnitKind:    "overnight",
+			})
 		}
-		used = append(used, [2]int{rS, rE})
-		mentions = append(mentions, TemporalMention{
-			Start:       rS,
-			End:         rE,
-			Raw:         raw,
-			IsOvernight: true,
-			UnitKind:    "overnight",
-		})
 	}
 
-	sort.Slice(mentions, func(i, j int) bool {
-		return mentions[i].Start < mentions[j].Start
-	})
+	if len(mentions) > 1 {
+		sort.Slice(mentions, func(i, j int) bool {
+			return mentions[i].Start < mentions[j].Start
+		})
+	}
 	return mentions
 }
 
@@ -650,35 +790,111 @@ func isAllDigits(s string) bool {
 	return true
 }
 
-func extractStepTimeTokens(text, prefix string, out map[string]float64, weight float64) {
-	var cjkBuf []rune
-	var asciiWords []string
-	var curASCII []rune
+type stepTimeBucketAcc struct {
+	vals    [stepTimeHashBuckets]float64
+	seen    [stepTimeHashBuckets]uint8
+	touched []int
+}
+
+var stepTimeBucketPool = sync.Pool{
+	New: func() any {
+		return &stepTimeBucketAcc{
+			touched: make([]int, 0, 96),
+		}
+	},
+}
+
+func (a *stepTimeBucketAcc) addHash(h uint32, w float64) {
+	b := int(h % stepTimeHashBuckets)
+	if a.seen[b] == 0 {
+		a.seen[b] = 1
+		a.touched = append(a.touched, b)
+	}
+	if ((h >> 31) & 1) == 1 {
+		a.vals[b] -= w
+	} else {
+		a.vals[b] += w
+	}
+}
+
+func (a *stepTimeBucketAcc) reset() {
+	for _, b := range a.touched {
+		a.vals[b] = 0
+		a.seen[b] = 0
+	}
+	a.touched = a.touched[:0]
+}
+
+func fnvFeedStr(h uint32, s string) uint32 {
+	for i := 0; i < len(s); i++ {
+		h ^= uint32(s[i])
+		h *= 0x01000193
+	}
+	return h
+}
+
+func fnvFeedByte(h uint32, b byte) uint32 {
+	h ^= uint32(b)
+	h *= 0x01000193
+	return h
+}
+
+func fnvFeedRune(h uint32, r rune) uint32 {
+	var buf [utf8.UTFMax]byte
+	n := utf8.EncodeRune(buf[:], r)
+	for i := 0; i < n; i++ {
+		h ^= uint32(buf[i])
+		h *= 0x01000193
+	}
+	return h
+}
+
+func extractStepTimeTokensDirect(text, prefix string, acc *stepTimeBucketAcc, weight float64) {
+	var cjkStack [32]rune
+	cjkBuf := cjkStack[:0]
+	var asciiWordBuf [16]string
+	asciiWords := asciiWordBuf[:0]
+	var curASCIIStack [32]byte
+	curASCII := curASCIIStack[:0]
+
+	hBase := fnvFeedStr(0x811c9dc5, prefix)
+	hC1 := fnvFeedStr(hBase, "c1:")
+	hC2 := fnvFeedStr(hBase, "c2:")
+	hC3 := fnvFeedStr(hBase, "c3:")
+	hW1 := fnvFeedStr(hBase, "w1:")
+	hW2 := fnvFeedStr(hBase, "w2:")
 
 	flushCJK := func() {
 		n := len(cjkBuf)
 		for i := 0; i < n; i++ {
-			k1 := prefix + "c1:" + string(cjkBuf[i])
-			out[k1] += weight
+			r0 := cjkBuf[i]
+			acc.addHash(fnvFeedRune(hC1, r0), weight)
 			if i+1 < n {
-				k2 := prefix + "c2:" + string(cjkBuf[i:i+2])
-				out[k2] += weight * 1.25
-			}
-			if i+2 < n {
-				k3 := prefix + "c3:" + string(cjkBuf[i:i+3])
-				out[k3] += weight * 1.1
+				r1 := cjkBuf[i+1]
+				h2 := fnvFeedRune(fnvFeedRune(hC2, r0), r1)
+				acc.addHash(h2, weight*1.25)
+				if i+2 < n {
+					h3 := fnvFeedRune(fnvFeedRune(fnvFeedRune(hC3, r0), r1), cjkBuf[i+2])
+					acc.addHash(h3, weight*1.1)
+				}
 			}
 		}
 		cjkBuf = cjkBuf[:0]
 	}
 	flushASCII := func() {
-		if len(curASCII) > 0 {
-			w := string(curASCII)
-			if !isAllDigits(w) && len(w) >= 2 {
-				asciiWords = append(asciiWords, w)
+		if len(curASCII) >= 2 {
+			allDig := true
+			for _, b := range curASCII {
+				if b < '0' || b > '9' {
+					allDig = false
+					break
+				}
 			}
-			curASCII = curASCII[:0]
+			if !allDig {
+				asciiWords = append(asciiWords, string(curASCII))
+			}
 		}
+		curASCII = curASCII[:0]
 	}
 
 	for _, r := range text {
@@ -687,7 +903,7 @@ func extractStepTimeTokens(text, prefix string, out map[string]float64, weight f
 			cjkBuf = append(cjkBuf, r)
 		} else if isASCIIAlnumStepTime(r) {
 			flushCJK()
-			curASCII = append(curASCII, r)
+			curASCII = append(curASCII, byte(r))
 		} else {
 			flushCJK()
 			flushASCII()
@@ -697,15 +913,17 @@ func extractStepTimeTokens(text, prefix string, out map[string]float64, weight f
 	flushASCII()
 
 	for i, w := range asciiWords {
-		out[prefix+"w1:"+w] += weight * 1.15
+		acc.addHash(fnvFeedStr(hW1, w), weight*1.15)
 		if i+1 < len(asciiWords) {
-			out[prefix+"w2:"+w+"_"+asciiWords[i+1]] += weight * 1.25
+			h := fnvFeedStr(fnvFeedByte(fnvFeedStr(hW2, w), '_'), asciiWords[i+1])
+			acc.addHash(h, weight*1.25)
 		}
 	}
 }
 
 func lastCJKTail(s string, maxLen int) string {
-	var chars []rune
+	var stack [16]rune
+	chars := stack[:0]
 	for _, r := range s {
 		if isCJKStepTime(r) {
 			chars = append(chars, r)
@@ -718,7 +936,8 @@ func lastCJKTail(s string, maxLen int) string {
 }
 
 func firstCJKHead(s string, maxLen int) string {
-	var chars []rune
+	var stack [8]rune
+	chars := stack[:0]
 	for _, r := range s {
 		if isCJKStepTime(r) {
 			chars = append(chars, r)
@@ -731,19 +950,32 @@ func firstCJKHead(s string, maxLen int) string {
 }
 
 func sliceRunesTail(s string, maxLen int) string {
-	rs := []rune(s)
-	if len(rs) > maxLen {
-		rs = rs[len(rs)-maxLen:]
+	// Fast byte-walk from end to avoid []rune slice allocation.
+	if len(s) <= maxLen {
+		return s
 	}
-	return string(rs)
+	i := len(s)
+	count := 0
+	for i > 0 && count < maxLen {
+		_, sz := utf8.DecodeLastRuneInString(s[:i])
+		i -= sz
+		count++
+	}
+	return s[i:]
 }
 
 func sliceRunesHead(s string, maxLen int) string {
-	rs := []rune(s)
-	if len(rs) > maxLen {
-		rs = rs[:maxLen]
+	if len(s) <= maxLen {
+		return s
 	}
-	return string(rs)
+	i := 0
+	count := 0
+	for i < len(s) && count < maxLen {
+		_, sz := utf8.DecodeRuneInString(s[i:])
+		i += sz
+		count++
+	}
+	return s[:i]
 }
 
 func extractStepTimeFeatures(
@@ -775,53 +1007,52 @@ func extractStepTimeFeatures(
 	rightNear := sliceRunesHead(rightClause, 8)
 	rightWin := sliceRunesHead(rightClause, 16)
 
-	rawFeats := make(map[string]float64, 64)
-	extractStepTimeTokens(leftWin, "L:", rawFeats, 1.0)
-	extractStepTimeTokens(leftNear, "LN:", rawFeats, 1.2)
-	extractStepTimeTokens(rightWin, "R:", rawFeats, 1.0)
-	extractStepTimeTokens(rightNear, "RN:", rawFeats, 1.25)
+	acc := stepTimeBucketPool.Get().(*stepTimeBucketAcc)
+	extractStepTimeTokensDirect(leftWin, "L:", acc, 1.0)
+	extractStepTimeTokensDirect(leftNear, "LN:", acc, 1.2)
+	extractStepTimeTokensDirect(rightWin, "R:", acc, 1.0)
+	extractStepTimeTokensDirect(rightNear, "RN:", acc, 1.25)
 
 	lt2 := lastCJKTail(leftNear, 2)
 	rh2 := firstCJKHead(rightNear, 2)
 	rh1 := sliceRunesHead(rh2, 1)
 	if lt2 != "" && rh2 != "" {
-		rawFeats["LR:"+lt2+"|"+rh2] = 1.6
+		acc.addHash(fnvFeedStr(fnvFeedByte(fnvFeedStr(fnvFeedStr(0x811c9dc5, "LR:"), lt2), '|'), rh2), 1.6)
 	}
 	if lt2 != "" && rh1 != "" {
-		rawFeats["LR1:"+lt2+"|"+rh1] = 1.4
+		acc.addHash(fnvFeedStr(fnvFeedByte(fnvFeedStr(fnvFeedStr(0x811c9dc5, "LR1:"), lt2), '|'), rh1), 1.4)
 	}
 	if rightClause == "" {
-		rawFeats["LR_END:"+lt2+"|$"] = 1.3
+		acc.addHash(fnvFeedStr(fnvFeedStr(fnvFeedStr(0x811c9dc5, "LR_END:"), lt2), "|$"), 1.3)
 	}
 
-	rawFeats["UK:"+mention.UnitKind] = 1.0
+	acc.addHash(fnvFeedStr(fnvFeedStr(0x811c9dc5, "UK:"), mention.UnitKind), 1.0)
 	if lt2 != "" {
-		rawFeats["UL:"+mention.UnitKind+"|"+lt2] = 1.3
+		acc.addHash(fnvFeedStr(fnvFeedByte(fnvFeedStr(fnvFeedStr(0x811c9dc5, "UL:"), mention.UnitKind), '|'), lt2), 1.3)
 	}
 	if rh2 != "" {
-		rawFeats["UR:"+mention.UnitKind+"|"+rh2] = 1.3
+		acc.addHash(fnvFeedStr(fnvFeedByte(fnvFeedStr(fnvFeedStr(0x811c9dc5, "UR:"), mention.UnitKind), '|'), rh2), 1.3)
 	}
-	rawFeats[fmt.Sprintf("LK:%d", lineKind)] = 0.8
+	acc.addHash(fnvFeedByte(fnvFeedStr(0x811c9dc5, "LK:"), byte('0'+lineKind)), 0.8)
 
-	bucketAcc := make(map[int]float64, len(rawFeats))
-	for k, w := range rawFeats {
-		b, sign := hashStepTimeFeature(k)
-		bucketAcc[b] += sign * w
-	}
 	var normSq float64
-	for _, v := range bucketAcc {
+	for _, b := range acc.touched {
+		v := acc.vals[b]
 		normSq += v * v
 	}
 	invNorm := 1.0
 	if normSq > 1e-12 {
 		invNorm = 1.0 / math.Sqrt(normSq)
 	}
-	sparse := make([]stepTimeSparseFeat, 0, len(bucketAcc))
-	for b, v := range bucketAcc {
+	sparse := make([]stepTimeSparseFeat, 0, len(acc.touched))
+	for _, b := range acc.touched {
+		v := acc.vals[b]
 		if math.Abs(v) > 1e-9 {
 			sparse = append(sparse, stepTimeSparseFeat{bucket: b, val: float32(v * invNorm)})
 		}
 	}
+	acc.reset()
+	stepTimeBucketPool.Put(acc)
 	sort.Slice(sparse, func(i, j int) bool { return sparse[i].bucket < sparse[j].bucket })
 
 	var d [stepTimeDenseDim]float32

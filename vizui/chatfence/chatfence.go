@@ -107,7 +107,11 @@ func Apply(opts *markdown.Options, cfg Config) *markdown.Options {
 		renderDelimitedFence(b, cfg, '\t', "TSV 数据表")
 	}
 	if cfg.OnOpenLink != nil && opts.OnLink == nil {
-		opts.OnLink = cfg.OnOpenLink
+		onOpen := cfg.OnOpenLink
+		opts.OnLink = func(url string) bool {
+			onOpen(url)
+			return true
+		}
 	}
 	if cfg.LoadImage != nil && opts.LoadImage == nil {
 		opts.LoadImage = cfg.LoadImage
