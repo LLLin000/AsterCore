@@ -211,6 +211,12 @@ func ExtractInlineRelations(source string, onlyAnnotated bool) []InlineRelation 
 	if source == "" {
 		return nil
 	}
+	if strings.IndexByte(source, '[') < 0 {
+		return nil
+	}
+	if onlyAnnotated && strings.IndexByte(source, '{') < 0 {
+		return nil
+	}
 	masked := maskCodeRegions(source)
 	wikiMatches := scanWikiLinksInMasked(masked)
 	mdMatches := reInlineMDLink.FindAllStringSubmatchIndex(masked, -1)
@@ -547,8 +553,20 @@ func ResolveRelations(doc *Document) []ResolvedRelation {
 	if doc == nil {
 		return nil
 	}
+	inlineList := ExtractInlineRelations(doc.Source, true)
 	flat, _ := flattenModules(doc.Modules)
-	stepTree := ParseStepTree(doc.Source, doc)
+	hasAttachmentMod := false
+	for i := range flat {
+		if flat[i].Kind == "attachment" {
+			hasAttachmentMod = true
+			break
+		}
+	}
+	if len(inlineList) == 0 && !hasAttachmentMod {
+		return nil
+	}
+	var stepTree *StepTree
+	stepTreeLoaded := false
 	modByID := make(map[string]Module, len(flat))
 	plates := make(map[string]*Plate)
 	var plateIDs []string
@@ -571,7 +589,6 @@ func ResolveRelations(doc *Document) []ResolvedRelation {
 	}
 	sort.Strings(plateIDs)
 
-	inlineList := ExtractInlineRelations(doc.Source, true)
 	out := make([]ResolvedRelation, 0, len(inlineList))
 	for _, ir := range inlineList {
 		rr := ResolvedRelation{
@@ -653,6 +670,10 @@ func ResolveRelations(doc *Document) []ResolvedRelation {
 					Valid:       true,
 				})
 				continue
+			}
+			if !stepTreeLoaded {
+				stepTreeLoaded = true
+				stepTree = ParseStepTree(doc.Source, doc)
 			}
 			if stepTree != nil {
 				if sn, ok := stepTree.ByID[objID]; ok && sn != nil {

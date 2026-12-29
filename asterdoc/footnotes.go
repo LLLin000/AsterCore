@@ -41,6 +41,24 @@ func HasFootnotes(source string) bool {
 	return doc != nil && len(doc.Entries) > 0
 }
 
+// HasReferencedFootnotes reports whether source contains at least one inline `[^id]`
+// footnote reference outside code spans/fences and definition blocks.
+func HasReferencedFootnotes(source string) bool {
+	if !strings.Contains(source, "[^") {
+		return false
+	}
+	doc := ParseFootnotes(source)
+	if doc == nil {
+		return false
+	}
+	for _, e := range doc.Entries {
+		if e.FirstRefOffset >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // FindFootnoteRefAtOffset returns the footnote ID when byte offset lies inside an
 // inline `[^id]` reference outside code spans/fences and definition blocks.
 func FindFootnoteRefAtOffset(source string, offset int) (string, bool) {
@@ -377,3 +395,53 @@ func DeleteFootnote(source, id string) string {
 	}
 	return trimmed + "\n"
 }
+
+// PruneOrphanedFootnoteDefs removes any `[^id]: ...` definitions in nextSource that
+// have no remaining inline `[^id]` references in nextSource after previously being
+// referenced in prevSource. This keeps deleting inline footnotes atomic without
+// disturbing manually authored definitions that were never referenced.
+func PruneOrphanedFootnoteDefs(prevSource, nextSource string) (string, []FootnoteEntry) {
+	if nextSource == "" || prevSource == nextSource || !strings.Contains(nextSource, "[^") || !strings.Contains(prevSource, "[^") {
+		return nextSource, nil
+	}
+	prevDoc := ParseFootnotes(prevSource)
+	nextDoc := ParseFootnotes(nextSource)
+	if prevDoc == nil || nextDoc == nil || len(nextDoc.Entries) == 0 {
+		return nextSource, nil
+	}
+	var orphans []FootnoteEntry
+	for _, e := range nextDoc.Entries {
+		if e.FirstRefOffset >= 0 || e.DefStart < 0 || e.DefEnd < e.DefStart || e.DefEnd > len(nextSource) {
+			continue
+		}
+		if prev := prevDoc.ByID[e.ID]; prev != nil && prev.FirstRefOffset >= 0 {
+			orphans = append(orphans, e)
+		}
+	}
+	if len(orphans) == 0 {
+		return nextSource, nil
+	}
+	sort.Slice(orphans, func(i, j int) bool {
+		return orphans[i].DefStart > orphans[j].DefStart
+	})
+	out := nextSource
+	for _, e := range orphans {
+		rmEnd := e.DefEnd
+		if rmEnd < len(out) && out[rmEnd] == '\r' {
+			rmEnd++
+		}
+		if rmEnd < len(out) && out[rmEnd] == '\n' {
+			rmEnd++
+		}
+		out = out[:e.DefStart] + out[rmEnd:]
+	}
+	for strings.Contains(out, "\n\n\n") {
+		out = strings.ReplaceAll(out, "\n\n\n", "\n\n")
+	}
+	trimmed := strings.TrimRight(out, "\r\n")
+	if trimmed == "" {
+		return "", orphans
+	}
+	return trimmed + "\n", orphans
+}
+
