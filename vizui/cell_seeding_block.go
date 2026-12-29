@@ -56,9 +56,14 @@ type CellSeedingBlockState struct {
 	overageDr          *ui.Signal[string]
 	manualCountDr      *ui.Signal[string]
 	explicitWellsDraft *ui.Signal[string]
+	focusedKey         string
 	countParseErr      string
 	deadParseErr       string
 	dilutParseErr      string
+	stockConcErr       string
+	targetCellsErr     string
+	volPerWellErr      string
+	overageErr         string
 	paramParseErr      string
 	manualParseErr     string
 	explicitParseErr   string
@@ -134,32 +139,103 @@ func (st *CellSeedingBlockState) ensureDrafts() {
 	}
 }
 
+func (st *CellSeedingBlockState) setFocusedKey(key string, focused bool) {
+	if focused {
+		st.focusedKey = key
+	} else if st.focusedKey == key {
+		st.focusedKey = ""
+	}
+}
+
+func (st *CellSeedingBlockState) isAnyFocused(keys ...string) bool {
+	if st.focusedKey == "" {
+		return false
+	}
+	for _, k := range keys {
+		if st.focusedKey == k {
+			return true
+		}
+	}
+	return false
+}
+
+func floatPtrEqual(a, b *float64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
 // SyncFromExternal refreshes drafts when external edits (e.g. Undo/Redo or YAML load) update inputs.
+// Actively focused inputs and unresolved parse errors on unchanged fields are never clobbered by self-echoes.
 func (st *CellSeedingBlockState) SyncFromExternal(countIn scimath.CellCountInput, seedIn scimath.CellSeedingInput) {
 	if st == nil {
 		return
 	}
+	prevCount := st.CountInput
+	prevSeed := st.SeedingInput
 	st.CountInput = countIn
 	st.SeedingInput = seedIn
-	st.countParseErr = ""
-	st.deadParseErr = ""
-	st.dilutParseErr = ""
 	st.paramParseErr = ""
-	st.manualParseErr = ""
-	st.explicitParseErr = ""
 	st.ensureDrafts()
-	st.squareDraft.Set(formatIntSlice(countIn.SquareCounts))
-	st.deadDraft.Set(formatIntSlice(countIn.DeadCounts))
-	st.dilutDraft.Set(formatFloatClean(countIn.DilutionFactor))
-	st.stockConcDraft.Set(formatOptionalStockConc(seedIn.ActualStockCellsPerML))
-	st.targetCellsDr.Set(formatFloatClean(seedIn.TargetCellsPerWell))
-	st.volPerWellDr.Set(formatFloatClean(seedIn.VolumePerWellUL))
-	st.overageDr.Set(formatFloatCleanZero(seedIn.OveragePct))
-	if seedIn.TargetWellCount > 0 {
-		st.manualCountDr.Set(strconv.Itoa(seedIn.TargetWellCount))
+
+	if !intSlicesEqual(prevCount.SquareCounts, countIn.SquareCounts) || st.countParseErr == "" {
+		st.countParseErr = ""
+		if !st.isAnyFocused("seed-sq:"+st.ID, "seed-compact-sq:"+st.ID) {
+			st.squareDraft.Set(formatIntSlice(countIn.SquareCounts))
+		}
 	}
-	st.explicitWellsDraft.Set(formatWellCSV(st.TargetRef.ExplicitWells))
-	bumpRev(st.bindingRev)
+	if !intSlicesEqual(prevCount.DeadCounts, countIn.DeadCounts) || st.deadParseErr == "" {
+		st.deadParseErr = ""
+		if !st.isAnyFocused("seed-dead:" + st.ID) {
+			st.deadDraft.Set(formatIntSlice(countIn.DeadCounts))
+		}
+	}
+	if prevCount.DilutionFactor != countIn.DilutionFactor || st.dilutParseErr == "" {
+		st.dilutParseErr = ""
+		if !st.isAnyFocused("seed-dil:"+st.ID, "seed-compact-dil:"+st.ID) {
+			st.dilutDraft.Set(formatFloatClean(countIn.DilutionFactor))
+		}
+	}
+	if !floatPtrEqual(prevSeed.ActualStockCellsPerML, seedIn.ActualStockCellsPerML) || st.stockConcErr == "" {
+		st.stockConcErr = ""
+		if !st.isAnyFocused("seed-conc:" + st.ID) {
+			st.stockConcDraft.Set(formatOptionalStockConc(seedIn.ActualStockCellsPerML))
+		}
+	}
+	if prevSeed.TargetCellsPerWell != seedIn.TargetCellsPerWell || st.targetCellsErr == "" {
+		st.targetCellsErr = ""
+		if !st.isAnyFocused("seed-target:"+st.ID, "seed-compact-target:"+st.ID) {
+			st.targetCellsDr.Set(formatFloatClean(seedIn.TargetCellsPerWell))
+		}
+	}
+	if prevSeed.VolumePerWellUL != seedIn.VolumePerWellUL || st.volPerWellErr == "" {
+		st.volPerWellErr = ""
+		if !st.isAnyFocused("seed-vol:"+st.ID, "seed-compact-vol:"+st.ID) {
+			st.volPerWellDr.Set(formatFloatClean(seedIn.VolumePerWellUL))
+		}
+	}
+	if prevSeed.OveragePct != seedIn.OveragePct || st.overageErr == "" {
+		st.overageErr = ""
+		if !st.isAnyFocused("seed-overage:"+st.ID, "seed-compact-overage:"+st.ID) {
+			st.overageDr.Set(formatFloatCleanZero(seedIn.OveragePct))
+		}
+	}
+	if prevSeed.TargetWellCount != seedIn.TargetWellCount || st.manualParseErr == "" {
+		st.manualParseErr = ""
+		if seedIn.TargetWellCount > 0 && !st.isAnyFocused("seed:"+st.ID+":manual-wells", "seed-compact-wells:"+st.ID) {
+			st.manualCountDr.Set(strconv.Itoa(seedIn.TargetWellCount))
+		}
+	}
+	if st.explicitParseErr == "" && !st.isAnyFocused("seed:"+st.ID+":explicit-wells") {
+		st.explicitWellsDraft.Set(formatWellCSV(st.TargetRef.ExplicitWells))
+	}
+	if !st.isAnyFocused("seed:"+st.ID+":manual-wells", "seed:"+st.ID+":explicit-wells") {
+		bumpRev(st.bindingRev)
+	}
 	bumpRev(st.Rev)
 }
 
@@ -228,12 +304,272 @@ func (st *CellSeedingBlockState) effectiveSourceMode() string {
 }
 
 func (st *CellSeedingBlockState) validationError() string {
-	for _, msg := range []string{st.ValidationErr, st.manualParseErr, st.explicitParseErr, st.countParseErr, st.deadParseErr, st.dilutParseErr, st.paramParseErr} {
+	for _, msg := range []string{
+		st.ValidationErr,
+		st.manualParseErr,
+		st.explicitParseErr,
+		st.countParseErr,
+		st.deadParseErr,
+		st.dilutParseErr,
+		st.stockConcErr,
+		st.targetCellsErr,
+		st.volPerWellErr,
+		st.overageErr,
+		st.paramParseErr,
+	} {
 		if strings.TrimSpace(msg) != "" {
 			return msg
 		}
 	}
 	return ""
+}
+
+func intSlicesEqual(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (st *CellSeedingBlockState) applyStockConc(raw string, commit bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		changed := st.SeedingInput.ActualStockCellsPerML != nil || st.stockConcErr != ""
+		if commit {
+			trimDraftOnCommit(st.stockConcDraft)
+		}
+		st.stockConcErr = ""
+		st.SeedingInput.ActualStockCellsPerML = nil
+		if changed {
+			bumpRev(st.Rev)
+			if st.OnChange != nil {
+				st.OnChange()
+			}
+		}
+		return
+	}
+	v, ok := parseFiniteFloat(trimmed)
+	if !ok || v <= 0 {
+		if st.stockConcErr != "实测原液浓度必须大于 0" {
+			st.stockConcErr = "实测原液浓度必须大于 0"
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	if commit {
+		trimDraftOnCommit(st.stockConcDraft)
+	}
+	changed := st.stockConcErr != "" || st.SeedingInput.ActualStockCellsPerML == nil || *st.SeedingInput.ActualStockCellsPerML != v
+	st.stockConcErr = ""
+	st.SeedingInput.ActualStockCellsPerML = &v
+	if changed {
+		bumpRev(st.Rev)
+		if st.OnChange != nil {
+			st.OnChange()
+		}
+	}
+}
+
+func (st *CellSeedingBlockState) applySquareCounts(raw string, commit bool) {
+	sq, ok := parseIntCSV(raw)
+	if !ok {
+		if st.countParseErr != "活细胞计数字段必须为非负整数" {
+			st.countParseErr = "活细胞计数字段必须为非负整数"
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	if commit {
+		trimDraftOnCommit(st.squareDraft)
+	}
+	changed := st.countParseErr != "" || !intSlicesEqual(st.CountInput.SquareCounts, sq)
+	st.countParseErr = ""
+	st.CountInput.SquareCounts = sq
+	if changed {
+		bumpRev(st.Rev)
+		if st.OnChange != nil {
+			st.OnChange()
+		}
+	}
+}
+
+func (st *CellSeedingBlockState) applyDeadCounts(raw string, commit bool) {
+	dc, ok := parseIntCSV(raw)
+	if !ok {
+		if st.deadParseErr != "死细胞计数字段必须为非负整数" {
+			st.deadParseErr = "死细胞计数字段必须为非负整数"
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	if commit {
+		trimDraftOnCommit(st.deadDraft)
+	}
+	changed := st.deadParseErr != "" || !intSlicesEqual(st.CountInput.DeadCounts, dc)
+	st.deadParseErr = ""
+	st.CountInput.DeadCounts = dc
+	if changed {
+		bumpRev(st.Rev)
+		if st.OnChange != nil {
+			st.OnChange()
+		}
+	}
+}
+
+func (st *CellSeedingBlockState) applyDilution(raw string, commit bool) {
+	df, ok := parseFiniteFloat(raw)
+	if !ok || df <= 0 {
+		if st.dilutParseErr != "稀释倍数必须大于 0" {
+			st.dilutParseErr = "稀释倍数必须大于 0"
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	if commit {
+		trimDraftOnCommit(st.dilutDraft)
+	}
+	changed := st.dilutParseErr != "" || st.CountInput.DilutionFactor != df
+	st.dilutParseErr = ""
+	st.CountInput.DilutionFactor = df
+	if changed {
+		bumpRev(st.Rev)
+		if st.OnChange != nil {
+			st.OnChange()
+		}
+	}
+}
+
+func (st *CellSeedingBlockState) applyTargetCells(raw string, commit bool) {
+	v, ok := parseFiniteFloat(raw)
+	if !ok || v <= 0 {
+		if st.targetCellsErr != "每孔目标细胞数必须大于 0" {
+			st.targetCellsErr = "每孔目标细胞数必须大于 0"
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	if commit {
+		trimDraftOnCommit(st.targetCellsDr)
+	}
+	changed := st.targetCellsErr != "" || st.SeedingInput.TargetCellsPerWell != v
+	st.targetCellsErr = ""
+	st.SeedingInput.TargetCellsPerWell = v
+	if changed {
+		bumpRev(st.Rev)
+		if st.OnChange != nil {
+			st.OnChange()
+		}
+	}
+}
+
+func (st *CellSeedingBlockState) applyVolPerWell(raw string, commit bool) {
+	v, ok := parseFiniteFloat(raw)
+	if !ok || v <= 0 {
+		if st.volPerWellErr != "单孔接种体积必须大于 0" {
+			st.volPerWellErr = "单孔接种体积必须大于 0"
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	if commit {
+		trimDraftOnCommit(st.volPerWellDr)
+	}
+	changed := st.volPerWellErr != "" || st.SeedingInput.VolumePerWellUL != v
+	st.volPerWellErr = ""
+	st.SeedingInput.VolumePerWellUL = v
+	if changed {
+		bumpRev(st.Rev)
+		if st.OnChange != nil {
+			st.OnChange()
+		}
+	}
+}
+
+func (st *CellSeedingBlockState) applyOverage(raw string, commit bool) {
+	v, ok := parseFiniteFloat(raw)
+	if !ok || v < 0 {
+		if st.overageErr != "配制余量百分比不能为负" {
+			st.overageErr = "配制余量百分比不能为负"
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	if commit {
+		trimDraftOnCommit(st.overageDr)
+	}
+	changed := st.overageErr != "" || st.SeedingInput.OveragePct != v
+	st.overageErr = ""
+	st.SeedingInput.OveragePct = v
+	if changed {
+		bumpRev(st.Rev)
+		if st.OnChange != nil {
+			st.OnChange()
+		}
+	}
+}
+
+func (st *CellSeedingBlockState) applyManualCount(raw string, commit bool) {
+	n, ok := parseStrictPositiveInt(raw)
+	if !ok {
+		changed := st.manualParseErr != "目标孔数必须为大于 0 的整数" || st.SeedingInput.TargetWellCount != 0
+		st.manualParseErr = "目标孔数必须为大于 0 的整数"
+		st.SeedingInput.TargetWellCount = 0
+		if changed {
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	if commit {
+		trimDraftOnCommit(st.manualCountDr)
+	}
+	changed := st.manualParseErr != "" || st.SeedingInput.TargetWellCount != n
+	st.manualParseErr = ""
+	st.SeedingInput.TargetWellCount = n
+	if changed {
+		bumpRev(st.Rev)
+		if st.OnChange != nil {
+			st.OnChange()
+		}
+	}
+}
+
+func (st *CellSeedingBlockState) applyExplicitWells(raw string) {
+	ws, ok := parseWellCSV(raw)
+	if !ok {
+		changed := st.explicitParseErr != "目标孔位格式无效（例如 B2, B3, C4）" || len(st.TargetRef.ExplicitWells) != 0
+		st.explicitParseErr = "目标孔位格式无效（例如 B2, B3, C4）"
+		st.TargetRef.ExplicitWells = nil
+		if changed {
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	changed := st.explicitParseErr != "" || !stringSlicesEqual(st.TargetRef.ExplicitWells, ws)
+	st.explicitParseErr = ""
+	st.TargetRef.ExplicitWells = ws
+	if changed {
+		bumpRev(st.Rev)
+		if st.OnChange != nil {
+			st.OnChange()
+		}
+	}
 }
 
 // Evaluate runs the authoritative Core computation for the current state,
@@ -565,127 +901,39 @@ func renderCellSeedingCompact(tok tokens.Tokens, st *CellSeedingBlockState, mobi
 			})
 		},
 		func() {
+			fieldInput := func(key string, sig *ui.Signal[string], ph string, w float32, apply func(string, bool)) {
+				wave1CompactInputWith(key, sig, ph, w, tok, wave1InputOpts{
+					OnChange: func(raw string) { apply(raw, false) },
+					OnCommit: func(raw string) { apply(raw, true) },
+					OnFocus:  func(focused bool) { st.setFocusedKey(key, focused) },
+				})
+			}
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				ui.Text("活细胞浓度 (cells/mL)").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-				wave1CompactInput("seed-conc:"+st.ID, st.stockConcDraft, "留空则按血球计数", 110, tok, func(raw string) {
-					trimmed := strings.TrimSpace(raw)
-					if trimmed == "" {
-						st.paramParseErr = ""
-						st.SeedingInput.ActualStockCellsPerML = nil
-						bumpRev(st.Rev)
-						if st.OnChange != nil {
-							st.OnChange()
-						}
-						return
-					}
-					v, err := strconv.ParseFloat(trimmed, 64)
-					if err != nil || v <= 0 {
-						st.paramParseErr = "实测原液浓度必须大于 0"
-						bumpRev(st.Rev)
-						return
-					}
-					st.paramParseErr = ""
-					st.SeedingInput.ActualStockCellsPerML = &v
-					bumpRev(st.Rev)
-					if st.OnChange != nil {
-						st.OnChange()
-					}
+				wave1FieldPair(tok, "活细胞浓度 (cells/mL)", func() {
+					fieldInput("seed-conc:"+st.ID, st.stockConcDraft, "留空则按血球计数", 110, st.applyStockConc)
 				})
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				ui.Text("各大格活细胞").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-				wave1CompactInput("seed-compact-sq:"+st.ID, st.squareDraft, "如 75, 76, 74, 75", 0, tok, func(raw string) {
-					sq, ok := parseIntCSV(raw)
-					if !ok {
-						st.countParseErr = "活细胞计数字段必须为非负整数"
-						bumpRev(st.Rev)
-						return
-					}
-					st.countParseErr = ""
-					st.CountInput.SquareCounts = sq
-					bumpRev(st.Rev)
-					if st.OnChange != nil {
-						st.OnChange()
-					}
+				wave1GrowFieldPair(tok, "各大格活细胞", 160, func() {
+					fieldInput("seed-compact-sq:"+st.ID, st.squareDraft, "如 75, 76, 74, 75", 0, st.applySquareCounts)
 				})
-				ui.Text("稀释倍数").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-				wave1CompactInput("seed-compact-dil:"+st.ID, st.dilutDraft, "1", 52, tok, func(raw string) {
-					df, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-					if err != nil || df <= 0 {
-						st.dilutParseErr = "稀释倍数必须大于 0"
-						bumpRev(st.Rev)
-						return
-					}
-					st.dilutParseErr = ""
-					st.CountInput.DilutionFactor = df
-					bumpRev(st.Rev)
-					if st.OnChange != nil {
-						st.OnChange()
-					}
+				wave1FieldPair(tok, "稀释倍数", func() {
+					fieldInput("seed-compact-dil:"+st.ID, st.dilutDraft, "1", 52, st.applyDilution)
 				})
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				ui.Text("每孔细胞").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-				wave1CompactInput("seed-compact-target:"+st.ID, st.targetCellsDr, "5000", 72, tok, func(raw string) {
-					v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-					if err != nil || v <= 0 {
-						st.paramParseErr = "每孔目标细胞数必须大于 0"
-						bumpRev(st.Rev)
-						return
-					}
-					st.paramParseErr = ""
-					st.SeedingInput.TargetCellsPerWell = v
-					bumpRev(st.Rev)
-					if st.OnChange != nil {
-						st.OnChange()
-					}
+				wave1FieldPair(tok, "每孔细胞", func() {
+					fieldInput("seed-compact-target:"+st.ID, st.targetCellsDr, "5000", 72, st.applyTargetCells)
 				})
-				ui.Text("单孔体积(µL)").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-				wave1CompactInput("seed-compact-vol:"+st.ID, st.volPerWellDr, "100", 58, tok, func(raw string) {
-					v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-					if err != nil || v <= 0 {
-						st.paramParseErr = "单孔接种体积必须大于 0"
-						bumpRev(st.Rev)
-						return
-					}
-					st.paramParseErr = ""
-					st.SeedingInput.VolumePerWellUL = v
-					bumpRev(st.Rev)
-					if st.OnChange != nil {
-						st.OnChange()
-					}
+				wave1FieldPair(tok, "单孔体积(µL)", func() {
+					fieldInput("seed-compact-vol:"+st.ID, st.volPerWellDr, "100", 58, st.applyVolPerWell)
 				})
-				ui.Text("余量(%)").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-				wave1CompactInput("seed-compact-overage:"+st.ID, st.overageDr, "10", 48, tok, func(raw string) {
-					v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-					if err != nil || v < 0 {
-						st.paramParseErr = "配制余量百分比不能为负"
-						bumpRev(st.Rev)
-						return
-					}
-					st.paramParseErr = ""
-					st.SeedingInput.OveragePct = v
-					bumpRev(st.Rev)
-					if st.OnChange != nil {
-						st.OnChange()
-					}
+				wave1FieldPair(tok, "余量(%)", func() {
+					fieldInput("seed-compact-overage:"+st.ID, st.overageDr, "10", 48, st.applyOverage)
 				})
 				if st.effectiveSourceMode() == "manual" {
-					ui.Text("孔数").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-					wave1CompactInput("seed-compact-wells:"+st.ID, st.manualCountDr, "12", 52, tok, func(raw string) {
-						n, ok := parseStrictPositiveInt(raw)
-						if !ok {
-							st.manualParseErr = "目标孔数必须为大于 0 的整数"
-							st.SeedingInput.TargetWellCount = 0
-							bumpRev(st.Rev)
-							return
-						}
-						st.manualParseErr = ""
-						st.SeedingInput.TargetWellCount = n
-						bumpRev(st.Rev)
-						if st.OnChange != nil {
-							st.OnChange()
-						}
+					wave1FieldPair(tok, "孔数", func() {
+						fieldInput("seed-compact-wells:"+st.ID, st.manualCountDr, "12", 52, st.applyManualCount)
 					})
 				}
 			})
@@ -835,7 +1083,7 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 
 	if !st.ReadOnly {
 		wave1Show(st.bindingRev, func() {
-			renderCalcBindingBar(
+			renderCalcBindingBarWithFocus(
 				tok,
 				"seed:"+st.ID,
 				st.effectiveSourceMode(),
@@ -903,36 +1151,9 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 						st.OnChange()
 					}
 				},
-				func(raw string) {
-					ws, ok := parseWellCSV(raw)
-					if !ok {
-						st.explicitParseErr = "目标孔位格式无效（例如 B2, B3, C4）"
-						st.TargetRef.ExplicitWells = nil
-						bumpRev(st.Rev)
-						return
-					}
-					st.explicitParseErr = ""
-					st.TargetRef.ExplicitWells = ws
-					bumpRev(st.Rev)
-					if st.OnChange != nil {
-						st.OnChange()
-					}
-				},
-				func(raw string) {
-					n, ok := parseStrictPositiveInt(raw)
-					if !ok {
-						st.manualParseErr = "目标孔数必须为大于 0 的整数"
-						st.SeedingInput.TargetWellCount = 0
-						bumpRev(st.Rev)
-						return
-					}
-					st.manualParseErr = ""
-					st.SeedingInput.TargetWellCount = n
-					bumpRev(st.Rev)
-					if st.OnChange != nil {
-						st.OnChange()
-					}
-				},
+				func(raw string) { st.applyExplicitWells(raw) },
+				func(raw string) { st.applyManualCount(raw, false) },
+				func(key string, focused bool) { st.setFocusedKey(key, focused) },
 				st.ReadOnly,
 			)
 		})
@@ -968,58 +1189,30 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 		).Children(body)
 	}
 
+	fieldInput := func(key string, sig *ui.Signal[string], ph string, w float32, apply func(string, bool)) {
+		wave1CompactInputWith(key, sig, ph, w, tok, wave1InputOpts{
+			OnChange: func(raw string) { apply(raw, false) },
+			OnCommit: func(raw string) { apply(raw, true) },
+			OnFocus:  func(focused bool) { st.setFocusedKey(key, focused) },
+		})
+	}
+
 	zoneCount := func() {
 		wrapZone(func() {
 			ui.Text("实测计数").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted))
 
 			if !st.ReadOnly {
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-					ui.Text("各大格活细胞").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-					wave1CompactInput("seed-sq:"+st.ID, st.squareDraft, "如 75, 76, 74, 75", 0, tok, func(raw string) {
-						sq, ok := parseIntCSV(raw)
-						if !ok {
-							st.countParseErr = "活细胞计数字段必须为非负整数"
-							bumpRev(st.Rev)
-							return
-						}
-						st.countParseErr = ""
-						st.CountInput.SquareCounts = sq
-						bumpRev(st.Rev)
-						if st.OnChange != nil {
-							st.OnChange()
-						}
+					wave1GrowFieldPair(tok, "各大格活细胞", 160, func() {
+						fieldInput("seed-sq:"+st.ID, st.squareDraft, "如 75, 76, 74, 75", 0, st.applySquareCounts)
 					})
 				})
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-					ui.Text("死细胞(可选)").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-					wave1CompactInput("seed-dead:"+st.ID, st.deadDraft, "留空为未测", 0, tok, func(raw string) {
-						dc, ok := parseIntCSV(raw)
-						if !ok {
-							st.deadParseErr = "死细胞计数字段必须为非负整数"
-							bumpRev(st.Rev)
-							return
-						}
-						st.deadParseErr = ""
-						st.CountInput.DeadCounts = dc
-						bumpRev(st.Rev)
-						if st.OnChange != nil {
-							st.OnChange()
-						}
+					wave1GrowFieldPair(tok, "死细胞(可选)", 160, func() {
+						fieldInput("seed-dead:"+st.ID, st.deadDraft, "留空为未测", 0, st.applyDeadCounts)
 					})
-					ui.Text("稀释倍数").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-					wave1CompactInput("seed-dil:"+st.ID, st.dilutDraft, "1", 52, tok, func(raw string) {
-						df, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-						if err != nil || df <= 0 {
-							st.dilutParseErr = "稀释倍数必须大于 0"
-							bumpRev(st.Rev)
-							return
-						}
-						st.dilutParseErr = ""
-						st.CountInput.DilutionFactor = df
-						bumpRev(st.Rev)
-						if st.OnChange != nil {
-							st.OnChange()
-						}
+					wave1FieldPair(tok, "稀释倍数", func() {
+						fieldInput("seed-dil:"+st.ID, st.dilutDraft, "1", 52, st.applyDilution)
 					})
 				})
 			}
@@ -1046,9 +1239,9 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 								s.TextColor(tok.Text),
 							)
 							ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
-						geo.StatusGlyph(tok, geo.StatusPlanned, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel(srcTag))
-						ui.Text(srcTag).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
-					})
+								geo.StatusGlyph(tok, geo.StatusPlanned, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel(srcTag))
+								ui.Text(srcTag).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
+							})
 						})
 						if cRes.HasCount {
 							viabText := "活率：未测死细胞"
@@ -1077,50 +1270,14 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 			ui.Text("接种配液").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted))
 			if !st.ReadOnly {
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-					ui.Text("每孔细胞").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-					wave1CompactInput("seed-target:"+st.ID, st.targetCellsDr, "5000", 72, tok, func(raw string) {
-						v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-						if err != nil || v <= 0 {
-							st.paramParseErr = "每孔目标细胞数必须大于 0"
-							bumpRev(st.Rev)
-							return
-						}
-						st.paramParseErr = ""
-						st.SeedingInput.TargetCellsPerWell = v
-						bumpRev(st.Rev)
-						if st.OnChange != nil {
-							st.OnChange()
-						}
+					wave1FieldPair(tok, "每孔细胞", func() {
+						fieldInput("seed-target:"+st.ID, st.targetCellsDr, "5000", 72, st.applyTargetCells)
 					})
-					ui.Text("单孔体积(µL)").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-					wave1CompactInput("seed-vol:"+st.ID, st.volPerWellDr, "100", 58, tok, func(raw string) {
-						v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-						if err != nil || v <= 0 {
-							st.paramParseErr = "单孔接种体积必须大于 0"
-							bumpRev(st.Rev)
-							return
-						}
-						st.paramParseErr = ""
-						st.SeedingInput.VolumePerWellUL = v
-						bumpRev(st.Rev)
-						if st.OnChange != nil {
-							st.OnChange()
-						}
+					wave1FieldPair(tok, "单孔体积(µL)", func() {
+						fieldInput("seed-vol:"+st.ID, st.volPerWellDr, "100", 58, st.applyVolPerWell)
 					})
-					ui.Text("余量(%)").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-					wave1CompactInput("seed-overage:"+st.ID, st.overageDr, "10", 48, tok, func(raw string) {
-						v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-						if err != nil || v < 0 {
-							st.paramParseErr = "配制余量百分比不能为负"
-							bumpRev(st.Rev)
-							return
-						}
-						st.paramParseErr = ""
-						st.SeedingInput.OveragePct = v
-						bumpRev(st.Rev)
-						if st.OnChange != nil {
-							st.OnChange()
-						}
+					wave1FieldPair(tok, "余量(%)", func() {
+						fieldInput("seed-overage:"+st.ID, st.overageDr, "10", 48, st.applyOverage)
 					})
 				})
 			} else {

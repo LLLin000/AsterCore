@@ -890,36 +890,39 @@ func renderStandardCurveCompact(tok tokens.Tokens, st *StandardCurveBlockState, 
 			})
 		},
 		func() {
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				ui.Text("拟合模型").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-				wave1SegmentedSwitcher(tok, "w2-std-compact:model", "w2-std-compact-model-pill", st.Model, []wave1SegmentOption{
-					{Key: "ols", Label: "OLS"},
-					{Key: "wls_1_x", Label: "1/x"},
-					{Key: "wls_1_x2", Label: "1/x²"},
-					{Key: "4pl", Label: "4PL"},
-				}, func(next string) {
-					st.Model = next
-					if st.OnModelChange != nil {
-						st.OnModelChange(next)
-					}
-					bumpRev(st.Rev)
-				})
-			})
-			if len(st.Points) > 0 {
+			wave1Show(st.Rev, func() {
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-					for i, pt := range st.Points {
-						idx := i
-						p := pt
-						lbl := p.Label
-						if lbl == "" {
-							lbl = formatFloatCleanZero(p.X)
-						}
-						wave1PillKey(tok, fmt.Sprintf("w2-std-compact:pt:%d", idx), lbl, p.isIncluded(), func() {
-							toggleStdPoint(st, idx)
+					wave1FieldPair(tok, "拟合模型", func() {
+						wave1SegmentedSwitcher(tok, "w2-std-compact:model", "w2-std-compact-model-pill", st.Model, []wave1SegmentOption{
+							{Key: "ols", Label: "OLS"},
+							{Key: "wls_1_x", Label: "1/x"},
+							{Key: "wls_1_x2", Label: "1/x²"},
+							{Key: "4pl", Label: "4PL"},
+						}, func(next string) {
+							st.Model = next
+							if st.OnModelChange != nil {
+								st.OnModelChange(next)
+							}
+							bumpRev(st.Rev)
 						})
-					}
+					})
 				})
-			}
+				if len(st.Points) > 0 {
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+						for i, pt := range st.Points {
+							idx := i
+							p := pt
+							lbl := p.Label
+							if lbl == "" {
+								lbl = formatFloatCleanZero(p.X)
+							}
+							wave1PillKey(tok, fmt.Sprintf("w2-std-compact:pt:%d", idx), lbl, p.isIncluded(), func() {
+								toggleStdPoint(st, idx)
+							})
+						}
+					})
+				}
+			})
 			_ = mobile
 		},
 		st.CompactFooter,

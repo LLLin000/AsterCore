@@ -35,6 +35,7 @@ func isBlankStepLabel(label string) bool {
 func (s SerialDilutionStepSpec) TransferInUL() float64 { return s.TransferUL }
 
 type SerialDilutionBlockState struct {
+	ID                  string
 	Title               string
 	TopConc             float64
 	ConcUnit            string
@@ -66,11 +67,40 @@ type SerialDilutionBlockState struct {
 	deadDraft   *ui.Signal[string]
 	unitDraft   *ui.Signal[string]
 
+	focusedKey     string
+	topParseErr    string
+	factorParseErr string
+	stepsParseErr  string
+	volParseErr    string
+	deadParseErr   string
+
 	interactCtrl *interact.SessionController
 	overfillSig  *ui.Signal[float64]
 }
 
 const serialMicroWarnUL = 2.0
+
+func localizeSerialErrorZH(msg string) string {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	switch {
+	case strings.Contains(lower, "topconc"):
+		return "起始浓度必须大于 0"
+	case strings.Contains(lower, "dilutionfactor"):
+		return "稀释倍数必须大于 1"
+	case strings.Contains(lower, "steps"):
+		return "步数须为 2–12 的整数"
+	case strings.Contains(lower, "targetstepvolumeul"):
+		return "每步体积必须大于 0"
+	case strings.Contains(lower, "deadvolumeul"):
+		return "死体积不能为负"
+	case strings.Contains(lower, "replicates"):
+		return "复孔数必须至少为 1"
+	case strings.Contains(lower, "must be finite"):
+		return "请输入有效有限数值"
+	default:
+		return msg
+	}
+}
 
 // ComputeSerialDilutionSteps delegates directly to the authoritative scimath reverse
 // ladder solver (scimath.ComputeSerialDilution) so design & UI never diverge.
@@ -96,7 +126,7 @@ func computeSerialDilutionStepsWithReplicates(topConc, factor float64, stepCount
 		Replicates:         replicates,
 	})
 	if !res.Valid {
-		return nil, 0, res.ErrorMsg
+		return nil, 0, localizeSerialErrorZH(res.ErrorMsg)
 	}
 	steps := make([]SerialDilutionStepSpec, 0, len(res.Steps))
 	for _, st := range res.Steps {
@@ -165,6 +195,203 @@ func (st *SerialDilutionBlockState) ensureDrafts() {
 	}
 }
 
+func (st *SerialDilutionBlockState) keyPrefix(compact bool) string {
+	base := "w2-serial"
+	if compact {
+		base = "w2-serial-compact"
+	}
+	if strings.TrimSpace(st.ID) != "" {
+		return base + ":" + st.ID
+	}
+	return base
+}
+
+func (st *SerialDilutionBlockState) setFocusedKey(key string, focused bool) {
+	if focused {
+		st.focusedKey = key
+	} else if st.focusedKey == key {
+		st.focusedKey = ""
+	}
+}
+
+func (st *SerialDilutionBlockState) isFieldFocused(label string) bool {
+	if st.focusedKey == "" {
+		return false
+	}
+	return st.focusedKey == st.keyPrefix(false)+":"+label || st.focusedKey == st.keyPrefix(true)+":"+label
+}
+
+// SyncFromExternal refreshes drafts when external edits (Undo/Redo, YAML sync) update inputs,
+// without clobbering the actively focused input draft or unresolved parse errors on unchanged fields.
+func (st *SerialDilutionBlockState) SyncFromExternal(topConc, factor float64, stepCount int, stepVolUL, deadVolUL float64, includeZero bool) {
+	if st == nil {
+		return
+	}
+	prevTop, prevFactor, prevSteps := st.TopConc, st.DilutionFactor, st.StepCount
+	prevVol, prevDead := st.StepVolumeUL, st.DeadVolumeUL
+	st.TopConc = topConc
+	st.DilutionFactor = factor
+	st.StepCount = stepCount
+	st.StepVolumeUL = stepVolUL
+	st.DeadVolumeUL = deadVolUL
+	st.IncludeZero = includeZero
+	st.ensureDrafts()
+	if prevTop != topConc || st.topParseErr == "" {
+		st.topParseErr = ""
+		if !st.isFieldFocused("起始浓度") {
+			st.topDraft.Set(formatFloatCleanZero(topConc))
+		}
+	}
+	if prevFactor != factor || st.factorParseErr == "" {
+		st.factorParseErr = ""
+		if !st.isFieldFocused("稀释倍数") {
+			st.factorDraft.Set(formatFloatCleanZero(factor))
+		}
+	}
+	if prevSteps != stepCount || st.stepsParseErr == "" {
+		st.stepsParseErr = ""
+		if !st.isFieldFocused("步数") {
+			st.stepsDraft.Set(strconv.Itoa(stepCount))
+		}
+	}
+	if prevVol != stepVolUL || st.volParseErr == "" {
+		st.volParseErr = ""
+		if !st.isFieldFocused("每步 µL") {
+			st.volDraft.Set(formatFloatCleanZero(stepVolUL))
+		}
+	}
+	if prevDead != deadVolUL || st.deadParseErr == "" {
+		st.deadParseErr = ""
+		if !st.isFieldFocused("死体积 µL") {
+			st.deadDraft.Set(formatFloatCleanZero(deadVolUL))
+		}
+	}
+	st.syncOverfillSig()
+	st.Recompute()
+	bumpRev(st.Rev)
+}
+
+func (st *SerialDilutionBlockState) parseValidationError() string {
+	for _, msg := range []string{st.topParseErr, st.factorParseErr, st.stepsParseErr, st.volParseErr, st.deadParseErr} {
+		if strings.TrimSpace(msg) != "" {
+			return msg
+		}
+	}
+	return ""
+}
+
+func (st *SerialDilutionBlockState) applyTopConc(raw string, commit bool) {
+	f, ok := parseFiniteFloat(raw)
+	if !ok || f <= 0 {
+		changed := st.topParseErr != "起始浓度必须大于 0"
+		st.topParseErr = "起始浓度必须大于 0"
+		if changed {
+			st.Recompute()
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	if commit {
+		trimDraftOnCommit(st.topDraft)
+	}
+	changed := st.topParseErr != "" || st.TopConc != f
+	st.topParseErr = ""
+	st.TopConc = f
+	if changed {
+		st.notify()
+	}
+}
+
+func (st *SerialDilutionBlockState) applyFactor(raw string, commit bool) {
+	f, ok := parseFiniteFloat(raw)
+	if !ok || f <= 1 {
+		changed := st.factorParseErr != "稀释倍数必须大于 1"
+		st.factorParseErr = "稀释倍数必须大于 1"
+		if changed {
+			st.Recompute()
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	if commit {
+		trimDraftOnCommit(st.factorDraft)
+	}
+	changed := st.factorParseErr != "" || st.DilutionFactor != f
+	st.factorParseErr = ""
+	st.DilutionFactor = f
+	if changed {
+		st.notify()
+	}
+}
+
+func (st *SerialDilutionBlockState) applySteps(raw string, commit bool) {
+	n, ok := parseStrictPositiveInt(raw)
+	if !ok || n < 2 || n > 12 {
+		changed := st.stepsParseErr != "步数须为 2–12 的整数"
+		st.stepsParseErr = "步数须为 2–12 的整数"
+		if changed {
+			st.Recompute()
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	if commit {
+		trimDraftOnCommit(st.stepsDraft)
+	}
+	changed := st.stepsParseErr != "" || st.StepCount != n
+	st.stepsParseErr = ""
+	st.StepCount = n
+	if changed {
+		st.notify()
+	}
+}
+
+func (st *SerialDilutionBlockState) applyStepVol(raw string, commit bool) {
+	f, ok := parseFiniteFloat(raw)
+	if !ok || f <= 0 {
+		changed := st.volParseErr != "每步体积必须大于 0"
+		st.volParseErr = "每步体积必须大于 0"
+		if changed {
+			st.Recompute()
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	if commit {
+		trimDraftOnCommit(st.volDraft)
+	}
+	changed := st.volParseErr != "" || st.StepVolumeUL != f
+	st.volParseErr = ""
+	st.StepVolumeUL = f
+	st.syncOverfillSig()
+	if changed {
+		st.notify()
+	}
+}
+
+func (st *SerialDilutionBlockState) applyDeadVol(raw string, commit bool) {
+	f, ok := parseFiniteFloat(raw)
+	if !ok || f < 0 {
+		changed := st.deadParseErr != "死体积不能为负"
+		st.deadParseErr = "死体积不能为负"
+		if changed {
+			st.Recompute()
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	if commit {
+		trimDraftOnCommit(st.deadDraft)
+	}
+	changed := st.deadParseErr != "" || st.DeadVolumeUL != f
+	st.deadParseErr = ""
+	st.DeadVolumeUL = f
+	st.syncOverfillSig()
+	if changed {
+		st.notify()
+	}
+}
+
 func (st *SerialDilutionBlockState) derivedOverfillPct() float64 {
 	if st.StepVolumeUL <= 0 || st.DeadVolumeUL <= 0 {
 		return 0
@@ -179,6 +406,10 @@ func (st *SerialDilutionBlockState) syncOverfillSig() {
 }
 
 func (st *SerialDilutionBlockState) Recompute() {
+	if parseErr := st.parseValidationError(); parseErr != "" {
+		st.ValidationErr = parseErr
+		return
+	}
 	reps := st.Replicates
 	if reps < 1 {
 		reps = 1
@@ -201,7 +432,7 @@ func (st *SerialDilutionBlockState) HasMicroWarn() bool {
 func (st *SerialDilutionBlockState) notify() {
 	st.Recompute()
 	bumpRev(st.Rev)
-	if st.OnChange != nil {
+	if st.OnChange != nil && st.ValidationErr == "" {
 		st.OnChange()
 	}
 }
@@ -221,7 +452,7 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 	// normalizeDensityTier may map to other names; treat micro/compact as compact density visually
 	compact := density == "micro" || density == "compact" || st.Density == "micro" || st.Density == "compact"
 
-	return ui.Column().Key("w2-serial-dilution").Style(
+	return ui.Column().Key(st.keyPrefix(false)).Style(
 		s.Width(s.Fill), s.Radius(float32(tok.PanelRadius)), s.Background(tok.Surface),
 		s.BorderWidth(1), s.BorderColor(tok.BorderSubtle),
 		s.Padding(float32(tok.Spacing16)), s.Gap(float32(tok.Spacing12)),
@@ -244,55 +475,39 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 					ui.Text(st.ValidationErr).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.DangerText))
 				})
 			}
-			if st.HasMicroWarn() {
+			if st.ValidationErr == "" && st.HasMicroWarn() {
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Warning.Alpha(0.08)), s.BorderWidth(0)).Children(func() {
 					ui.Text("微体积警报 (< 2 µL)").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.WarningText))
 					ui.Text("移液体积过小，误差显著放大，请改用中间稀释。").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.WarningText))
 				})
 			}
+		})
 
-			if !st.ReadOnly {
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-					field := func(label string, sig *ui.Signal[string], apply func(string)) {
-						ui.Text(label).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
-						wave1CompactInput("w2-serial:"+label, sig, "", float32(tok.Spacing48)+float32(tok.Spacing24), tok, func(v string) {
-							apply(v)
-							st.notify()
-						})
-					}
-					field("起始浓度", st.topDraft, func(v string) {
-						if f, e := strconv.ParseFloat(strings.TrimSpace(v), 64); e == nil {
-							st.TopConc = f
-						}
+		// Inputs sit OUTSIDE wave1Show(st.Rev) so live recomputation never unmounts focused TextInputs.
+		if !st.ReadOnly {
+			pfx := st.keyPrefix(false)
+			field := func(label string, sig *ui.Signal[string], apply func(string, bool)) {
+				key := pfx + ":" + label
+				wave1FieldPair(tok, label, func() {
+					wave1CompactInputWith(key, sig, "", float32(tok.Spacing48)+float32(tok.Spacing24), tok, wave1InputOpts{
+						OnChange: func(v string) { apply(v, false) },
+						OnCommit: func(v string) { apply(v, true) },
+						OnFocus:  func(focused bool) { st.setFocusedKey(key, focused) },
 					})
-					field("稀释倍数", st.factorDraft, func(v string) {
-						if f, e := strconv.ParseFloat(strings.TrimSpace(v), 64); e == nil {
-							st.DilutionFactor = f
-						}
-					})
-					field("步数", st.stepsDraft, func(v string) {
-						if n, e := strconv.Atoi(strings.TrimSpace(v)); e == nil {
-							st.StepCount = n
-						}
-					})
-					field("每步 µL", st.volDraft, func(v string) {
-						if f, e := strconv.ParseFloat(strings.TrimSpace(v), 64); e == nil {
-							st.StepVolumeUL = f
-							st.syncOverfillSig()
-						}
-					})
-					field("死体积 µL", st.deadDraft, func(v string) {
-						if f, e := strconv.ParseFloat(strings.TrimSpace(v), 64); e == nil {
-							st.DeadVolumeUL = f
-							st.syncOverfillSig()
-						}
-					})
+				})
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				field("起始浓度", st.topDraft, st.applyTopConc)
+				field("稀释倍数", st.factorDraft, st.applyFactor)
+				field("步数", st.stepsDraft, st.applySteps)
+				field("每步 µL", st.volDraft, st.applyStepVol)
+				field("死体积 µL", st.deadDraft, st.applyDeadVol)
+				wave1Show(st.Rev, func() {
 					if st.DebugMode {
 						// developer density pills
 						for _, d := range []string{"micro", "compact", "body", "operate"} {
-							lbl := d
-							wave1PillKey(tok, "w2-serial:density:"+d, lbl, st.Density == d, func() {
-								dd := d
+							dd := d
+							wave1PillKey(tok, pfx+":density:"+dd, dd, st.Density == dd, func() {
 								st.Density = dd
 								bumpRev(st.Rev)
 								if st.OnChange != nil {
@@ -301,13 +516,13 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 							})
 						}
 					}
-					wave1PillKey(tok, "w2-serial:include-zero", "含空白", st.IncludeZero, func() {
+					wave1PillKey(tok, pfx+":include-zero", "含空白", st.IncludeZero, func() {
 						st.IncludeZero = !st.IncludeZero
 						st.notify()
 					})
 				})
-			}
-		})
+			})
+		}
 
 		// Integrated volume-budget & dead-volume scrub strip directly ABOVE the dilution ladder.
 		// The ScrubTrack sits outside wave1Show(st.Rev) so dragging updates the ladder live without unmounting.
@@ -352,8 +567,11 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 					base = 100
 				}
 				dead := math.Round(base*(pct/100.0)*100) / 100
+				st.deadParseErr = ""
 				st.DeadVolumeUL = dead
-				st.deadDraft.Set(formatFloatCleanZero(dead))
+				if !st.isFieldFocused("死体积 µL") {
+					st.deadDraft.Set(formatFloatCleanZero(dead))
+				}
 				if commit {
 					st.notify()
 				} else {
@@ -637,42 +855,28 @@ func renderSerialDilutionCompact(tok tokens.Tokens, st *SerialDilutionBlockState
 			})
 		},
 		func() {
+			pfx := st.keyPrefix(true)
+			field := func(label string, sig *ui.Signal[string], apply func(string, bool)) {
+				key := pfx + ":" + label
+				wave1FieldPair(tok, label, func() {
+					wave1CompactInputWith(key, sig, "", float32(tok.Spacing48)+float32(tok.Spacing24), tok, wave1InputOpts{
+						OnChange: func(v string) { apply(v, false) },
+						OnCommit: func(v string) { apply(v, true) },
+						OnFocus:  func(focused bool) { st.setFocusedKey(key, focused) },
+					})
+				})
+			}
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				field := func(label string, sig *ui.Signal[string], apply func(string)) {
-					ui.Text(label).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
-					wave1CompactInput("w2-serial-compact:"+label, sig, "", float32(tok.Spacing48)+float32(tok.Spacing24), tok, func(v string) {
-						apply(v)
+				field("起始浓度", st.topDraft, st.applyTopConc)
+				field("稀释倍数", st.factorDraft, st.applyFactor)
+				field("步数", st.stepsDraft, st.applySteps)
+				field("每步 µL", st.volDraft, st.applyStepVol)
+				field("死体积 µL", st.deadDraft, st.applyDeadVol)
+				wave1Show(st.Rev, func() {
+					wave1PillKey(tok, pfx+":include-zero", "含空白", st.IncludeZero, func() {
+						st.IncludeZero = !st.IncludeZero
 						st.notify()
 					})
-				}
-				field("起始浓度", st.topDraft, func(v string) {
-					if f, e := strconv.ParseFloat(strings.TrimSpace(v), 64); e == nil {
-						st.TopConc = f
-					}
-				})
-				field("稀释倍数", st.factorDraft, func(v string) {
-					if f, e := strconv.ParseFloat(strings.TrimSpace(v), 64); e == nil {
-						st.DilutionFactor = f
-					}
-				})
-				field("步数", st.stepsDraft, func(v string) {
-					if n, e := strconv.Atoi(strings.TrimSpace(v)); e == nil {
-						st.StepCount = n
-					}
-				})
-				field("每步 µL", st.volDraft, func(v string) {
-					if f, e := strconv.ParseFloat(strings.TrimSpace(v), 64); e == nil {
-						st.StepVolumeUL = f
-					}
-				})
-				field("死体积 µL", st.deadDraft, func(v string) {
-					if f, e := strconv.ParseFloat(strings.TrimSpace(v), 64); e == nil {
-						st.DeadVolumeUL = f
-					}
-				})
-				wave1PillKey(tok, "w2-serial-compact:include-zero", "含空白", st.IncludeZero, func() {
-					st.IncludeZero = !st.IncludeZero
-					st.notify()
 				})
 			})
 			_ = mobile

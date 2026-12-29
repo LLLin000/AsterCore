@@ -614,21 +614,24 @@ func renderDoseResponseCompact(tok tokens.Tokens, st *DoseResponseBlockState, mo
 			})
 		},
 		func() {
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				ui.Text("曲线模式").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-				activeMode := "dose_response"
-				if st.Mode == "kinetic" {
-					activeMode = "kinetic"
-				}
-				wave1SegmentedSwitcher(tok, "w2-dose-compact:mode", "w2-dose-compact-mode-pill", activeMode, []wave1SegmentOption{
-					{Key: "dose_response", Label: "剂量–反应"},
-					{Key: "kinetic", Label: "动力学"},
-				}, func(next string) {
-					st.Mode = next
-					if st.OnToggleMode != nil {
-						st.OnToggleMode(next)
+			wave1Show(st.Rev, func() {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+					activeMode := "dose_response"
+					if st.Mode == "kinetic" {
+						activeMode = "kinetic"
 					}
-					bumpRev(st.Rev)
+					wave1FieldPair(tok, "曲线模式", func() {
+						wave1SegmentedSwitcher(tok, "w2-dose-compact:mode", "w2-dose-compact-mode-pill", activeMode, []wave1SegmentOption{
+							{Key: "dose_response", Label: "剂量–反应"},
+							{Key: "kinetic", Label: "动力学"},
+						}, func(next string) {
+							st.Mode = next
+							if st.OnToggleMode != nil {
+								st.OnToggleMode(next)
+							}
+							bumpRev(st.Rev)
+						})
+					})
 				})
 			})
 			_ = mobile

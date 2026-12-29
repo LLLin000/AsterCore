@@ -51,7 +51,10 @@ type RatioPrepBlockState struct {
 	overageDraft       *ui.Signal[string]
 	manualCountDraft   *ui.Signal[string]
 	explicitWellsDraft *ui.Signal[string]
+	focusedKey         string
 	ratioParseErr      string
+	volParseErr        string
+	overageParseErr    string
 	paramParseErr      string
 	manualParseErr     string
 	explicitParseErr   string
@@ -118,26 +121,67 @@ func (st *RatioPrepBlockState) ensureDrafts() {
 	}
 }
 
+func (st *RatioPrepBlockState) setFocusedKey(key string, focused bool) {
+	if focused {
+		st.focusedKey = key
+	} else if st.focusedKey == key {
+		st.focusedKey = ""
+	}
+}
+
+func (st *RatioPrepBlockState) isAnyFocused(keys ...string) bool {
+	if st.focusedKey == "" {
+		return false
+	}
+	for _, k := range keys {
+		if st.focusedKey == k {
+			return true
+		}
+	}
+	return false
+}
+
 // SyncFromExternal updates drafts when external edits (Undo/Redo, YAML edits) occur.
+// Actively focused inputs and unresolved parse errors on unchanged fields are never clobbered by self-echoes.
 func (st *RatioPrepBlockState) SyncFromExternal(in scimath.RatioDilutionInput) {
 	if st == nil {
 		return
 	}
+	prev := st.Input
 	st.Input = in
-	st.ratioParseErr = ""
 	st.paramParseErr = ""
-	st.manualParseErr = ""
-	st.explicitParseErr = ""
 	st.ensureDrafts()
-	st.ratioDenomDraft.Set(formatFloatCleanZero(in.RatioDenom))
-	st.volTargetDraft.Set(formatFloatCleanZero(in.VolumePerTargetUL))
-	st.overageDraft.Set(formatFloatCleanZero(in.OveragePct))
-	st.overfillSig.Set(in.OveragePct)
-	if in.TargetCount > 0 {
-		st.manualCountDraft.Set(strconv.Itoa(in.TargetCount))
+	if prev.RatioDenom != in.RatioDenom || st.ratioParseErr == "" {
+		st.ratioParseErr = ""
+		if !st.isAnyFocused("ratio-denom:"+st.ID, "ratio-compact-denom:"+st.ID) {
+			st.ratioDenomDraft.Set(formatFloatCleanZero(in.RatioDenom))
+		}
 	}
-	st.explicitWellsDraft.Set(formatWellCSV(st.TargetRef.ExplicitWells))
-	bumpRev(st.bindingRev)
+	if prev.VolumePerTargetUL != in.VolumePerTargetUL || st.volParseErr == "" {
+		st.volParseErr = ""
+		if !st.isAnyFocused("ratio-vol:"+st.ID, "ratio-compact-vol:"+st.ID) {
+			st.volTargetDraft.Set(formatFloatCleanZero(in.VolumePerTargetUL))
+		}
+	}
+	if prev.OveragePct != in.OveragePct || st.overageParseErr == "" {
+		st.overageParseErr = ""
+		if !st.isAnyFocused("ratio-compact-overage:" + st.ID) {
+			st.overageDraft.Set(formatFloatCleanZero(in.OveragePct))
+		}
+	}
+	st.overfillSig.Set(in.OveragePct)
+	if prev.TargetCount != in.TargetCount || st.manualParseErr == "" {
+		st.manualParseErr = ""
+		if in.TargetCount > 0 && !st.isAnyFocused("ratio:"+st.ID+":manual-wells", "ratio-compact-wells:"+st.ID) {
+			st.manualCountDraft.Set(strconv.Itoa(in.TargetCount))
+		}
+	}
+	if st.explicitParseErr == "" && !st.isAnyFocused("ratio:"+st.ID+":explicit-wells") {
+		st.explicitWellsDraft.Set(formatWellCSV(st.TargetRef.ExplicitWells))
+	}
+	if !st.isAnyFocused("ratio:"+st.ID+":manual-wells", "ratio:"+st.ID+":explicit-wells") {
+		bumpRev(st.bindingRev)
+	}
 	bumpRev(st.Rev)
 }
 
@@ -147,12 +191,146 @@ func (st *RatioPrepBlockState) effectiveSourceMode() string {
 }
 
 func (st *RatioPrepBlockState) validationError() string {
-	for _, msg := range []string{st.ValidationErr, st.manualParseErr, st.explicitParseErr, st.ratioParseErr, st.paramParseErr} {
+	for _, msg := range []string{
+		st.ValidationErr,
+		st.manualParseErr,
+		st.explicitParseErr,
+		st.ratioParseErr,
+		st.volParseErr,
+		st.overageParseErr,
+		st.paramParseErr,
+	} {
 		if strings.TrimSpace(msg) != "" {
 			return msg
 		}
 	}
 	return ""
+}
+
+func (st *RatioPrepBlockState) applyRatioDenom(raw string, commit bool) {
+	val, ok := parseFiniteFloat(raw)
+	if !ok || val <= 1 {
+		changed := st.ratioParseErr != "稀释分母必须大于 1"
+		st.ratioParseErr = "稀释分母必须大于 1"
+		if ok {
+			if st.Input.RatioDenom != val {
+				changed = true
+			}
+			st.Input.RatioDenom = val
+		}
+		if changed {
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	if commit {
+		trimDraftOnCommit(st.ratioDenomDraft)
+	}
+	changed := st.ratioParseErr != "" || st.Input.RatioDenom != val
+	st.ratioParseErr = ""
+	st.Input.RatioDenom = val
+	if changed {
+		bumpRev(st.Rev)
+		if st.OnChange != nil {
+			st.OnChange()
+		}
+	}
+}
+
+func (st *RatioPrepBlockState) applyVolPerTarget(raw string, commit bool) {
+	val, ok := parseFiniteFloat(raw)
+	if !ok || val <= 0 {
+		if st.volParseErr != "单孔用量必须大于 0" {
+			st.volParseErr = "单孔用量必须大于 0"
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	if commit {
+		trimDraftOnCommit(st.volTargetDraft)
+	}
+	changed := st.volParseErr != "" || st.Input.VolumePerTargetUL != val
+	st.volParseErr = ""
+	st.Input.VolumePerTargetUL = val
+	if changed {
+		bumpRev(st.Rev)
+		if st.OnChange != nil {
+			st.OnChange()
+		}
+	}
+}
+
+func (st *RatioPrepBlockState) applyOverage(raw string, commit bool) {
+	val, ok := parseFiniteFloat(raw)
+	if !ok || val < 0 {
+		if st.overageParseErr != "配制余量百分比不能为负" {
+			st.overageParseErr = "配制余量百分比不能为负"
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	if commit {
+		trimDraftOnCommit(st.overageDraft)
+	}
+	changed := st.overageParseErr != "" || st.Input.OveragePct != val
+	st.overageParseErr = ""
+	st.Input.OveragePct = val
+	if st.overfillSig != nil {
+		st.overfillSig.Set(val)
+	}
+	if changed {
+		bumpRev(st.Rev)
+		if st.OnChange != nil {
+			st.OnChange()
+		}
+	}
+}
+
+func (st *RatioPrepBlockState) applyManualCount(raw string, commit bool) {
+	n, ok := parseStrictPositiveInt(raw)
+	if !ok {
+		changed := st.manualParseErr != "目标孔数必须为大于 0 的整数" || st.Input.TargetCount != 0
+		st.manualParseErr = "目标孔数必须为大于 0 的整数"
+		st.Input.TargetCount = 0
+		if changed {
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	if commit {
+		trimDraftOnCommit(st.manualCountDraft)
+	}
+	changed := st.manualParseErr != "" || st.Input.TargetCount != n
+	st.manualParseErr = ""
+	st.Input.TargetCount = n
+	if changed {
+		bumpRev(st.Rev)
+		if st.OnChange != nil {
+			st.OnChange()
+		}
+	}
+}
+
+func (st *RatioPrepBlockState) applyExplicitWells(raw string) {
+	ws, ok := parseWellCSV(raw)
+	if !ok {
+		changed := st.explicitParseErr != "目标孔位格式无效（例如 B2, B3, C4）" || len(st.TargetRef.ExplicitWells) != 0
+		st.explicitParseErr = "目标孔位格式无效（例如 B2, B3, C4）"
+		st.TargetRef.ExplicitWells = nil
+		if changed {
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	changed := st.explicitParseErr != "" || !stringSlicesEqual(st.TargetRef.ExplicitWells, ws)
+	st.explicitParseErr = ""
+	st.TargetRef.ExplicitWells = ws
+	if changed {
+		bumpRev(st.Rev)
+		if st.OnChange != nil {
+			st.OnChange()
+		}
+	}
 }
 
 // Evaluate resolves bound plate wells strictly (or validates manual count) and runs scimath.ComputeRatioDilution.
@@ -392,70 +570,26 @@ func renderRatioPrepCompact(tok tokens.Tokens, st *RatioPrepBlockState, mobile b
 			})
 		},
 		func() {
+			fieldInput := func(key string, sig *ui.Signal[string], ph string, w float32, apply func(string, bool)) {
+				wave1CompactInputWith(key, sig, ph, w, tok, wave1InputOpts{
+					OnChange: func(raw string) { apply(raw, false) },
+					OnCommit: func(raw string) { apply(raw, true) },
+					OnFocus:  func(focused bool) { st.setFocusedKey(key, focused) },
+				})
+			}
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				ui.Text("稀释比例 1 :").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-				wave1CompactInput("ratio-compact-denom:"+st.ID, st.ratioDenomDraft, "50", 58, tok, func(raw string) {
-					val, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-					if err != nil || val <= 1 {
-						st.ratioParseErr = "稀释分母必须大于 1"
-						st.Input.RatioDenom = val
-						bumpRev(st.Rev)
-						return
-					}
-					st.ratioParseErr = ""
-					st.Input.RatioDenom = val
-					bumpRev(st.Rev)
-					if st.OnChange != nil {
-						st.OnChange()
-					}
+				wave1FieldPair(tok, "稀释比例 1 :", func() {
+					fieldInput("ratio-compact-denom:"+st.ID, st.ratioDenomDraft, "50", 58, st.applyRatioDenom)
 				})
-				ui.Text("单孔用量(µL)").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-				wave1CompactInput("ratio-compact-vol:"+st.ID, st.volTargetDraft, "100", 58, tok, func(raw string) {
-					val, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-					if err != nil || val <= 0 {
-						st.paramParseErr = "单孔用量必须大于 0"
-						bumpRev(st.Rev)
-						return
-					}
-					st.paramParseErr = ""
-					st.Input.VolumePerTargetUL = val
-					bumpRev(st.Rev)
-					if st.OnChange != nil {
-						st.OnChange()
-					}
+				wave1FieldPair(tok, "单孔用量(µL)", func() {
+					fieldInput("ratio-compact-vol:"+st.ID, st.volTargetDraft, "100", 58, st.applyVolPerTarget)
 				})
-				ui.Text("余量(%)").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-				wave1CompactInput("ratio-compact-overage:"+st.ID, st.overageDraft, "10", 48, tok, func(raw string) {
-					val, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-					if err != nil || val < 0 {
-						st.paramParseErr = "配制余量百分比不能为负"
-						bumpRev(st.Rev)
-						return
-					}
-					st.paramParseErr = ""
-					st.Input.OveragePct = val
-					st.overfillSig.Set(val)
-					bumpRev(st.Rev)
-					if st.OnChange != nil {
-						st.OnChange()
-					}
+				wave1FieldPair(tok, "余量(%)", func() {
+					fieldInput("ratio-compact-overage:"+st.ID, st.overageDraft, "10", 48, st.applyOverage)
 				})
 				if st.effectiveSourceMode() == "manual" {
-					ui.Text("孔数").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-					wave1CompactInput("ratio-compact-wells:"+st.ID, st.manualCountDraft, "12", 52, tok, func(raw string) {
-						n, ok := parseStrictPositiveInt(raw)
-						if !ok {
-							st.manualParseErr = "目标孔数必须为大于 0 的整数"
-							st.Input.TargetCount = 0
-							bumpRev(st.Rev)
-							return
-						}
-						st.manualParseErr = ""
-						st.Input.TargetCount = n
-						bumpRev(st.Rev)
-						if st.OnChange != nil {
-							st.OnChange()
-						}
+					wave1FieldPair(tok, "孔数", func() {
+						fieldInput("ratio-compact-wells:"+st.ID, st.manualCountDraft, "12", 52, st.applyManualCount)
 					})
 				}
 			})
@@ -567,7 +701,7 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 
 	if density != "small" && !st.ReadOnly {
 		wave1Show(st.bindingRev, func() {
-			renderCalcBindingBar(
+			renderCalcBindingBarWithFocus(
 				tok,
 				"ratio:"+st.ID,
 				st.effectiveSourceMode(),
@@ -643,36 +777,9 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 						st.OnChange()
 					}
 				},
-				func(raw string) {
-					ws, ok := parseWellCSV(raw)
-					if !ok {
-						st.explicitParseErr = "目标孔位格式无效（例如 B2, B3, C4）"
-						st.TargetRef.ExplicitWells = nil
-						bumpRev(st.Rev)
-						return
-					}
-					st.explicitParseErr = ""
-					st.TargetRef.ExplicitWells = ws
-					bumpRev(st.Rev)
-					if st.OnChange != nil {
-						st.OnChange()
-					}
-				},
-				func(raw string) {
-					n, ok := parseStrictPositiveInt(raw)
-					if !ok {
-						st.manualParseErr = "目标孔数必须为大于 0 的整数"
-						st.Input.TargetCount = 0
-						bumpRev(st.Rev)
-						return
-					}
-					st.manualParseErr = ""
-					st.Input.TargetCount = n
-					bumpRev(st.Rev)
-					if st.OnChange != nil {
-						st.OnChange()
-					}
-				},
+				func(raw string) { st.applyExplicitWells(raw) },
+				func(raw string) { st.applyManualCount(raw, false) },
+				func(key string, focused bool) { st.setFocusedKey(key, focused) },
 				st.ReadOnly,
 			)
 			// Optional stain_panel / layer filter when bound container declares layer values
@@ -690,7 +797,7 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 						curPanel = strings.TrimSpace(st.TargetRef.LayerFilter["stain_panel"])
 					}
 					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-						ui.Text("抗体/指标筛选").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+						ui.Text("抗体/指标筛选").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true), s.NoShrink(true))
 						wave1PillKey(tok, "ratio:"+st.ID+":panel:all", "全部指标", curPanel == "", func() {
 							if st.TargetRef.LayerFilter != nil {
 								delete(st.TargetRef.LayerFilter, "stain_panel")
@@ -720,37 +827,19 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 			}
 		})
 
-		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-			ui.Text("稀释比例 1 :").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-			wave1CompactInput("ratio-denom:"+st.ID, st.ratioDenomDraft, "50", 58, tok, func(raw string) {
-				val, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-				if err != nil || val <= 1 {
-					st.ratioParseErr = "稀释分母必须大于 1"
-					st.Input.RatioDenom = val
-					bumpRev(st.Rev)
-					return
-				}
-				st.ratioParseErr = ""
-				st.Input.RatioDenom = val
-				bumpRev(st.Rev)
-				if st.OnChange != nil {
-					st.OnChange()
-				}
+		fieldInput := func(key string, sig *ui.Signal[string], ph string, w float32, apply func(string, bool)) {
+			wave1CompactInputWith(key, sig, ph, w, tok, wave1InputOpts{
+				OnChange: func(raw string) { apply(raw, false) },
+				OnCommit: func(raw string) { apply(raw, true) },
+				OnFocus:  func(focused bool) { st.setFocusedKey(key, focused) },
 			})
-			ui.Text("单孔用量(µL)").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-			wave1CompactInput("ratio-vol:"+st.ID, st.volTargetDraft, "100", 58, tok, func(raw string) {
-				val, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-				if err != nil || val <= 0 {
-					st.paramParseErr = "单孔用量必须大于 0"
-					bumpRev(st.Rev)
-					return
-				}
-				st.paramParseErr = ""
-				st.Input.VolumePerTargetUL = val
-				bumpRev(st.Rev)
-				if st.OnChange != nil {
-					st.OnChange()
-				}
+		}
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+			wave1FieldPair(tok, "稀释比例 1 :", func() {
+				fieldInput("ratio-denom:"+st.ID, st.ratioDenomDraft, "50", 58, st.applyRatioDenom)
+			})
+			wave1FieldPair(tok, "单孔用量(µL)", func() {
+				fieldInput("ratio-vol:"+st.ID, st.volTargetDraft, "100", 58, st.applyVolPerTarget)
 			})
 		})
 	}
@@ -831,9 +920,12 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 				if pct < 0 {
 					return
 				}
+				st.overageParseErr = ""
 				st.paramParseErr = ""
 				st.Input.OveragePct = pct
-				st.overageDraft.Set(formatFloatCleanZero(pct))
+				if !st.isAnyFocused("ratio-compact-overage:" + st.ID) {
+					st.overageDraft.Set(formatFloatCleanZero(pct))
+				}
 				bumpRev(st.Rev)
 				if commit && st.OnChange != nil {
 					st.OnChange()

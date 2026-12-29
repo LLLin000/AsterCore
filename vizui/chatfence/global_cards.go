@@ -1762,7 +1762,7 @@ func parseTimerSteps(data map[string]any) []timerPlanStep {
 		isHandsOn := !isWait
 		modeLabel := "人工操作"
 		if !isHandsOn {
-			modeLabel = "孵育等待"
+			modeLabel = "等待"
 		}
 		out = append(out, timerPlanStep{
 			Title:     title,
@@ -1803,24 +1803,24 @@ func renderTimerPlanCard(tok tokens.Tokens, parsed ParsedAsterLabFence, _ Config
 		s.Padding(float32(tok.Spacing12)),
 		s.Gap(float32(tok.Spacing12)),
 	).Children(func() {
-		// 1. KPI strip keeping Hands-On strictly separated from Incubation/Waiting.
+		// 1. KPI strip keeping Hands-On strictly separated from Waiting.
 		renderFenceKPIStrip(tok, [][2]string{
 			{"人工操作", formatMinutesZH(handsOnMin)},
-			{"孵育等待", formatMinutesZH(waitMin)},
+			{"等待", formatMinutesZH(waitMin)},
 			{"预计总耗时", formatMinutesZH(totalMin)},
 			{"人工占比", fmt.Sprintf("%d%%", handsPct)},
 		})
 
-		// 2. Proportional Hands-On vs Incubation/Waiting RatioBar.
+		// 2. Proportional Hands-On vs Waiting RatioBar.
 		ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
 			geo.RatioBar(tok, []geo.RatioSegment{
 				{Fraction: handsFrac, Color: tok.Text.Alpha(0.84), Label: "人工操作"},
-				{Fraction: waitFrac, Color: tok.InfoText.Alpha(0.42), Label: "孵育等待"},
-			}, geo.WithRatioHeight(float32(tok.Spacing8)), geo.WithRatioLabel("人工操作与孵育等待比例"))
+				{Fraction: waitFrac, Color: tok.InfoText.Alpha(0.42), Label: "等待"},
+			}, geo.WithRatioHeight(float32(tok.Spacing8)), geo.WithRatioLabel("人工操作与等待比例"))
 
 			ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(float32(tok.Spacing12))).Children(func() {
 				renderWellLegendDot(tok, tok.Text.Alpha(0.84), false, fmt.Sprintf("人工操作（%s）", formatMinutesZH(handsOnMin)))
-				renderWellLegendDot(tok, tok.InfoText.Alpha(0.42), false, fmt.Sprintf("孵育等待（%s）", formatMinutesZH(waitMin)))
+				renderWellLegendDot(tok, tok.InfoText.Alpha(0.42), false, fmt.Sprintf("等待（%s）", formatMinutesZH(waitMin)))
 			})
 		})
 
@@ -2340,13 +2340,14 @@ func mapTimelineStatus(raw string) (geo.StatusState, string) {
 }
 
 func localizeStepTypeZH(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	switch lower {
 	case "":
 		return ""
 	case "hands_on", "handson", "manual", "operation", "active", "人工操作":
 		return "人工操作"
-	case "incubation", "incubate", "wait", "waiting", "孵育", "孵育等待":
-		return "孵育等待"
+	case "incubation", "incubate", "wait", "waiting", "孵育", "等待":
+		return "等待"
 	case "checkpoint", "readout", "assay", "detection", "检测读数":
 		return "检测读数"
 	case "milestone", "关键节点":
@@ -2356,6 +2357,9 @@ func localizeStepTypeZH(raw string) string {
 	case "prep", "reagent", "配液":
 		return "备料配液"
 	default:
+		if strings.Contains(lower, "孵育") || strings.Contains(lower, "等待") {
+			return "等待"
+		}
 		return sanitizeDisplayText(raw)
 	}
 }

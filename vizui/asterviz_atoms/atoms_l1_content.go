@@ -897,10 +897,14 @@ func renderSelect(node *ir.ComponentInstance, ctx RenderCtx) ui.Element {
 	}
 
 	sig := ui.NewSignal(cur)
-	initial := cur
+	last := cur
 	ui.Effect(func() {
 		next := sig.Get()
-		if ctx.Host != nil && !ctx.ReadOnly && next != initial {
+		if next == last {
+			return
+		}
+		last = next
+		if ctx.Host != nil && !ctx.ReadOnly {
 			ctx.Host.SetState(stateID, next)
 		}
 	})
@@ -987,10 +991,14 @@ func renderToggle(node *ir.ComponentInstance, ctx RenderCtx) ui.Element {
 	val := propBool(node, "value", ctx, false)
 	stateID := bindingStateID(node, "value")
 	sig := ui.NewSignal(val)
-	initial := val
+	last := val
 	ui.Effect(func() {
 		next := sig.Get()
-		if ctx.Host != nil && !ctx.ReadOnly && next != initial {
+		if next == last {
+			return
+		}
+		last = next
+		if ctx.Host != nil && !ctx.ReadOnly {
 			ctx.Host.SetState(stateID, next)
 		}
 	})
