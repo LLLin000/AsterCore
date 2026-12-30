@@ -3,6 +3,7 @@ package vizui
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -444,12 +445,198 @@ func RenderRandomizationContent(tok tokens.Tokens, st *RandomizationState, mobil
 }
 
 // --- SC-15 Centrifuge & SC-16 Molarity ---
+
+type rotorPreset struct {
+	Key    string
+	Label  string
+	Name   string
+	Radius float64
+	MaxRPM float64
+	MaxRCF float64
+}
+
+var defaultRotorPresets = []rotorPreset{
+	{Key: "f45", Label: "F45 · 85mm", Name: "F45-24-11 (24孔微量转子)", Radius: 85, MaxRPM: 15000, MaxRCF: 21300},
+	{Key: "a462", Label: "A-4-62 · 180mm", Name: "A-4-62 (水平吊篮转子)", Radius: 180, MaxRPM: 4000, MaxRCF: 3220},
+	{Key: "fa45", Label: "FA-45 · 95mm", Name: "FA-45-30-11 (高速角转子)", Radius: 95, MaxRPM: 14000, MaxRCF: 20800},
+}
+
+func w6FmtFloat(v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return "0"
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
+func w6FmtOptFloat(v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v == 0 {
+		return ""
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
 type CentrifugeState struct {
-	ID       string
-	Model    asterdoc.CentrifugeModel
-	ReadOnly bool
-	Rev      *ui.Signal[uint64]
-	OnChange func()
+	ID         string
+	Model      asterdoc.CentrifugeModel
+	ReadOnly   bool
+	Rev        *ui.Signal[uint64]
+	OnChange   func()
+	FocusedKey string
+
+	rDraft      *ui.Signal[string]
+	rpmDraft    *ui.Signal[string]
+	rcfDraft    *ui.Signal[string]
+	maxRPMDraft *ui.Signal[string]
+	maxRCFDraft *ui.Signal[string]
+	durDraft    *ui.Signal[string]
+	tempDraft   *ui.Signal[string]
+	parseErr    string
+	parseErrSig *ui.Signal[string]
+}
+
+func (st *CentrifugeState) ensureRev() *ui.Signal[uint64] {
+	if st.Rev == nil {
+		st.Rev = ui.NewSignal(uint64(1))
+	}
+	return st.Rev
+}
+
+func (st *CentrifugeState) ensureDrafts() {
+	if st.rDraft == nil {
+		st.rDraft = ui.NewSignal(w6FmtFloat(st.Model.RadiusMM))
+	}
+	if st.rpmDraft == nil {
+		st.rpmDraft = ui.NewSignal(w6FmtFloat(math.Round(st.Model.RPM)))
+	}
+	if st.rcfDraft == nil {
+		st.rcfDraft = ui.NewSignal(w6FmtFloat(math.Round(st.Model.RCF)))
+	}
+	if st.maxRPMDraft == nil {
+		st.maxRPMDraft = ui.NewSignal(w6FmtOptFloat(st.Model.MaxRotorRPM))
+	}
+	if st.maxRCFDraft == nil {
+		st.maxRCFDraft = ui.NewSignal(w6FmtOptFloat(st.Model.MaxRotorRCF))
+	}
+	if st.durDraft == nil {
+		st.durDraft = ui.NewSignal(w6FmtFloat(st.Model.DurationMin))
+	}
+	if st.tempDraft == nil {
+		st.tempDraft = ui.NewSignal(w6FmtFloat(st.Model.TempC))
+	}
+	if st.parseErrSig == nil {
+		st.parseErrSig = ui.NewSignal(st.parseErr)
+	}
+}
+
+func (st *CentrifugeState) setParseErr(msg string) {
+	st.parseErr = msg
+	if st.parseErrSig != nil && st.parseErrSig.Peek() != msg {
+		st.parseErrSig.Set(msg)
+	}
+}
+
+func (st *CentrifugeState) setFocus(key string, focused bool) {
+	if focused {
+		st.FocusedKey = key
+	} else if st.FocusedKey == key {
+		st.FocusedKey = ""
+	}
+}
+
+// SyncFromExternal refreshes centrifuge drafts when no input inside this block is focused.
+func (st *CentrifugeState) SyncFromExternal(model asterdoc.CentrifugeModel) {
+	if st == nil || st.FocusedKey != "" {
+		return
+	}
+	st.Model = model
+	st.setParseErr("")
+	st.ensureDrafts()
+	st.rDraft.Set(w6FmtFloat(model.RadiusMM))
+	st.rpmDraft.Set(w6FmtFloat(math.Round(model.RPM)))
+	st.rcfDraft.Set(w6FmtFloat(math.Round(model.RCF)))
+	st.maxRPMDraft.Set(w6FmtOptFloat(model.MaxRotorRPM))
+	st.maxRCFDraft.Set(w6FmtOptFloat(model.MaxRotorRCF))
+	st.durDraft.Set(w6FmtFloat(model.DurationMin))
+	st.tempDraft.Set(w6FmtFloat(model.TempC))
+	bumpRev(st.ensureRev())
+}
+
+func (st *CentrifugeState) touch(emit bool) {
+	bumpRev(st.ensureRev())
+	if emit && st.OnChange != nil {
+		st.OnChange()
+	}
+}
+
+func (st *CentrifugeState) applyField(field, raw string, commit bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		switch field {
+		case "max_rpm":
+			st.Model.MaxRotorRPM = 0
+			st.setParseErr("")
+			st.touch(true)
+			return
+		case "max_rcf":
+			st.Model.MaxRotorRCF = 0
+			st.setParseErr("")
+			st.touch(true)
+			return
+		}
+		if commit {
+			st.setParseErr("请输入有效数值")
+		}
+		return
+	}
+	v, ok := parseFiniteFloat(trimmed)
+	if !ok {
+		st.setParseErr("请输入有效数值")
+		return
+	}
+	switch field {
+	case "r_mm":
+		if v <= 0 {
+			st.setParseErr("转子半径必须大于 0 mm")
+			return
+		}
+		st.Model.RadiusMM = v
+	case "rpm":
+		if v < 0 {
+			st.setParseErr("转速 RPM 不能为负")
+			return
+		}
+		st.Model.Mode = "rpm_to_rcf"
+		st.Model.RPM = v
+	case "rcf":
+		if v < 0 {
+			st.setParseErr("离心力 ×g 不能为负")
+			return
+		}
+		st.Model.Mode = "rcf_to_rpm"
+		st.Model.RCF = v
+	case "max_rpm":
+		if v < 0 {
+			st.setParseErr("上限 RPM 不能为负")
+			return
+		}
+		st.Model.MaxRotorRPM = v
+	case "max_rcf":
+		if v < 0 {
+			st.setParseErr("上限 ×g 不能为负")
+			return
+		}
+		st.Model.MaxRotorRCF = v
+	case "dur":
+		if v < 0 {
+			st.setParseErr("时长不能为负")
+			return
+		}
+		st.Model.DurationMin = v
+	case "temp":
+		st.Model.TempC = v
+	}
+	st.setParseErr("")
+	st.touch(true)
 }
 
 func RenderCentrifugeBlock(tok tokens.Tokens, st *CentrifugeState, mobile bool) ui.Element {
@@ -463,19 +650,34 @@ func RenderCentrifugeContent(tok tokens.Tokens, st *CentrifugeState, mobile bool
 	if st == nil {
 		return
 	}
-	if st.Rev == nil {
-		st.Rev = ui.NewSignal(uint64(1))
-	}
-	wave1Show(st.Rev, func() {
+	rev := st.ensureRev()
+	st.ensureDrafts()
+	wave1Show(rev, func() {
+		mode := strings.ToLower(strings.TrimSpace(st.Model.Mode))
+		if mode != "rpm_to_rcf" {
+			mode = "rcf_to_rpm"
+		}
 		res := scimath.ComputeCentrifuge(scimath.CentrifugeInput{
-			Mode: st.Model.Mode, RadiusMM: st.Model.RadiusMM, RPM: st.Model.RPM, RCF: st.Model.RCF, MaxRotorRPM: st.Model.MaxRotorRPM, DurationMin: st.Model.DurationMin,
+			Mode:        mode,
+			RadiusMM:    st.Model.RadiusMM,
+			RPM:         st.Model.RPM,
+			RCF:         st.Model.RCF,
+			MaxRotorRPM: st.Model.MaxRotorRPM,
+			MaxRotorRCF: st.Model.MaxRotorRCF,
+			DurationMin: st.Model.DurationMin,
+			TempC:       st.Model.TempC,
 		})
+		overRPM := res.Valid && st.Model.MaxRotorRPM > 0 && res.RPM > st.Model.MaxRotorRPM
+		overRCF := res.Valid && st.Model.MaxRotorRCF > 0 && res.RCF > st.Model.MaxRotorRCF
+		overLimit := overRPM || overRCF || res.SafetyWarn != ""
+
+		// Header
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			switch {
 			case !res.Valid:
 				geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("离心参数异常"))
-			case res.SafetyWarn != "":
-				geo.StatusGlyph(tok, geo.StatusBlocked, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("超出转子上限"))
+			case overLimit:
+				geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("超转子上限"))
 			default:
 				geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("转速安全"))
 			}
@@ -485,51 +687,385 @@ func RenderCentrifugeContent(tok tokens.Tokens, st *CentrifugeState, mobile bool
 			} else {
 				wave1StatusBadge(tok, res.Error, "danger")
 			}
-			if res.SafetyWarn != "" {
-				wave1StatusBadge(tok, res.SafetyWarn, "warning")
+			if overLimit {
+				wave1StatusBadge(tok, "⛔ 超转子上限", "danger")
+			} else if res.Valid {
+				wave1StatusBadge(tok, "安全 ✓", "success")
 			}
 		})
-		if res.Valid && st.Model.MaxRotorRPM > 0 {
-			rpmFrac := float32(res.RPM / st.Model.MaxRotorRPM)
+
+		// Mode switcher + rotor presets
+		if !st.ReadOnly {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				wave1SegmentedSwitcher(tok, "cent-mode:"+st.ID, "cent-mode-pill:"+st.ID, mode, []wave1SegmentOption{
+					{Key: "rcf_to_rpm", Label: "×g→RPM"},
+					{Key: "rpm_to_rcf", Label: "RPM→×g"},
+				}, func(next string) {
+					if res.Valid {
+						st.Model.RPM = res.RPM
+						st.Model.RCF = res.RCF
+						st.rpmDraft.Set(w6FmtFloat(math.Round(res.RPM)))
+						st.rcfDraft.Set(w6FmtFloat(math.Round(res.RCF)))
+					}
+					st.Model.Mode = next
+					st.parseErr = ""
+					st.touch(true)
+				})
+				for _, rp := range defaultRotorPresets {
+					preset := rp
+					active := math.Abs(st.Model.RadiusMM-preset.Radius) < 0.01 &&
+						math.Abs(st.Model.MaxRotorRPM-preset.MaxRPM) < 1
+					wave1PillKey(tok, fmt.Sprintf("cent-rotor:%s:%s", st.ID, preset.Key), preset.Label, active, func() {
+						st.Model.RotorName = preset.Name
+						st.Model.RadiusMM = preset.Radius
+						st.Model.MaxRotorRPM = preset.MaxRPM
+						st.Model.MaxRotorRCF = preset.MaxRCF
+						st.rDraft.Set(w6FmtFloat(preset.Radius))
+						st.maxRPMDraft.Set(w6FmtFloat(preset.MaxRPM))
+						st.maxRCFDraft.Set(w6FmtFloat(preset.MaxRCF))
+						st.parseErr = ""
+						st.touch(true)
+					})
+				}
+			})
+
+			// Atomic FieldPair inputs
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				rKey := "cent-r:" + st.ID
+				wave1FieldPair(tok, "半径mm", func() {
+					wave1CompactInputWith(rKey, st.rDraft, "85", 58, tok, wave1InputOpts{
+						OnChange: func(v string) { st.applyField("r_mm", v, false) },
+						OnCommit: func(v string) { st.applyField("r_mm", v, true) },
+						OnFocus:  func(f bool) { st.setFocus(rKey, f) },
+					})
+				})
+				if mode == "rcf_to_rpm" {
+					gKey := "cent-rcf:" + st.ID
+					wave1FieldPair(tok, "目标×g", func() {
+						wave1CompactInputWith(gKey, st.rcfDraft, "12000", 72, tok, wave1InputOpts{
+							OnChange: func(v string) { st.applyField("rcf", v, false) },
+							OnCommit: func(v string) { st.applyField("rcf", v, true) },
+							OnFocus:  func(f bool) { st.setFocus(gKey, f) },
+						})
+					})
+				} else {
+					pKey := "cent-rpm:" + st.ID
+					wave1FieldPair(tok, "目标RPM", func() {
+						wave1CompactInputWith(pKey, st.rpmDraft, "11238", 72, tok, wave1InputOpts{
+							OnChange: func(v string) { st.applyField("rpm", v, false) },
+							OnCommit: func(v string) { st.applyField("rpm", v, true) },
+							OnFocus:  func(f bool) { st.setFocus(pKey, f) },
+						})
+					})
+				}
+				mrKey := "cent-maxrpm:" + st.ID
+				wave1FieldPair(tok, "上限RPM", func() {
+					wave1CompactInputWith(mrKey, st.maxRPMDraft, "15000", 68, tok, wave1InputOpts{
+						OnChange: func(v string) { st.applyField("max_rpm", v, false) },
+						OnCommit: func(v string) { st.applyField("max_rpm", v, true) },
+						OnFocus:  func(f bool) { st.setFocus(mrKey, f) },
+					})
+				})
+				mgKey := "cent-maxrcf:" + st.ID
+				wave1FieldPair(tok, "上限×g", func() {
+					wave1CompactInputWith(mgKey, st.maxRCFDraft, "21300", 68, tok, wave1InputOpts{
+						OnChange: func(v string) { st.applyField("max_rcf", v, false) },
+						OnCommit: func(v string) { st.applyField("max_rcf", v, true) },
+						OnFocus:  func(f bool) { st.setFocus(mgKey, f) },
+					})
+				})
+				dKey := "cent-dur:" + st.ID
+				wave1FieldPair(tok, "时长min", func() {
+					wave1CompactInputWith(dKey, st.durDraft, "15", 52, tok, wave1InputOpts{
+						OnChange: func(v string) { st.applyField("dur", v, false) },
+						OnCommit: func(v string) { st.applyField("dur", v, true) },
+						OnFocus:  func(f bool) { st.setFocus(dKey, f) },
+					})
+				})
+				tKey := "cent-temp:" + st.ID
+				wave1FieldPair(tok, "温度°C", func() {
+					wave1CompactInputWith(tKey, st.tempDraft, "4", 52, tok, wave1InputOpts{
+						OnChange: func(v string) { st.applyField("temp", v, false) },
+						OnCommit: func(v string) { st.applyField("temp", v, true) },
+						OnFocus:  func(f bool) { st.setFocus(tKey, f) },
+					})
+				})
+			})
+		}
+
+		ui.Dynamic(func() {
+			if msg := st.parseErrSig.Get(); msg != "" {
+				wave1StatusBadge(tok, msg, "danger")
+			}
+		})
+		if res.SafetyWarn != "" {
+			wave1StatusBadge(tok, res.SafetyWarn, "danger")
+		}
+
+		// Geometric load gauge (max of RPM and RCF load ratio)
+		if res.Valid && (st.Model.MaxRotorRPM > 0 || st.Model.MaxRotorRCF > 0) {
+			loadFrac := float32(0)
+			loadLabel := ""
+			if st.Model.MaxRotorRPM > 0 {
+				f := float32(res.RPM / st.Model.MaxRotorRPM)
+				if f >= loadFrac {
+					loadFrac = f
+					loadLabel = fmt.Sprintf("%.0f / %.0f RPM (%.0f%%)", res.RPM, st.Model.MaxRotorRPM, f*100)
+				}
+			}
+			if st.Model.MaxRotorRCF > 0 {
+				f := float32(res.RCF / st.Model.MaxRotorRCF)
+				if f >= loadFrac {
+					loadFrac = f
+					loadLabel = fmt.Sprintf("%.0f / %.0f ×g (%.0f%%)", res.RCF, st.Model.MaxRotorRCF, f*100)
+				}
+			}
 			meterCol := tok.Accent
-			if res.RPM > st.Model.MaxRotorRPM {
+			if overLimit || loadFrac > 1 {
 				meterCol = tok.Danger
-			} else if rpmFrac >= 0.85 {
+			} else if loadFrac >= 0.85 {
 				meterCol = tok.Warning
+			}
+			meterW := float32(tok.Spacing48) * 2.5
+			if mobile {
+				meterW = float32(tok.Spacing48) * 2
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 				geo.DensityMeter(
 					tok,
-					rpmFrac,
-					geo.WithDensityWidth(float32(tok.Spacing48)*2),
-					geo.WithDensityHeight(float32(tok.Spacing4)*1.5),
+					loadFrac,
+					geo.WithDensityWidth(meterW),
+					geo.WithDensityHeight(float32(tok.Spacing8)),
 					geo.WithDensityColor(meterCol),
-					geo.WithDensityLabel(fmt.Sprintf("转子负荷 %.0f / %.0f RPM", res.RPM, st.Model.MaxRotorRPM)),
+					geo.WithDensityLabel("转子负荷 "+loadLabel),
 				)
-				ui.Text(fmt.Sprintf("%.0f / %.0f RPM (%.0f%%)", res.RPM, st.Model.MaxRotorRPM, rpmFrac*100)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
-			})
-		}
-		if !st.ReadOnly {
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(float32(tok.Spacing8))).Children(func() {
-				wave1PillKey(tok, "cent-rcf-up:"+st.ID, "离心力 +1000 ×g", false, func() {
-					st.Model.Mode = "rcf_to_rpm"
-					st.Model.RCF += 1000
-					bumpRev(st.Rev)
-					if st.OnChange != nil {
-						st.OnChange()
-					}
-				})
+				txtCol := tok.TextMuted
+				if overLimit || loadFrac > 1 {
+					txtCol = tok.DangerText
+				}
+				ui.Text(loadLabel).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(txtCol))
+				if st.Model.DurationMin > 0 {
+					ui.Text(fmt.Sprintf("%.0f min · %.0f°C", st.Model.DurationMin, st.Model.TempC)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
+				}
 			})
 		}
 	})
 }
 
+type solutePreset struct {
+	Name    string
+	MW      float64
+	Density float64
+}
+
+var defaultSolutePresets = []solutePreset{
+	{Name: "NaCl", MW: 58.44},
+	{Name: "Tris", MW: 121.14},
+	{Name: "BSA", MW: 66430},
+	{Name: "EtOH", MW: 46.07, Density: 0.789},
+}
+
 type MolarityState struct {
-	ID       string
-	Model    asterdoc.MolarityModel
-	ReadOnly bool
-	Rev      *ui.Signal[uint64]
-	OnChange func()
+	ID         string
+	Model      asterdoc.MolarityModel
+	ReadOnly   bool
+	Rev        *ui.Signal[uint64]
+	OnChange   func()
+	FocusedKey string
+
+	nameDraft    *ui.Signal[string]
+	mwDraft      *ui.Signal[string]
+	concDraft    *ui.Signal[string]
+	volDraft     *ui.Signal[string]
+	massDraft    *ui.Signal[string]
+	pctDraft     *ui.Signal[string]
+	mgmlDraft    *ui.Signal[string]
+	purityDraft  *ui.Signal[string]
+	saltDraft    *ui.Signal[string]
+	densityDraft *ui.Signal[string]
+	parseErr     string
+	parseErrSig  *ui.Signal[string]
+}
+
+func (st *MolarityState) ensureRev() *ui.Signal[uint64] {
+	if st.Rev == nil {
+		st.Rev = ui.NewSignal(uint64(1))
+	}
+	return st.Rev
+}
+
+func (st *MolarityState) ensureDrafts() {
+	if st.nameDraft == nil {
+		st.nameDraft = ui.NewSignal(st.Model.SoluteName)
+	}
+	if st.mwDraft == nil {
+		st.mwDraft = ui.NewSignal(w6FmtFloat(st.Model.MWGPerMol))
+	}
+	if st.concDraft == nil {
+		st.concDraft = ui.NewSignal(w6FmtFloat(st.Model.MolarityMM))
+	}
+	if st.volDraft == nil {
+		st.volDraft = ui.NewSignal(w6FmtFloat(st.Model.VolumeML))
+	}
+	if st.massDraft == nil {
+		st.massDraft = ui.NewSignal(w6FmtFloat(st.Model.MassMG))
+	}
+	if st.pctDraft == nil {
+		st.pctDraft = ui.NewSignal(w6FmtFloat(st.Model.PercentWV))
+	}
+	if st.mgmlDraft == nil {
+		st.mgmlDraft = ui.NewSignal(w6FmtFloat(st.Model.ConcMGPerML))
+	}
+	if st.purityDraft == nil {
+		p := st.Model.PurityPct
+		if p <= 0 {
+			p = 100
+		}
+		st.purityDraft = ui.NewSignal(w6FmtFloat(p))
+	}
+	if st.saltDraft == nil {
+		sf := st.Model.SaltFactor
+		if sf <= 0 {
+			sf = 1
+		}
+		st.saltDraft = ui.NewSignal(w6FmtFloat(sf))
+	}
+	if st.densityDraft == nil {
+		st.densityDraft = ui.NewSignal(w6FmtOptFloat(st.Model.DensityGPerML))
+	}
+	if st.parseErrSig == nil {
+		st.parseErrSig = ui.NewSignal(st.parseErr)
+	}
+}
+
+func (st *MolarityState) setParseErr(msg string) {
+	st.parseErr = msg
+	if st.parseErrSig != nil && st.parseErrSig.Peek() != msg {
+		st.parseErrSig.Set(msg)
+	}
+}
+
+func (st *MolarityState) setFocus(key string, focused bool) {
+	if focused {
+		st.FocusedKey = key
+	} else if st.FocusedKey == key {
+		st.FocusedKey = ""
+	}
+}
+
+// SyncFromExternal refreshes molarity drafts when no input inside this block is focused.
+func (st *MolarityState) SyncFromExternal(model asterdoc.MolarityModel) {
+	if st == nil || st.FocusedKey != "" {
+		return
+	}
+	st.Model = model
+	st.setParseErr("")
+	st.ensureDrafts()
+	st.nameDraft.Set(model.SoluteName)
+	st.mwDraft.Set(w6FmtFloat(model.MWGPerMol))
+	st.concDraft.Set(w6FmtFloat(model.MolarityMM))
+	st.volDraft.Set(w6FmtFloat(model.VolumeML))
+	st.massDraft.Set(w6FmtFloat(model.MassMG))
+	st.pctDraft.Set(w6FmtFloat(model.PercentWV))
+	st.mgmlDraft.Set(w6FmtFloat(model.ConcMGPerML))
+	p := model.PurityPct
+	if p <= 0 {
+		p = 100
+	}
+	st.purityDraft.Set(w6FmtFloat(p))
+	sf := model.SaltFactor
+	if sf <= 0 {
+		sf = 1
+	}
+	st.saltDraft.Set(w6FmtFloat(sf))
+	st.densityDraft.Set(w6FmtOptFloat(model.DensityGPerML))
+	bumpRev(st.ensureRev())
+}
+
+func (st *MolarityState) touch(emit bool) {
+	bumpRev(st.ensureRev())
+	if emit && st.OnChange != nil {
+		st.OnChange()
+	}
+}
+
+func (st *MolarityState) applyField(field, raw string, commit bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		if field == "density" {
+			st.Model.DensityGPerML = 0
+			st.setParseErr("")
+			st.touch(true)
+			return
+		}
+		if commit {
+			st.setParseErr("请输入有效数值")
+		}
+		return
+	}
+	v, ok := parseFiniteFloat(trimmed)
+	if !ok {
+		st.setParseErr("请输入有效数值")
+		return
+	}
+	switch field {
+	case "mw":
+		if v <= 0 {
+			st.setParseErr("分子量 MW 必须大于 0")
+			return
+		}
+		st.Model.MWGPerMol = v
+	case "conc":
+		if v < 0 {
+			st.setParseErr("浓度 mM 不能为负")
+			return
+		}
+		st.Model.MolarityMM = v
+	case "vol":
+		if v <= 0 {
+			st.setParseErr("体积 mL 必须大于 0")
+			return
+		}
+		st.Model.VolumeML = v
+	case "mass":
+		if v < 0 {
+			st.setParseErr("质量 mg 不能为负")
+			return
+		}
+		st.Model.MassMG = v
+	case "pct":
+		if v < 0 {
+			st.setParseErr("质量体积比 %w/v 不能为负")
+			return
+		}
+		st.Model.PercentWV = v
+	case "mgml":
+		if v < 0 {
+			st.setParseErr("浓度 mg/mL 不能为负")
+			return
+		}
+		st.Model.ConcMGPerML = v
+	case "purity":
+		if v <= 0 || v > 100 {
+			st.setParseErr("纯度必须在 (0, 100] 范围内")
+			return
+		}
+		st.Model.PurityPct = v
+	case "salt":
+		if v <= 0 {
+			st.setParseErr("盐型系数必须大于 0")
+			return
+		}
+		st.Model.SaltFactor = v
+	case "density":
+		if v < 0 {
+			st.setParseErr("密度 g/mL 不能为负")
+			return
+		}
+		st.Model.DensityGPerML = v
+	}
+	st.setParseErr("")
+	st.touch(true)
 }
 
 func RenderMolarityBlock(tok tokens.Tokens, st *MolarityState, mobile bool) ui.Element {
@@ -543,13 +1079,30 @@ func RenderMolarityContent(tok tokens.Tokens, st *MolarityState, mobile bool) {
 	if st == nil {
 		return
 	}
-	if st.Rev == nil {
-		st.Rev = ui.NewSignal(uint64(1))
-	}
-	wave1Show(st.Rev, func() {
+	rev := st.ensureRev()
+	st.ensureDrafts()
+	wave1Show(rev, func() {
+		mode := strings.ToLower(strings.TrimSpace(st.Model.Mode))
+		switch mode {
+		case "molarity_from_mass", "percent_wv", "mgml_to_mm":
+		default:
+			mode = "mass_from_molarity"
+		}
 		res := scimath.ComputeMolarity(scimath.MolarityInput{
-			Mode: st.Model.Mode, SoluteName: st.Model.SoluteName, MWGPerMol: st.Model.MWGPerMol, MolarityMM: st.Model.MolarityMM, VolumeML: st.Model.VolumeML, MassMG: st.Model.MassMG, PercentWV: st.Model.PercentWV,
+			Mode:          mode,
+			SoluteName:    st.Model.SoluteName,
+			MWGPerMol:     st.Model.MWGPerMol,
+			MolarityMM:    st.Model.MolarityMM,
+			VolumeML:      st.Model.VolumeML,
+			MassMG:        st.Model.MassMG,
+			PercentWV:     st.Model.PercentWV,
+			ConcMGPerML:   st.Model.ConcMGPerML,
+			PurityPct:     st.Model.PurityPct,
+			SaltFactor:    st.Model.SaltFactor,
+			DensityGPerML: st.Model.DensityGPerML,
 		})
+
+		// Header
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			if res.Valid {
 				geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("配液换算就绪"))
@@ -558,32 +1111,392 @@ func RenderMolarityContent(tok tokens.Tokens, st *MolarityState, mobile bool) {
 			}
 			ui.Text(firstNonEmptyViz(st.Model.Title, "摩尔与质量体积配液")).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			if res.Valid {
-				wave1StatusBadge(tok, fmt.Sprintf("%s (MW %.2f) · %.1f mM × %.0f mL = %.2f mg (%.3f g)", st.Model.SoluteName, st.Model.MWGPerMol, res.MolarityMM, st.Model.VolumeML, res.MassMG, res.MassG), "accent")
+				sol := firstNonEmptyViz(st.Model.SoluteName, "溶质")
+				var summary string
+				switch mode {
+				case "mgml_to_mm":
+					summary = fmt.Sprintf("%s (MW %.2f) · %.2f mg/mL = %.2f mM", sol, st.Model.MWGPerMol, res.ConcMGPerML, res.MolarityMM)
+				default:
+					summary = fmt.Sprintf("%s (MW %.2f) · %.2f mM × %.0f mL = %.2f mg (%.3f g)", sol, st.Model.MWGPerMol, res.MolarityMM, st.Model.VolumeML, res.MassMG, res.MassG)
+				}
+				wave1StatusBadge(tok, summary, "accent")
 			} else {
 				wave1StatusBadge(tok, res.Error, "danger")
 			}
 		})
+
+		// 4-mode segmented pill + quick solute presets
 		if !st.ReadOnly {
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(float32(tok.Spacing8))).Children(func() {
-				wave1PillKey(tok, "mol-vol-up:"+st.ID, "体积 +100 mL", false, func() {
-					st.Model.VolumeML += 100
-					bumpRev(st.Rev)
-					if st.OnChange != nil {
-						st.OnChange()
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				wave1SegmentedSwitcher(tok, "mol-mode:"+st.ID, "mol-mode-pill:"+st.ID, mode, []wave1SegmentOption{
+					{Key: "mass_from_molarity", Label: "质量"},
+					{Key: "molarity_from_mass", Label: "浓度"},
+					{Key: "percent_wv", Label: "体积"},
+					{Key: "mgml_to_mm", Label: "mg/mL"},
+				}, func(next string) {
+					st.Model.Mode = next
+					if res.Valid {
+						if res.MassMG > 0 {
+							st.Model.MassMG = res.MassMG
+							st.massDraft.Set(w6FmtFloat(math.Round(res.MassMG*100) / 100))
+						}
+						if res.MolarityMM > 0 {
+							st.Model.MolarityMM = res.MolarityMM
+							st.concDraft.Set(w6FmtFloat(math.Round(res.MolarityMM*100) / 100))
+						}
+						if res.PercentWV > 0 {
+							st.Model.PercentWV = res.PercentWV
+							st.pctDraft.Set(w6FmtFloat(math.Round(res.PercentWV*1000) / 1000))
+						}
+						if res.ConcMGPerML > 0 {
+							st.Model.ConcMGPerML = res.ConcMGPerML
+							st.mgmlDraft.Set(w6FmtFloat(math.Round(res.ConcMGPerML*100) / 100))
+						}
 					}
+					st.parseErr = ""
+					st.touch(true)
+				})
+				for _, sp := range defaultSolutePresets {
+					preset := sp
+					active := strings.EqualFold(st.Model.SoluteName, preset.Name) && math.Abs(st.Model.MWGPerMol-preset.MW) < 0.01
+					wave1PillKey(tok, fmt.Sprintf("mol-preset:%s:%s", st.ID, preset.Name), preset.Name, active, func() {
+						st.Model.SoluteName = preset.Name
+						st.Model.MWGPerMol = preset.MW
+						st.Model.DensityGPerML = preset.Density
+						st.nameDraft.Set(preset.Name)
+						st.mwDraft.Set(w6FmtFloat(preset.MW))
+						st.densityDraft.Set(w6FmtOptFloat(preset.Density))
+						st.parseErr = ""
+						st.touch(true)
+					})
+				}
+			})
+
+			// Atomic FieldPair inputs
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				nameKey := "mol-name:" + st.ID
+				wave1FieldPair(tok, "溶质", func() {
+					wave1CompactInputWith(nameKey, st.nameDraft, "NaCl", 78, tok, wave1InputOpts{
+						OnChange: func(v string) {
+							st.Model.SoluteName = strings.TrimSpace(v)
+							st.touch(true)
+						},
+						OnCommit: func(v string) {
+							st.Model.SoluteName = strings.TrimSpace(v)
+							st.touch(true)
+						},
+						OnFocus: func(f bool) { st.setFocus(nameKey, f) },
+					})
+				})
+				mwKey := "mol-mw:" + st.ID
+				wave1FieldPair(tok, "MW", func() {
+					wave1CompactInputWith(mwKey, st.mwDraft, "58.44", 66, tok, wave1InputOpts{
+						OnChange: func(v string) { st.applyField("mw", v, false) },
+						OnCommit: func(v string) { st.applyField("mw", v, true) },
+						OnFocus:  func(f bool) { st.setFocus(mwKey, f) },
+					})
+				})
+				if mode == "mass_from_molarity" {
+					cKey := "mol-conc:" + st.ID
+					wave1FieldPair(tok, "浓度mM", func() {
+						wave1CompactInputWith(cKey, st.concDraft, "150", 62, tok, wave1InputOpts{
+							OnChange: func(v string) { st.applyField("conc", v, false) },
+							OnCommit: func(v string) { st.applyField("conc", v, true) },
+							OnFocus:  func(f bool) { st.setFocus(cKey, f) },
+						})
+					})
+				}
+				if mode == "molarity_from_mass" {
+					mKey := "mol-mass:" + st.ID
+					wave1FieldPair(tok, "质量mg", func() {
+						wave1CompactInputWith(mKey, st.massDraft, "4383", 68, tok, wave1InputOpts{
+							OnChange: func(v string) { st.applyField("mass", v, false) },
+							OnCommit: func(v string) { st.applyField("mass", v, true) },
+							OnFocus:  func(f bool) { st.setFocus(mKey, f) },
+						})
+					})
+				}
+				if mode == "percent_wv" {
+					pKey := "mol-pct:" + st.ID
+					wave1FieldPair(tok, "%w/v", func() {
+						wave1CompactInputWith(pKey, st.pctDraft, "0.9", 58, tok, wave1InputOpts{
+							OnChange: func(v string) { st.applyField("pct", v, false) },
+							OnCommit: func(v string) { st.applyField("pct", v, true) },
+							OnFocus:  func(f bool) { st.setFocus(pKey, f) },
+						})
+					})
+				}
+				if mode == "mgml_to_mm" {
+					mgKey := "mol-mgml:" + st.ID
+					wave1FieldPair(tok, "mg/mL", func() {
+						wave1CompactInputWith(mgKey, st.mgmlDraft, "10", 62, tok, wave1InputOpts{
+							OnChange: func(v string) { st.applyField("mgml", v, false) },
+							OnCommit: func(v string) { st.applyField("mgml", v, true) },
+							OnFocus:  func(f bool) { st.setFocus(mgKey, f) },
+						})
+					})
+				}
+				if mode != "mgml_to_mm" {
+					vKey := "mol-vol:" + st.ID
+					wave1FieldPair(tok, "体积mL", func() {
+						wave1CompactInputWith(vKey, st.volDraft, "500", 62, tok, wave1InputOpts{
+							OnChange: func(v string) { st.applyField("vol", v, false) },
+							OnCommit: func(v string) { st.applyField("vol", v, true) },
+							OnFocus:  func(f bool) { st.setFocus(vKey, f) },
+						})
+					})
+				}
+				puKey := "mol-purity:" + st.ID
+				wave1FieldPair(tok, "纯度%", func() {
+					wave1CompactInputWith(puKey, st.purityDraft, "100", 54, tok, wave1InputOpts{
+						OnChange: func(v string) { st.applyField("purity", v, false) },
+						OnCommit: func(v string) { st.applyField("purity", v, true) },
+						OnFocus:  func(f bool) { st.setFocus(puKey, f) },
+					})
+				})
+				saKey := "mol-salt:" + st.ID
+				wave1FieldPair(tok, "盐型", func() {
+					wave1CompactInputWith(saKey, st.saltDraft, "1", 50, tok, wave1InputOpts{
+						OnChange: func(v string) { st.applyField("salt", v, false) },
+						OnCommit: func(v string) { st.applyField("salt", v, true) },
+						OnFocus:  func(f bool) { st.setFocus(saKey, f) },
+					})
+				})
+				deKey := "mol-density:" + st.ID
+				wave1FieldPair(tok, "密度g/mL", func() {
+					wave1CompactInputWith(deKey, st.densityDraft, "可选", 58, tok, wave1InputOpts{
+						OnChange: func(v string) { st.applyField("density", v, false) },
+						OnCommit: func(v string) { st.applyField("density", v, true) },
+						OnFocus:  func(f bool) { st.setFocus(deKey, f) },
+					})
 				})
 			})
 		}
+
+		ui.Dynamic(func() {
+			if msg := st.parseErrSig.Get(); msg != "" {
+				wave1StatusBadge(tok, msg, "danger")
+			}
+		})
+
+		// Purity / effective mass geometric RatioBar + KPI strip
+		purityPct := st.Model.PurityPct
+		if purityPct <= 0 {
+			purityPct = 100
+		}
+		purityFrac := float32(math.Min(1, math.Max(0, purityPct/100.0)))
+		impureFrac := 1 - purityFrac
+		var purSegs []geo.RatioSegment
+		if purityFrac > 0 {
+			purSegs = append(purSegs, geo.RatioSegment{Fraction: purityFrac, Color: tok.Accent, Label: "有效溶质"})
+		}
+		if impureFrac > 0.001 {
+			purSegs = append(purSegs, geo.RatioSegment{Fraction: impureFrac, Color: tok.Warning.Alpha(0.65), Label: "杂质校正"})
+		}
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+			ui.Text("有效比").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.NoShrink(true))
+			geo.RatioBar(tok, purSegs,
+				geo.WithRatioWidth(float32(tok.Spacing48)*2.5),
+				geo.WithRatioHeight(float32(tok.Spacing8)),
+				geo.WithRatioLabel(fmt.Sprintf("纯度有效比 %.1f%%", purityPct)),
+			)
+			ui.Text(fmt.Sprintf("%.1f%%", purityPct)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.Text))
+			if res.Valid {
+				if res.MassMG > 0 {
+					effMass := res.MassMG * (purityPct / 100.0)
+					wave1StatusBadge(tok, fmt.Sprintf("实称 %.2f mg · 有效 %.2f mg", res.MassMG, effMass), "neutral")
+				}
+				wave1StatusBadge(tok, fmt.Sprintf("%.2f mM · %.2f mg/mL · %.3f%% w/v", res.MolarityMM, res.ConcMGPerML, res.PercentWV), "neutral")
+				if res.LiquidVolumeUL > 0 {
+					wave1StatusBadge(tok, fmt.Sprintf("液体移取 %.1f µL", res.LiquidVolumeUL), "info")
+				}
+			}
+		})
 	})
 }
 
 // --- SC-17 Budget, SC-29 Stack, SC-31 QuantCanvas, SC-33 Schematic ---
+
+type budgetRowDraft struct {
+	name  *ui.Signal[string]
+	req   *ui.Signal[string]
+	avail *ui.Signal[string]
+	unit  *ui.Signal[string]
+}
+
+func newBudgetRowDraft(it asterdoc.ReagentBudgetItem) *budgetRowDraft {
+	return &budgetRowDraft{
+		name:  ui.NewSignal(it.Name),
+		req:   ui.NewSignal(w6FmtFloat(it.RequiredQty)),
+		avail: ui.NewSignal(w6FmtFloat(it.AvailableStock)),
+		unit:  ui.NewSignal(it.Unit),
+	}
+}
+
+func sanitizeBudgetMessage(msg string, items []asterdoc.ReagentBudgetItem) string {
+	out := strings.ReplaceAll(msg, "pantry 余量", "库存余量")
+	out = strings.ReplaceAll(out, "pantry", "库存")
+	for _, it := range items {
+		if strings.TrimSpace(it.PantryURI) != "" {
+			out = strings.ReplaceAll(out, " ("+it.PantryURI+")", "")
+			out = strings.ReplaceAll(out, "("+it.PantryURI+")", "")
+			out = strings.ReplaceAll(out, it.PantryURI, "")
+		}
+	}
+	for {
+		idx := strings.Index(out, "pantry://")
+		if idx < 0 {
+			break
+		}
+		end := idx + len("pantry://")
+		for end < len(out) {
+			if out[end] == ' ' || out[end] == ')' || out[end] == ',' || strings.HasPrefix(out[end:], "，") {
+				break
+			}
+			end++
+		}
+		out = strings.TrimSpace(out[:idx]) + out[end:]
+	}
+	return strings.TrimSpace(strings.ReplaceAll(out, "()", ""))
+}
+
 type ReagentBudgetState struct {
-	ID       string
-	Model    asterdoc.ReagentBudgetModel
-	ReadOnly bool
-	Rev      *ui.Signal[uint64]
-	OnChange func()
+	ID         string
+	Model      asterdoc.ReagentBudgetModel
+	ReadOnly   bool
+	Rev        *ui.Signal[uint64]
+	OnChange   func()
+	FocusedKey string
+
+	rowDrafts   map[string]*budgetRowDraft
+	parseErr    string
+	parseErrSig *ui.Signal[string]
+	nextID      int
+}
+
+func (st *ReagentBudgetState) ensureRev() *ui.Signal[uint64] {
+	if st.Rev == nil {
+		st.Rev = ui.NewSignal(uint64(1))
+	}
+	return st.Rev
+}
+
+func (st *ReagentBudgetState) allocItemID() string {
+	existing := map[string]bool{}
+	for _, it := range st.Model.Items {
+		existing[it.ID] = true
+	}
+	for {
+		st.nextID++
+		cand := fmt.Sprintf("item-%d", st.nextID)
+		if !existing[cand] {
+			return cand
+		}
+	}
+}
+
+func (st *ReagentBudgetState) ensureDrafts() {
+	if st.parseErrSig == nil {
+		st.parseErrSig = ui.NewSignal(st.parseErr)
+	}
+	if st.rowDrafts == nil {
+		st.rowDrafts = map[string]*budgetRowDraft{}
+	}
+	for idx := range st.Model.Items {
+		it := &st.Model.Items[idx]
+		if strings.TrimSpace(it.ID) == "" {
+			it.ID = st.allocItemID()
+		}
+		if _, ok := st.rowDrafts[it.ID]; !ok {
+			st.rowDrafts[it.ID] = newBudgetRowDraft(*it)
+		}
+	}
+}
+
+func (st *ReagentBudgetState) findItemIdx(id string) int {
+	for i := range st.Model.Items {
+		if st.Model.Items[i].ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func (st *ReagentBudgetState) setFocus(key string, focused bool) {
+	if focused {
+		st.FocusedKey = key
+	} else if st.FocusedKey == key {
+		st.FocusedKey = ""
+	}
+}
+
+func (st *ReagentBudgetState) setParseErr(msg string) {
+	st.parseErr = msg
+	if st.parseErrSig != nil && st.parseErrSig.Peek() != msg {
+		st.parseErrSig.Set(msg)
+	}
+}
+
+// SyncFromExternal refreshes budget drafts when no input inside this block is focused.
+func (st *ReagentBudgetState) SyncFromExternal(model asterdoc.ReagentBudgetModel) {
+	if st == nil || st.FocusedKey != "" {
+		return
+	}
+	st.Model = model
+	st.setParseErr("")
+	st.ensureDrafts()
+	alive := map[string]bool{}
+	for _, it := range model.Items {
+		alive[it.ID] = true
+		d, ok := st.rowDrafts[it.ID]
+		if !ok {
+			st.rowDrafts[it.ID] = newBudgetRowDraft(it)
+			continue
+		}
+		d.name.Set(it.Name)
+		d.req.Set(w6FmtFloat(it.RequiredQty))
+		d.avail.Set(w6FmtFloat(it.AvailableStock))
+		d.unit.Set(it.Unit)
+	}
+	for id := range st.rowDrafts {
+		if !alive[id] {
+			delete(st.rowDrafts, id)
+		}
+	}
+	bumpRev(st.ensureRev())
+}
+
+func (st *ReagentBudgetState) touch(emit bool) {
+	bumpRev(st.ensureRev())
+	if emit && st.OnChange != nil {
+		st.OnChange()
+	}
+}
+
+func (st *ReagentBudgetState) applyItemNum(itemID, field, raw string, commit bool) {
+	if strings.TrimSpace(raw) == "" {
+		if commit {
+			st.setParseErr("请输入有效数量")
+		}
+		return
+	}
+	v, ok := parseFiniteFloat(raw)
+	if !ok || v < 0 {
+		st.setParseErr("数量必须为非负数值")
+		return
+	}
+	idx := st.findItemIdx(itemID)
+	if idx < 0 {
+		return
+	}
+	switch field {
+	case "req":
+		st.Model.Items[idx].RequiredQty = v
+	case "avail":
+		st.Model.Items[idx].AvailableStock = v
+	}
+	st.setParseErr("")
+	st.touch(true)
 }
 
 func RenderReagentBudgetBlock(tok tokens.Tokens, st *ReagentBudgetState, mobile bool) ui.Element {
@@ -597,15 +1510,16 @@ func RenderReagentBudgetContent(tok tokens.Tokens, st *ReagentBudgetState, mobil
 	if st == nil {
 		return
 	}
-	if st.Rev == nil {
-		st.Rev = ui.NewSignal(uint64(1))
-	}
-	wave1Show(st.Rev, func() {
+	rev := st.ensureRev()
+	st.ensureDrafts()
+	wave1Show(rev, func() {
 		ev := asterdoc.EvaluateReagentBudget(st.Model)
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			switch {
+			case len(ev.Blocks) > 0:
+				geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("关键库存缺口"))
 			case ev.ShortageCount > 0:
-				geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("库存缺口"))
+				geo.StatusGlyph(tok, geo.StatusBlocked, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("库存缺口"))
 			case ev.TotalItems == 0:
 				geo.StatusGlyph(tok, geo.StatusPlanned, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("待添加物料"))
 			default:
@@ -613,53 +1527,187 @@ func RenderReagentBudgetContent(tok tokens.Tokens, st *ReagentBudgetState, mobil
 			}
 			ui.Text(firstNonEmptyViz(st.Model.Title, "试剂与耗材预算校验")).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			if ev.ShortageCount > 0 {
-				wave1StatusBadge(tok, fmt.Sprintf("库存缺口 %d 项", ev.ShortageCount), "danger")
+				tone := "warning"
+				if len(ev.Blocks) > 0 {
+					tone = "danger"
+				}
+				wave1StatusBadge(tok, fmt.Sprintf("库存缺口 %d 项", ev.ShortageCount), tone)
 			} else {
 				wave1StatusBadge(tok, fmt.Sprintf("%d 项库存充足 ✓", ev.TotalItems), "success")
+			}
+			ui.Spacer()
+			if !st.ReadOnly {
+				wave1PillKey(tok, "bud-add:"+st.ID, "+ 添加物料", false, func() {
+					id := st.allocItemID()
+					it := asterdoc.ReagentBudgetItem{
+						ID:             id,
+						Name:           fmt.Sprintf("试剂 %d", len(st.Model.Items)+1),
+						RequiredQty:    10,
+						AvailableStock: 20,
+						Unit:           "µL",
+					}
+					st.Model.Items = append(st.Model.Items, it)
+					st.rowDrafts[id] = newBudgetRowDraft(it)
+					st.touch(true)
+				})
+			}
+		})
+
+		ui.Dynamic(func() {
+			if msg := st.parseErrSig.Get(); msg != "" {
+				wave1StatusBadge(tok, msg, "danger")
 			}
 		})
 		for _, b := range ev.Blocks {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
-				geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("短缺阻断"))
-				wave1StatusBadge(tok, b, "danger")
+				geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("关键短缺阻断"))
+				wave1StatusBadge(tok, sanitizeBudgetMessage(b, st.Model.Items), "danger")
 			})
 		}
-		if len(st.Model.Items) > 0 {
-			wave6ListBox(tok, func() {
-				for idx, it := range st.Model.Items {
-					if idx > 0 {
-						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
+		for _, w := range ev.Warnings {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
+				geo.StatusGlyph(tok, geo.StatusBlocked, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("库存预警"))
+				wave1StatusBadge(tok, sanitizeBudgetMessage(w, st.Model.Items), "warning")
+			})
+		}
+
+		wave6ListBox(tok, func() {
+			if len(st.Model.Items) == 0 {
+				ui.Text("尚无试剂或耗材项 — 点击「+ 添加物料」开始预算校验").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+			}
+			for idx, it := range st.Model.Items {
+				itemID := it.ID
+				draft := st.rowDrafts[itemID]
+				if idx > 0 {
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
+				}
+				short := it.RequiredQty > it.AvailableStock+1e-6
+				diff := it.AvailableStock - it.RequiredQty
+				fillFrac := float32(1)
+				if it.RequiredQty > 0 {
+					fillFrac = float32(it.AvailableStock / it.RequiredQty)
+				}
+				meterCol := tok.Accent
+				diffTone := "success"
+				diffLabel := fmt.Sprintf("余 %.1f %s", diff, it.Unit)
+				if short {
+					meterCol = tok.Danger
+					diffTone = "danger"
+					if !it.Critical {
+						diffTone = "warning"
 					}
-					short := it.RequiredQty > it.AvailableStock+1e-6
-					denom := math.Max(it.RequiredQty, it.AvailableStock)
+					diffLabel = fmt.Sprintf("缺 %.1f %s", -diff, it.Unit)
+				} else if it.RequiredQty > 0 && fillFrac < 1.2 {
+					meterCol = tok.Warning
+					diffTone = "warning"
+				}
+				ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4)), s.Padding(float32(tok.Spacing4), float32(tok.Spacing4))).Children(func() {
+					// Summary line with geometric deficit meter (never exposes raw pantry:// URI)
 					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 						if short {
-							geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("库存不足"))
+							stGlyph := geo.StatusBlocked
+							if it.Critical {
+								stGlyph = geo.StatusDanger
+							}
+							geo.StatusGlyph(tok, stGlyph, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("库存不足"))
 						} else {
 							geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("库存充足"))
 						}
-						ui.Text(it.Name).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Medium), s.TextColor(tok.Text))
-						if denom > 0 {
-							var segs []geo.RatioSegment
-							if short {
-								segs = []geo.RatioSegment{
-									{Fraction: float32(it.AvailableStock / denom), Color: tok.Accent, Label: "现有库存"},
-									{Fraction: float32((it.RequiredQty - it.AvailableStock) / denom), Color: tok.Danger, Label: "库存缺口"},
-								}
-							} else {
-								segs = []geo.RatioSegment{
-									{Fraction: float32(it.RequiredQty / denom), Color: tok.Accent, Label: "需求量"},
-									{Fraction: float32((it.AvailableStock - it.RequiredQty) / denom), Color: tok.Fill3, Label: "结余库存"},
-								}
-							}
-							geo.RatioBar(tok, segs, geo.WithRatioWidth(float32(tok.Spacing48)*2), geo.WithRatioHeight(float32(tok.Spacing4)*1.5), geo.WithRatioLabel(it.Name+" 库存与需求对比"))
-						}
+						ui.Text(firstNonEmptyViz(it.Name, "未命名物料")).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Medium), s.TextColor(tok.Text))
+						geo.DensityMeter(
+							tok,
+							fillFrac,
+							geo.WithDensityWidth(float32(tok.Spacing48)*1.8),
+							geo.WithDensityHeight(float32(tok.Spacing8)),
+							geo.WithDensityColor(meterCol),
+							geo.WithDensityLabel(it.Name+" 库存充足度"),
+						)
 						wave1StatusBadge(tok, fmt.Sprintf("需 %.1f / 库存 %.1f %s", it.RequiredQty, it.AvailableStock, it.Unit), "neutral")
-						ui.Text(it.PantryURI).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+						wave1StatusBadge(tok, diffLabel, diffTone)
+						if it.Critical {
+							wave1StatusBadge(tok, "关键", "danger")
+						}
+						ui.Spacer()
+						if !st.ReadOnly {
+							critLabel := "设关键"
+							if it.Critical {
+								critLabel = "关键物料"
+							}
+							wave1PillKey(tok, fmt.Sprintf("bud-crit:%s:%s", st.ID, itemID), critLabel, it.Critical, func() {
+								if i := st.findItemIdx(itemID); i >= 0 {
+									st.Model.Items[i].Critical = !st.Model.Items[i].Critical
+									st.touch(true)
+								}
+							})
+							wave1PillKey(tok, fmt.Sprintf("bud-del:%s:%s", st.ID, itemID), "×", false, func() {
+								if i := st.findItemIdx(itemID); i >= 0 {
+									st.Model.Items = append(st.Model.Items[:i], st.Model.Items[i+1:]...)
+									delete(st.rowDrafts, itemID)
+									st.touch(true)
+								}
+							})
+						}
 					})
-				}
-			})
-		}
+
+					if !st.ReadOnly {
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+							nKey := fmt.Sprintf("bud-name:%s:%s", st.ID, itemID)
+							wave1FieldPair(tok, "名称", func() {
+								wave1CompactInputWith(nKey, draft.name, "试剂名", 118, tok, wave1InputOpts{
+									OnChange: func(v string) {
+										if i := st.findItemIdx(itemID); i >= 0 {
+											st.Model.Items[i].Name = strings.TrimSpace(v)
+											st.touch(true)
+										}
+									},
+									OnCommit: func(v string) {
+										if i := st.findItemIdx(itemID); i >= 0 {
+											st.Model.Items[i].Name = strings.TrimSpace(v)
+											st.touch(true)
+										}
+									},
+									OnFocus: func(f bool) { st.setFocus(nKey, f) },
+								})
+							})
+							rKey := fmt.Sprintf("bud-req:%s:%s", st.ID, itemID)
+							wave1FieldPair(tok, "需求", func() {
+								wave1CompactInputWith(rKey, draft.req, "10", 60, tok, wave1InputOpts{
+									OnChange: func(v string) { st.applyItemNum(itemID, "req", v, false) },
+									OnCommit: func(v string) { st.applyItemNum(itemID, "req", v, true) },
+									OnFocus:  func(f bool) { st.setFocus(rKey, f) },
+								})
+							})
+							uKey := fmt.Sprintf("bud-unit:%s:%s", st.ID, itemID)
+							wave1FieldPair(tok, "单位", func() {
+								wave1CompactInputWith(uKey, draft.unit, "µL", 52, tok, wave1InputOpts{
+									OnChange: func(v string) {
+										if i := st.findItemIdx(itemID); i >= 0 {
+											st.Model.Items[i].Unit = strings.TrimSpace(v)
+											st.touch(true)
+										}
+									},
+									OnCommit: func(v string) {
+										if i := st.findItemIdx(itemID); i >= 0 {
+											st.Model.Items[i].Unit = strings.TrimSpace(v)
+											st.touch(true)
+										}
+									},
+									OnFocus: func(f bool) { st.setFocus(uKey, f) },
+								})
+							})
+							aKey := fmt.Sprintf("bud-avail:%s:%s", st.ID, itemID)
+							wave1FieldPair(tok, "库存", func() {
+								wave1CompactInputWith(aKey, draft.avail, "20", 60, tok, wave1InputOpts{
+									OnChange: func(v string) { st.applyItemNum(itemID, "avail", v, false) },
+									OnCommit: func(v string) { st.applyItemNum(itemID, "avail", v, true) },
+									OnFocus:  func(f bool) { st.setFocus(aKey, f) },
+								})
+							})
+						})
+					}
+				})
+			}
+		})
 	})
 }
 
