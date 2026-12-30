@@ -30,6 +30,9 @@ func IsCentrifugeCalculator(data map[string]any) bool {
 	if textValue(data, "kind") != "" && textValue(data, "kind") != "calculator" {
 		return false
 	}
+	if strings.EqualFold(strings.TrimSpace(textValue(data, "mode")), "centrifuge") {
+		return true
+	}
 	inMap, _ := data["inputs"].(map[string]any)
 	return strings.EqualFold(textValue(inMap, "calc_preset"), "centrifuge")
 }
@@ -49,32 +52,58 @@ func (m CentrifugeModel) ToBlockMap(blockID string) map[string]any {
 		MaxRotorRPM: m.MaxRotorRPM, MaxRotorRCF: m.MaxRotorRCF,
 		DurationMin: m.DurationMin, TempC: m.TempC,
 	})
-	rpmOut, rcfOut := m.RPM, m.RCF
+	convMode := strings.ToLower(strings.TrimSpace(m.Mode))
+	if convMode != "rpm_to_rcf" && convMode != "rcf_to_rpm" {
+		if m.RPM > 0 && m.RCF == 0 {
+			convMode = "rpm_to_rcf"
+		} else {
+			convMode = "rcf_to_rpm"
+		}
+	}
+	out := map[string]any{
+		"kind":   "calculator",
+		"id":     id,
+		"schema": 1,
+		"title":  firstNonEmpty(m.Title, "离心转速与离心力换算"),
+		"mode":   "centrifuge",
+	}
+	if strings.TrimSpace(m.RotorName) != "" {
+		out["rotor_name"] = m.RotorName
+	}
+	if m.RadiusMM != 0 {
+		out["r_mm"] = m.RadiusMM
+	}
+	if m.MaxRotorRPM != 0 {
+		out["max_rotor_rpm"] = m.MaxRotorRPM
+	}
+	if m.MaxRotorRCF != 0 {
+		out["max_rotor_rcf"] = m.MaxRotorRCF
+	}
+	if m.DurationMin != 0 {
+		out["duration_min"] = m.DurationMin
+	}
+	if m.TempC != 0 {
+		out["temp_c"] = m.TempC
+	}
 	if ev.Valid {
-		rpmOut, rcfOut = ev.RPM, ev.RCF
+		// Minimal canonical format (D-XC13-1): persist only the independent input.
+		if convMode == "rpm_to_rcf" {
+			out["conv_mode"] = "rpm_to_rcf"
+			out["rpm"] = m.RPM
+		} else {
+			out["rcf"] = m.RCF
+		}
+	} else {
+		// Invalid model (SCI-002.5): preserve all user-supplied fields verbatim.
+		out["conv_mode"] = convMode
+		if m.RPM != 0 {
+			out["rpm"] = m.RPM
+		}
+		if m.RCF != 0 {
+			out["rcf"] = m.RCF
+		}
 	}
-	inMap := map[string]any{
-		"calc_preset":   "centrifuge",
-		"conv_mode":     firstNonEmpty(m.Mode, "rcf_to_rpm"),
-		"rotor_name":    m.RotorName,
-		"r_mm":          m.RadiusMM,
-		"rpm":           rpmOut,
-		"rcf":           rcfOut,
-		"max_rotor_rpm": m.MaxRotorRPM,
-		"max_rotor_rcf": m.MaxRotorRCF,
-		"duration_min":  m.DurationMin,
-		"temp_c":        m.TempC,
-	}
-	return map[string]any{
-		"kind":        "calculator",
-		"id":          id,
-		"schema":      1,
-		"title":       firstNonEmpty(m.Title, "离心转速与离心力换算"),
-		"mode":        "formula",
-		"formula":     "0.00001118 * (r_mm / 10) * rpm * rpm",
-		"result_unit": "1",
-		"inputs":      inMap,
-	}
+	return out
 }
 
 func ParseCentrifugeFromCalculator(data map[string]any) (CentrifugeModel, bool) {
@@ -82,18 +111,68 @@ func ParseCentrifugeFromCalculator(data map[string]any) (CentrifugeModel, bool) 
 		return CentrifugeModel{}, false
 	}
 	inMap, _ := data["inputs"].(map[string]any)
-	rMM, _ := numericValue(inMap["r_mm"])
-	rpm, _ := numericValue(inMap["rpm"])
-	rcf, _ := numericValue(inMap["rcf"])
-	maxRPM, _ := numericValue(inMap["max_rotor_rpm"])
-	maxRCF, _ := numericValue(inMap["max_rotor_rcf"])
-	durMin, _ := numericValue(inMap["duration_min"])
-	tempC, _ := numericValue(inMap["temp_c"])
+	pickNum := func(k string) float64 {
+		if v, ok := numericValue(data[k]); ok {
+			return v
+		}
+		v, _ := numericValue(inMap[k])
+		return v
+	}
+	pickStr := func(k string) string {
+		if s := strings.TrimSpace(textValue(data, k)); s != "" {
+			return s
+		}
+		return strings.TrimSpace(textValue(inMap, k))
+	}
+	rMM := pickNum("r_mm")
+	rpm := pickNum("rpm")
+	rcf := pickNum("rcf")
+	maxRPM := pickNum("max_rotor_rpm")
+	maxRCF := pickNum("max_rotor_rcf")
+	durMin := pickNum("duration_min")
+	tempC := pickNum("temp_c")
+	rotorPresetKey := pickStr("rotor")
+	rotorName := pickStr("rotor_name")
+	if p, ok := LookupCentrifugeRotorPreset(rotorPresetKey); ok {
+		if rMM <= 0 {
+			rMM = p.Radius
+		}
+		if maxRPM <= 0 {
+			maxRPM = p.MaxRPM
+		}
+		if maxRCF <= 0 {
+			maxRCF = p.MaxRCF
+		}
+		if rotorName == "" {
+			rotorName = p.Name
+		}
+	}
+	convMode := strings.ToLower(pickStr("conv_mode"))
+	if convMode != "rpm_to_rcf" && convMode != "rcf_to_rpm" {
+		if rpm > 0 && rcf == 0 {
+			convMode = "rpm_to_rcf"
+		} else {
+			convMode = "rcf_to_rpm"
+		}
+	}
+	if rMM > 0 {
+		ev := scimath.ComputeCentrifuge(scimath.CentrifugeInput{
+			Mode: convMode, RadiusMM: rMM, RPM: rpm, RCF: rcf,
+			MaxRotorRPM: maxRPM, MaxRotorRCF: maxRCF, DurationMin: durMin, TempC: tempC,
+		})
+		if ev.Valid {
+			if convMode == "rcf_to_rpm" && rpm == 0 {
+				rpm = ev.RPM
+			} else if convMode == "rpm_to_rcf" && rcf == 0 {
+				rcf = ev.RCF
+			}
+		}
+	}
 	return CentrifugeModel{
 		ID:          textValue(data, "id"),
 		Title:       firstNonEmpty(textValue(data, "title"), "离心转速与离心力换算"),
-		Mode:        firstNonEmpty(textValue(inMap, "conv_mode"), "rcf_to_rpm"),
-		RotorName:   textValue(inMap, "rotor_name"),
+		Mode:        convMode,
+		RotorName:   rotorName,
 		RadiusMM:    rMM,
 		RPM:         rpm,
 		RCF:         rcf,
@@ -104,7 +183,7 @@ func ParseCentrifugeFromCalculator(data map[string]any) (CentrifugeModel, bool) 
 	}, true
 }
 
-// MolarityModel represents SC-16 persisted via calculator@1 (`mode: "formula"`, `inputs.calc_preset: "molarity"`).
+// MolarityModel represents SC-16 persisted via calculator@1 (`mode: "molarity"` or legacy `inputs.calc_preset: "molarity"`).
 type MolarityModel struct {
 	ID            string  `json:"id"`
 	Title         string  `json:"title"`
@@ -128,6 +207,9 @@ func IsMolarityCalculator(data map[string]any) bool {
 	if textValue(data, "kind") != "" && textValue(data, "kind") != "calculator" {
 		return false
 	}
+	if strings.EqualFold(strings.TrimSpace(textValue(data, "mode")), "molarity") {
+		return true
+	}
 	inMap, _ := data["inputs"].(map[string]any)
 	return strings.EqualFold(textValue(inMap, "calc_preset"), "molarity")
 }
@@ -147,42 +229,75 @@ func (m MolarityModel) ToBlockMap(blockID string) map[string]any {
 		PercentWV: m.PercentWV, ConcMGPerML: m.ConcMGPerML,
 		PurityPct: m.PurityPct, SaltFactor: m.SaltFactor, DensityGPerML: m.DensityGPerML,
 	})
-	concMMOut, massMGOut, pctOut, concMGMLOut := m.MolarityMM, m.MassMG, m.PercentWV, m.ConcMGPerML
-	if ev.Valid {
-		concMMOut, massMGOut, pctOut, concMGMLOut = ev.MolarityMM, ev.MassMG, ev.PercentWV, ev.ConcMGPerML
+	convMode := strings.ToLower(strings.TrimSpace(m.Mode))
+	switch convMode {
+	case "mass_from_molarity", "molarity_from_mass", "percent_wv", "mgml_to_mm":
+	default:
+		switch {
+		case m.MassMG > 0 && m.MolarityMM == 0:
+			convMode = "molarity_from_mass"
+		case m.PercentWV > 0 && m.MolarityMM == 0:
+			convMode = "percent_wv"
+		case m.ConcMGPerML > 0 && m.MolarityMM == 0:
+			convMode = "mgml_to_mm"
+		default:
+			convMode = "mass_from_molarity"
+		}
 	}
-	inMap := map[string]any{
-		"calc_preset": "molarity",
-		"conv_mode":   firstNonEmpty(m.Mode, "mass_from_molarity"),
-		"solute_name": m.SoluteName,
-		"mw":          m.MWGPerMol,
-		"conc_mm":     concMMOut,
-		"vol_ml":      m.VolumeML,
-		"mass_mg":     massMGOut,
-		"percent_wv":  pctOut,
+	out := map[string]any{
+		"kind":   "calculator",
+		"id":     id,
+		"schema": 1,
+		"title":  firstNonEmpty(m.Title, "摩尔与质量体积配液计算"),
+		"mode":   "molarity",
 	}
-	if concMGMLOut != 0 {
-		inMap["conc_mg_ml"] = concMGMLOut
+	if strings.TrimSpace(m.SoluteName) != "" {
+		out["solute_name"] = m.SoluteName
+	}
+	if m.MWGPerMol != 0 {
+		out["mw"] = m.MWGPerMol
+	}
+	if m.VolumeML != 0 {
+		out["vol_ml"] = m.VolumeML
 	}
 	if m.PurityPct != 0 {
-		inMap["purity_pct"] = m.PurityPct
+		out["purity_pct"] = m.PurityPct
 	}
 	if m.SaltFactor != 0 {
-		inMap["salt_factor"] = m.SaltFactor
+		out["salt_factor"] = m.SaltFactor
 	}
 	if m.DensityGPerML != 0 {
-		inMap["density_g_ml"] = m.DensityGPerML
+		out["density_g_ml"] = m.DensityGPerML
 	}
-	return map[string]any{
-		"kind":        "calculator",
-		"id":          id,
-		"schema":      1,
-		"title":       firstNonEmpty(m.Title, "摩尔与质量体积配液计算"),
-		"mode":        "formula",
-		"formula":     "conc_mm * vol_ml * mw * 0.001",
-		"result_unit": "mg",
-		"inputs":      inMap,
+	if ev.Valid {
+		// Minimal canonical format (D-XC13-1): emit only the independent target input.
+		switch convMode {
+		case "molarity_from_mass":
+			out["mass_mg"] = m.MassMG
+		case "percent_wv":
+			out["percent_wv"] = m.PercentWV
+		case "mgml_to_mm":
+			out["conc_mg_ml"] = m.ConcMGPerML
+		default:
+			out["conc_mm"] = m.MolarityMM
+		}
+	} else {
+		// Invalid model (SCI-002.5): preserve all user-supplied fields verbatim.
+		out["conv_mode"] = convMode
+		if m.MolarityMM != 0 {
+			out["conc_mm"] = m.MolarityMM
+		}
+		if m.MassMG != 0 {
+			out["mass_mg"] = m.MassMG
+		}
+		if m.PercentWV != 0 {
+			out["percent_wv"] = m.PercentWV
+		}
+		if m.ConcMGPerML != 0 {
+			out["conc_mg_ml"] = m.ConcMGPerML
+		}
 	}
+	return out
 }
 
 func ParseMolarityFromCalculator(data map[string]any) (MolarityModel, bool) {
@@ -190,20 +305,83 @@ func ParseMolarityFromCalculator(data map[string]any) (MolarityModel, bool) {
 		return MolarityModel{}, false
 	}
 	inMap, _ := data["inputs"].(map[string]any)
-	mw, _ := numericValue(inMap["mw"])
-	mm, _ := numericValue(inMap["conc_mm"])
-	vol, _ := numericValue(inMap["vol_ml"])
-	mg, _ := numericValue(inMap["mass_mg"])
-	pct, _ := numericValue(inMap["percent_wv"])
-	concMGML, _ := numericValue(inMap["conc_mg_ml"])
-	purity, _ := numericValue(inMap["purity_pct"])
-	salt, _ := numericValue(inMap["salt_factor"])
-	density, _ := numericValue(inMap["density_g_ml"])
+	pickNum := func(k string) float64 {
+		if v, ok := numericValue(data[k]); ok {
+			return v
+		}
+		v, _ := numericValue(inMap[k])
+		return v
+	}
+	pickStr := func(k string) string {
+		if s := strings.TrimSpace(textValue(data, k)); s != "" {
+			return s
+		}
+		return strings.TrimSpace(textValue(inMap, k))
+	}
+	solutePresetKey := pickStr("solute")
+	solute := firstNonEmpty(pickStr("solute_name"), solutePresetKey)
+	mw := pickNum("mw")
+	density := pickNum("density_g_ml")
+	if p, ok := LookupMolaritySolutePreset(solutePresetKey); ok {
+		if mw <= 0 {
+			mw = p.MW
+		}
+		if density <= 0 && p.Density > 0 {
+			density = p.Density
+		}
+		if solute == "" || strings.EqualFold(solute, p.Key) {
+			solute = p.Name
+		}
+	}
+	mm := pickNum("conc_mm")
+	vol := pickNum("vol_ml")
+	mg := pickNum("mass_mg")
+	pct := pickNum("percent_wv")
+	concMGML := pickNum("conc_mg_ml")
+	purity := pickNum("purity_pct")
+	salt := pickNum("salt_factor")
+	convMode := strings.ToLower(pickStr("conv_mode"))
+	switch convMode {
+	case "mass_from_molarity", "molarity_from_mass", "percent_wv", "mgml_to_mm":
+	default:
+		switch {
+		case mg > 0 && mm == 0:
+			convMode = "molarity_from_mass"
+		case pct > 0 && mm == 0:
+			convMode = "percent_wv"
+		case concMGML > 0 && mm == 0:
+			convMode = "mgml_to_mm"
+		default:
+			convMode = "mass_from_molarity"
+		}
+	}
+	if mw > 0 && vol > 0 {
+		ev := scimath.ComputeMolarity(scimath.MolarityInput{
+			Mode: convMode, SoluteName: solute, MWGPerMol: mw,
+			MolarityMM: mm, VolumeML: vol, MassMG: mg,
+			PercentWV: pct, ConcMGPerML: concMGML,
+			PurityPct: purity, SaltFactor: salt, DensityGPerML: density,
+		})
+		if ev.Valid {
+			if mm == 0 {
+				mm = ev.MolarityMM
+			}
+			if mg == 0 {
+				mg = ev.MassMG
+			}
+			if pct == 0 {
+				pct = ev.PercentWV
+			}
+			if concMGML == 0 {
+				concMGML = ev.ConcMGPerML
+			}
+		}
+	}
 	return MolarityModel{
 		ID:            textValue(data, "id"),
 		Title:         firstNonEmpty(textValue(data, "title"), "摩尔与质量体积配液计算"),
-		Mode:          firstNonEmpty(textValue(inMap, "conv_mode"), "mass_from_molarity"),
-		SoluteName:    textValue(inMap, "solute_name"),
+		Mode:          convMode,
+		SoluteName:    solute,
 		MWGPerMol:     mw,
 		MolarityMM:    mm,
 		VolumeML:      vol,
@@ -297,27 +475,31 @@ func EvaluateReagentBudget(m ReagentBudgetModel) ReagentBudgetEval {
 
 func (m ReagentBudgetModel) ToBlockMap(blockID string) map[string]any {
 	id := firstNonEmpty(strings.TrimSpace(blockID), strings.TrimSpace(m.ID), "table-budget")
-	cols := []map[string]any{
-		{"key": "item_id", "label": "物料 ID", "value_kind": "text"},
-		{"key": "name", "label": "试剂/耗材名称", "value_kind": "text"},
-		{"key": "pantry_uri", "label": "库存索引", "value_kind": "text"},
-		{"key": "required_qty", "label": "需求总量", "value_kind": "number", "min": 0},
-		{"key": "available_stock", "label": "现有库存", "value_kind": "number", "min": 0},
-		{"key": "unit", "label": "单位", "value_kind": "text"},
-	}
 	rows := make([]any, 0, len(m.Items))
-	for _, it := range m.Items {
-		rows = append(rows, map[string]any{
-			"item_id":         it.ID,
+	for i, it := range m.Items {
+		row := map[string]any{
+			"item_id":         firstNonEmpty(it.ID, fmt.Sprintf("item-%d", i+1)),
 			"name":            it.Name,
-			"pantry_uri":      it.PantryURI,
 			"required_qty":    it.RequiredQty,
 			"available_stock": it.AvailableStock,
 			"unit":            it.Unit,
-			"critical":        it.Critical,
-			"verified_lot":    it.VerifiedLot,
-			"confirmed":       it.Confirmed,
-		})
+		}
+		if strings.TrimSpace(it.PantryURI) != "" {
+			row["pantry_uri"] = it.PantryURI
+		}
+		if strings.TrimSpace(it.StockUnit) != "" {
+			row["stock_unit"] = it.StockUnit
+		}
+		if it.Critical {
+			row["critical"] = true
+		}
+		if strings.TrimSpace(it.VerifiedLot) != "" {
+			row["verified_lot"] = it.VerifiedLot
+		}
+		if it.Confirmed {
+			row["confirmed"] = true
+		}
+		rows = append(rows, row)
 	}
 	return map[string]any{
 		"kind":      "data_table",
@@ -325,7 +507,6 @@ func (m ReagentBudgetModel) ToBlockMap(blockID string) map[string]any {
 		"schema":    1,
 		"title":     firstNonEmpty(m.Title, "试剂与耗材预算校验"),
 		"schema_id": "reagent_budget",
-		"columns":   cols,
 		"rows":      rows,
 	}
 }
@@ -335,18 +516,19 @@ func ParseReagentBudget(data map[string]any) (ReagentBudgetModel, bool) {
 		return ReagentBudgetModel{}, false
 	}
 	out := ReagentBudgetModel{ID: textValue(data, "id"), Title: firstNonEmpty(textValue(data, "title"), "试剂与耗材预算校验")}
-	for _, rm := range mapSlice(data["rows"]) {
+	for i, rm := range mapSlice(data["rows"]) {
 		req, _ := numericValue(rm["required_qty"])
 		avail, _ := numericValue(rm["available_stock"])
 		crit, _ := rm["critical"].(bool)
 		conf, _ := rm["confirmed"].(bool)
 		out.Items = append(out.Items, ReagentBudgetItem{
-			ID:             textValue(rm, "item_id"),
+			ID:             firstNonEmpty(textValue(rm, "item_id"), fmt.Sprintf("item-%d", i+1)),
 			Name:           textValue(rm, "name"),
 			PantryURI:      textValue(rm, "pantry_uri"),
 			RequiredQty:    req,
 			AvailableStock: avail,
 			Unit:           textValue(rm, "unit"),
+			StockUnit:      textValue(rm, "stock_unit"),
 			Critical:       crit,
 			VerifiedLot:    textValue(rm, "verified_lot"),
 			Confirmed:      conf,

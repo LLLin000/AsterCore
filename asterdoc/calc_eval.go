@@ -965,6 +965,53 @@ func EvalCalculatorWithActuals(doc *Document, data map[string]any, actuals *Calc
 		res.Summary = fmt.Sprintf("归一化 %d 个样本至目标浓度", int(count))
 		return res
 
+	case "centrifuge":
+		cm, ok := ParseCentrifugeFromCalculator(data)
+		if !ok {
+			res.Err = fmt.Errorf("invalid centrifuge calculator")
+			return res
+		}
+		ev := scimath.ComputeCentrifuge(scimath.CentrifugeInput{
+			Mode: cm.Mode, RadiusMM: cm.RadiusMM, RPM: cm.RPM, RCF: cm.RCF,
+			MaxRotorRPM: cm.MaxRotorRPM, MaxRotorRCF: cm.MaxRotorRCF,
+			DurationMin: cm.DurationMin, TempC: cm.TempC,
+		})
+		if !ev.Valid {
+			res.Err = fmt.Errorf("%s", firstNonEmpty(ev.Error, "centrifuge parameters invalid"))
+			return res
+		}
+		res.Summary = fmt.Sprintf("%.0f RPM · %.0f ×g (r=%.0f mm)", math.Round(ev.RPM), math.Round(ev.RCF), cm.RadiusMM)
+		res.Rows = []CalcRow{
+			{Label: "转速", Amount: round4(math.Round(ev.RPM)), Unit: "RPM"},
+			{Label: "相对离心力", Amount: round4(math.Round(ev.RCF)), Unit: "×g"},
+		}
+		return res
+
+	case "molarity":
+		mm, ok := ParseMolarityFromCalculator(data)
+		if !ok {
+			res.Err = fmt.Errorf("invalid molarity calculator")
+			return res
+		}
+		ev := scimath.ComputeMolarity(scimath.MolarityInput{
+			Mode: mm.Mode, SoluteName: mm.SoluteName, MWGPerMol: mm.MWGPerMol,
+			MolarityMM: mm.MolarityMM, VolumeML: mm.VolumeML, MassMG: mm.MassMG,
+			PercentWV: mm.PercentWV, ConcMGPerML: mm.ConcMGPerML,
+			PurityPct: mm.PurityPct, SaltFactor: mm.SaltFactor, DensityGPerML: mm.DensityGPerML,
+		})
+		if !ev.Valid {
+			res.Err = fmt.Errorf("%s", firstNonEmpty(ev.Error, "molarity parameters invalid"))
+			return res
+		}
+		res.Summary = fmt.Sprintf("%s · %.2f mM · %.3f g", firstNonEmpty(mm.SoluteName, "溶质"), ev.MolarityMM, ev.MassMG/1000.0)
+		res.Rows = []CalcRow{
+			{Label: "摩尔浓度", Amount: round4(ev.MolarityMM), Unit: "mM"},
+			{Label: "实称质量", Amount: round4(ev.MassMG), Unit: "mg"},
+			{Label: "质量体积比", Amount: round4(ev.PercentWV), Unit: "% w/v"},
+			{Label: "质量浓度", Amount: round4(ev.ConcMGPerML), Unit: "mg/mL"},
+		}
+		return res
+
 	case "formula":
 		expr := textValue(data, "formula")
 		if err := ValidateFormulaExpr(expr); err != nil {

@@ -161,7 +161,7 @@ func InspectExperiment(source string, coreErrors []string) ExperimentMeta {
 	}
 
 	for _, dt := range allDataTables {
-		if len(mapSlice(dt["columns"])) == 0 {
+		if len(mapSlice(dt["columns"])) == 0 && len(DefaultColumnsForSchemaID(textValue(dt, "schema_id"))) == 0 {
 			meta.Complete = false
 			meta.IncompleteReason = "表格模块字段待完善"
 			meta.Summary = formatBudgetSummaryLine(meta.Budget, meta.IncompleteReason)

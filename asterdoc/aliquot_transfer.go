@@ -259,43 +259,43 @@ func EvaluateAliquotTransfer(m AliquotTransferModel) AliquotTransferEval {
 	return eval
 }
 
-// ToBlockMap serializes AliquotTransferModel into a valid data_table@1 map.
+// ToBlockMap serializes AliquotTransferModel into a minimal canonical data_table@1 map (D-XC13-1).
 func (m AliquotTransferModel) ToBlockMap(blockID string) map[string]any {
 	id := firstNonEmpty(strings.TrimSpace(blockID), strings.TrimSpace(m.ID), "table-aliquot")
 	title := firstNonEmpty(strings.TrimSpace(m.Title), "1→N 样本分装与液体转移映射")
-	cols := []map[string]any{
-		{"key": "row_id", "label": "转移 ID", "value_kind": "text"},
-		{"key": "source_id", "label": "来源管", "value_kind": "text"},
-		{"key": "sample_id", "label": "样本 ID", "value_kind": "text"},
-		{"key": "stock_vol_ul", "label": "母液体积", "value_kind": "number", "unit": "uL", "min": 0},
-		{"key": "dead_vol_ul", "label": "死体积", "value_kind": "number", "unit": "uL", "min": 0},
-		{"key": "aliquot_vol_ul", "label": "单管分装", "value_kind": "number", "unit": "uL", "min": 0},
-		{"key": "dest_count", "label": "分装管数", "value_kind": "number", "min": 1},
-		{"key": "dest_ids_text", "label": "目标分装管", "value_kind": "text"},
-		{"key": "target_branch", "label": "下游去向", "value_kind": "text"},
-	}
 	rows := make([]any, 0, len(m.Rows))
-	for _, r := range m.Rows {
+	for i, r := range m.Rows {
 		dests := make([]any, 0, len(r.DestIDs))
 		for _, d := range r.DestIDs {
 			dests = append(dests, d)
 		}
-		rows = append(rows, map[string]any{
-			"row_id":           r.ID,
-			"source_id":        r.SourceID,
-			"sample_id":        r.SampleID,
-			"parent_sample_id": r.ParentSampleID,
-			"stock_vol_ul":     r.StockVolUL,
-			"dead_vol_ul":      r.DeadVolUL,
-			"dead_volume_kind": r.DeadVolumeKind,
-			"aliquot_vol_ul":   r.AliquotVolUL,
-			"dest_count":       len(r.DestIDs),
-			"dest_ids":         dests,
-			"dest_ids_text":    strings.Join(r.DestIDs, ", "),
-			"target_branch":    r.TargetBranch,
-			"confirmed":        r.Confirmed,
-			"actual_drawn_ul":  r.ActualDrawnUL,
-		})
+		row := map[string]any{
+			"row_id":         firstNonEmpty(r.ID, fmt.Sprintf("tx-%d", i+1)),
+			"source_id":      r.SourceID,
+			"stock_vol_ul":   r.StockVolUL,
+			"dead_vol_ul":    r.DeadVolUL,
+			"aliquot_vol_ul": r.AliquotVolUL,
+			"dest_ids":       dests,
+		}
+		if strings.TrimSpace(r.SampleID) != "" {
+			row["sample_id"] = r.SampleID
+		}
+		if strings.TrimSpace(r.ParentSampleID) != "" {
+			row["parent_sample_id"] = r.ParentSampleID
+		}
+		if strings.TrimSpace(r.DeadVolumeKind) != "" {
+			row["dead_volume_kind"] = r.DeadVolumeKind
+		}
+		if strings.TrimSpace(r.TargetBranch) != "" {
+			row["target_branch"] = r.TargetBranch
+		}
+		if r.Confirmed {
+			row["confirmed"] = true
+		}
+		if r.ActualDrawnUL != 0 {
+			row["actual_drawn_ul"] = r.ActualDrawnUL
+		}
+		rows = append(rows, row)
 	}
 	out := map[string]any{
 		"kind":      "data_table",
@@ -303,7 +303,6 @@ func (m AliquotTransferModel) ToBlockMap(blockID string) map[string]any {
 		"schema":    1,
 		"title":     title,
 		"schema_id": "aliquot_transfer",
-		"columns":   cols,
 		"rows":      rows,
 	}
 	if strings.TrimSpace(m.SourceRef) != "" {

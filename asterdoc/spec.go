@@ -426,7 +426,12 @@ func specValidatorFor(kind string, schema int) func(map[string]any) error {
 			case "data_table-fields":
 				cols, ok := data["columns"].([]any)
 				if !ok || len(cols) == 0 {
-					return fmt.Errorf("data_table needs at least one column")
+					if defCols := DefaultColumnsForSchemaID(textValue(data, "schema_id")); len(defCols) > 0 {
+						data["columns"] = defCols
+						cols = defCols
+					} else {
+						return fmt.Errorf("data_table needs at least one column")
+					}
 				}
 				seenKeys := map[string]bool{}
 				for _, raw := range cols {
@@ -470,6 +475,11 @@ func specValidatorFor(kind string, schema int) func(map[string]any) error {
 						}
 					}
 				}
+				if strings.EqualFold(strings.TrimSpace(textValue(data, "schema_id")), "aliquot_transfer") {
+					if err := ValidateAliquotDestConsistency(data); err != nil {
+						return err
+					}
+				}
 			case "checklist-fields":
 				items, ok := data["items"].([]any)
 				if !ok || len(items) == 0 {
@@ -496,16 +506,36 @@ func specValidatorFor(kind string, schema int) func(map[string]any) error {
 						return res.Err
 					}
 				case "group_mastermix":
-					vpuVal, vpuUnit, err := quantityParts(data["volume_per_unit"])
-					if err != nil {
-						return fmt.Errorf("calculator group_mastermix volume_per_unit: %w", err)
+					if err := ValidateMasterMixDualTrack(data); err != nil {
+						return err
 					}
-					spec, ok := unitFor(vpuUnit)
-					if !ok || spec.Dimension != "volume" || vpuVal <= 0 {
-						return fmt.Errorf("calculator group_mastermix volume_per_unit must be positive volume")
+					inMapMM, _ := data["inputs"].(map[string]any)
+					if rv, hasRV := numericValue(inMapMM["reaction_vol_ul"]); hasRV {
+						if !isFiniteNum(rv) || rv <= 0 {
+							return fmt.Errorf("calculator group_mastermix inputs.reaction_vol_ul must be > 0")
+						}
+					} else if rvTop, hasRVTop := numericValue(data["reaction_vol_ul"]); hasRVTop {
+						if !isFiniteNum(rvTop) || rvTop <= 0 {
+							return fmt.Errorf("calculator group_mastermix reaction_vol_ul must be > 0")
+						}
+					} else {
+						vpuVal, vpuUnit, err := quantityParts(data["volume_per_unit"])
+						if err != nil {
+							return fmt.Errorf("calculator group_mastermix volume_per_unit (or reaction_vol_ul): %w", err)
+						}
+						spec, ok := unitFor(vpuUnit)
+						if !ok || spec.Dimension != "volume" || vpuVal <= 0 {
+							return fmt.Errorf("calculator group_mastermix volume_per_unit must be positive volume")
+						}
 					}
 					if ex, hasEx := numericValue(data["excess_ratio"]); hasEx && (!isFiniteNum(ex) || ex < 0) {
 						return fmt.Errorf("calculator excess_ratio must be non-negative")
+					}
+					if op, hasOP := numericValue(data["overage_pct"]); hasOP && (!isFiniteNum(op) || op < 0) {
+						return fmt.Errorf("calculator overage_pct must be non-negative")
+					}
+					if opIn, hasOPIn := numericValue(inMapMM["overage_pct"]); hasOPIn && (!isFiniteNum(opIn) || opIn < 0) {
+						return fmt.Errorf("calculator inputs.overage_pct must be non-negative")
 					}
 					comps, _ := data["components"].([]any)
 					if len(comps) == 0 && textValue(data, "plate_ref") == "" && textValue(data, "container_ref") == "" {
@@ -515,6 +545,9 @@ func specValidatorFor(kind string, schema int) func(map[string]any) error {
 						cm, _ := raw.(map[string]any)
 						if textValue(cm, "name") == "" {
 							return fmt.Errorf("calculator component needs name")
+						}
+						if _, err := InferMasterMixComponentMode(cm); err != nil {
+							return err
 						}
 					}
 				case "serial_dilution":
@@ -604,6 +637,14 @@ func specValidatorFor(kind string, schema int) func(map[string]any) error {
 					}
 					if v, ok := numericValue(inMap["overage_pct"]); ok && (!isFiniteNum(v) || v < 0) {
 						return fmt.Errorf("calculator ratio_dilution overage_pct must be >= 0")
+					}
+				case "centrifuge":
+					if err := ValidateCentrifugeInputs(data); err != nil {
+						return err
+					}
+				case "molarity":
+					if err := ValidateMolarityInputs(data); err != nil {
+						return err
 					}
 				case "formula":
 					if rows, hasRows := data["rows"].([]any); hasRows && len(rows) > 0 {

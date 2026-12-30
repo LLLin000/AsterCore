@@ -40,12 +40,26 @@ func IsWave4MasterMixCalculator(data map[string]any) bool {
 			return true
 		}
 	}
+	if _, hasRV := numericValue(data["reaction_vol_ul"]); hasRV {
+		return true
+	}
+	if _, hasRC := numericValue(data["reaction_count"]); hasRC {
+		return true
+	}
 	for _, cm := range mapSlice(data["components"]) {
 		if _, hasOrd := numericValue(cm["step_order"]); hasOrd {
 			return true
 		}
 		if strings.TrimSpace(textValue(cm, "comp_mode")) != "" {
 			return true
+		}
+		if strings.TrimSpace(textValue(cm, "role")) == "water" {
+			return true
+		}
+		for _, k := range []string{"stock", "target", "unit", "stock_unit", "final_unit", "stock_conc", "final_conc", "per_rxn_ul"} {
+			if _, ok := cm[k]; ok {
+				return true
+			}
 		}
 	}
 	return false
@@ -91,6 +105,8 @@ func ParseMasterMixFromCalculator(doc *Document, data map[string]any) (MasterMix
 	}
 	if rv, ok := numericValue(inMap["reaction_vol_ul"]); ok && rv > 0 {
 		m.ReactionVolUL = rv
+	} else if rvTop, okTop := numericValue(data["reaction_vol_ul"]); okTop && rvTop > 0 {
+		m.ReactionVolUL = rvTop
 	} else if vpu, ok2 := data["volume_per_unit"].(map[string]any); ok2 {
 		if qv, qok := numericValue(vpu["value"]); qok && qv > 0 {
 			m.ReactionVolUL = qv
@@ -98,11 +114,15 @@ func ParseMasterMixFromCalculator(doc *Document, data map[string]any) (MasterMix
 	}
 	if op, ok := numericValue(inMap["overage_pct"]); ok && op >= 0 {
 		m.OveragePct = op
+	} else if opTop, okTop := numericValue(data["overage_pct"]); okTop && opTop >= 0 {
+		m.OveragePct = opTop
 	} else if ex, ok2 := numericValue(data["excess_ratio"]); ok2 && ex >= 0 {
 		m.OveragePct = ex * 100.0
 	}
 	if rc, ok := numericValue(inMap["reaction_count"]); ok && rc >= 1 {
 		m.ReactionCount = int(rc)
+	} else if rcTop, okTop := numericValue(data["reaction_count"]); okTop && rcTop >= 1 {
+		m.ReactionCount = int(rcTop)
 	} else if sc, ok2 := numericValue(data["sample_count"]); ok2 && sc >= 1 {
 		m.ReactionCount = int(sc)
 	}
@@ -116,16 +136,49 @@ func ParseMasterMixFromCalculator(doc *Document, data map[string]any) (MasterMix
 	}
 
 	for idx, cm := range mapSlice(data["components"]) {
-		compMode := scimath.MasterMixComponentMode(firstNonEmpty(textValue(cm, "comp_mode"), string(scimath.MasterMixModeFixedVol)))
+		compMode, _ := InferMasterMixComponentMode(cm)
+		if compMode == "" {
+			compMode = scimath.MasterMixModeFixedVol
+		}
 		stepOrd := idx + 1
 		if so, ok := numericValue(cm["step_order"]); ok && so >= 1 {
 			stepOrd = int(so)
 		}
+		rawUnit := NormalizeUnitAlias(textValue(cm, "unit"))
+		stockUnit := NormalizeUnitAlias(textValue(cm, "stock_unit"))
+		finalUnit := NormalizeUnitAlias(firstNonEmpty(textValue(cm, "final_unit"), rawUnit))
+		concUnit := NormalizeUnitAlias(firstNonEmpty(textValue(cm, "conc_unit"), rawUnit))
 		perRxn, _ := numericValue(cm["per_rxn_ul"])
 		stockConc, _ := numericValue(cm["stock_conc"])
 		finalConc, _ := numericValue(cm["final_conc"])
 		stockPct, _ := numericValue(cm["stock_percent"])
 		targetPct, _ := numericValue(cm["target_percent"])
+		if shStock, hasShStock := numericValue(cm["stock"]); hasShStock {
+			if compMode == scimath.MasterMixModePercent && stockPct == 0 {
+				stockPct = shStock
+			} else if stockConc == 0 {
+				stockConc = shStock
+			}
+		}
+		if shTarget, hasShTarget := numericValue(cm["target"]); hasShTarget {
+			switch compMode {
+			case scimath.MasterMixModePercent:
+				if targetPct == 0 {
+					targetPct = shTarget
+				}
+			case scimath.MasterMixModeFixedVol:
+				if perRxn == 0 {
+					perRxn = shTarget
+				}
+			default:
+				if finalConc == 0 {
+					finalConc = shTarget
+				}
+			}
+		}
+		if compMode == scimath.MasterMixModePercent && stockPct <= 0 {
+			stockPct = 100
+		}
 		excl, _ := cm["exclude_from_mastermix"].(bool)
 		m.Components = append(m.Components, scimath.MasterMixComponent{
 			ID:                   firstNonEmpty(textValue(cm, "id"), fmt.Sprintf("mm-%d", idx+1)),
@@ -135,9 +188,9 @@ func ParseMasterMixFromCalculator(doc *Document, data map[string]any) (MasterMix
 			PerRxnUL:             perRxn,
 			StockConc:            stockConc,
 			FinalConc:            finalConc,
-			ConcUnit:             textValue(cm, "conc_unit"),
-			StockUnit:            textValue(cm, "stock_unit"),
-			FinalUnit:            textValue(cm, "final_unit"),
+			ConcUnit:             concUnit,
+			StockUnit:            stockUnit,
+			FinalUnit:            finalUnit,
 			StockPct:             stockPct,
 			TargetPct:            targetPct,
 			Role:                 textValue(cm, "role"),
@@ -172,8 +225,8 @@ func EvalMasterMixBlock(doc *Document, m MasterMixBlockModel) (scimath.MasterMix
 	return plan, resolvedWells
 }
 
-// SerializeMasterMixToCalculator encodes MasterMixBlockModel into a calculator@1 map
-// satisfying spec.go's calculator-fields + modules.json schema rules.
+// SerializeMasterMixToCalculator encodes MasterMixBlockModel into a canonical,
+// single-source-of-truth calculator@1 map without legacy dual-track mirrors (D-XC13-1).
 func SerializeMasterMixToCalculator(id, title string, m MasterMixBlockModel) map[string]any {
 	if strings.TrimSpace(id) == "" {
 		id = "calc-mastermix"
@@ -181,14 +234,12 @@ func SerializeMasterMixToCalculator(id, title string, m MasterMixBlockModel) map
 	if strings.TrimSpace(title) == "" {
 		title = firstNonEmpty(m.Title, "Master Mix 配制清单")
 	}
-	inMap := map[string]any{
-		"source_mode":     firstNonEmpty(m.SourceMode, "manual"),
-		"reaction_count":  m.ReactionCount,
-		"reaction_vol_ul": m.ReactionVolUL,
-		"overage_pct":     m.OveragePct,
-	}
+	inMap := map[string]any{}
 	if m.PresetName != "" {
 		inMap["preset_name"] = m.PresetName
+	}
+	if m.SourceMode != "" && m.SourceMode != "manual" {
+		inMap["source_mode"] = m.SourceMode
 	}
 	if m.TargetRef.Scope != "" {
 		inMap["target_scope"] = string(m.TargetRef.Scope)
@@ -210,12 +261,16 @@ func SerializeMasterMixToCalculator(id, title string, m MasterMixBlockModel) map
 			ord = idx + 1
 		}
 		cm := map[string]any{
-			"id":                     firstNonEmpty(c.ID, fmt.Sprintf("mm-%d", idx+1)),
-			"name":                   c.Name,
-			"step_order":             ord,
-			"comp_mode":              string(c.Mode),
-			"per_rxn_ul":             c.PerRxnUL,
-			"exclude_from_mastermix": c.ExcludeFromMasterMix,
+			"id":         firstNonEmpty(c.ID, fmt.Sprintf("mm-%d", idx+1)),
+			"name":       c.Name,
+			"step_order": ord,
+			"comp_mode":  string(c.Mode),
+		}
+		if c.PerRxnUL != 0 {
+			cm["per_rxn_ul"] = c.PerRxnUL
+		}
+		if c.ExcludeFromMasterMix {
+			cm["exclude_from_mastermix"] = true
 		}
 		if c.StockConc > 0 {
 			cm["stock_conc"] = c.StockConc
@@ -224,13 +279,13 @@ func SerializeMasterMixToCalculator(id, title string, m MasterMixBlockModel) map
 			cm["final_conc"] = c.FinalConc
 		}
 		if c.ConcUnit != "" {
-			cm["conc_unit"] = c.ConcUnit
+			cm["conc_unit"] = NormalizeUnitAlias(c.ConcUnit)
 		}
 		if c.StockUnit != "" {
-			cm["stock_unit"] = c.StockUnit
+			cm["stock_unit"] = NormalizeUnitAlias(c.StockUnit)
 		}
 		if c.FinalUnit != "" {
-			cm["final_unit"] = c.FinalUnit
+			cm["final_unit"] = NormalizeUnitAlias(c.FinalUnit)
 		}
 		if c.StockPct > 0 {
 			cm["stock_percent"] = c.StockPct
@@ -253,11 +308,13 @@ func SerializeMasterMixToCalculator(id, title string, m MasterMixBlockModel) map
 		"schema":          1,
 		"title":           title,
 		"mode":            "group_mastermix",
-		"sample_count":    m.ReactionCount,
-		"volume_per_unit": map[string]any{"value": m.ReactionVolUL, "unit": "uL"},
-		"excess_ratio":    m.OveragePct / 100.0,
+		"reaction_count":  m.ReactionCount,
+		"reaction_vol_ul": m.ReactionVolUL,
+		"overage_pct":     m.OveragePct,
 		"components":      comps,
-		"inputs":          inMap,
+	}
+	if len(inMap) > 0 {
+		out["inputs"] = inMap
 	}
 	if m.TargetRef.ContainerID != "" && m.SourceMode == "bound" {
 		out["plate_ref"] = m.TargetRef.ContainerID
