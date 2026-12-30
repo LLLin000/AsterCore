@@ -123,7 +123,7 @@ func TestWave1Production_NoDevJargon_And_LiveCoreMath(t *testing.T) {
 	// Enter live cell count -> updates through scimath.CountCells & scimath.ComputeCellSeeding
 	seedSt.SetSquareCounts([]int{50, 50, 50, 50}, []int{2, 2, 2, 2}, 2)
 	tt.Frame()
-	if !tt.HasText("可执行") || !tt.HasText("132 µL 细胞悬液") || !tt.HasText("2.51 mL 培养基") || !tt.HasText("297 µL") || !tt.HasText("2.67 mL") || !tt.HasText("2.97 mL") {
+	if !tt.HasText("可执行") || !tt.HasText("原细胞悬液") || !tt.HasText("132 µL") || !tt.HasText("培养基") || !tt.HasText("2.51 mL") || !tt.HasText("297 µL") || !tt.HasText("2.67 mL") || !tt.HasText("2.97 mL") {
 		t.Fatalf("expected live computed Ready seeding & ratio values, got %v", tt.Texts())
 	}
 }
@@ -195,7 +195,7 @@ func TestWave1Production_ParametricNonGolden_DirectPlate_And_Browser(t *testing.
 		buildProductionWave1ManuscriptFixture(tok, "Parametric non-Golden validation", groups, plate, seedSt, ratioSt, 1120)
 	}, 1120, 1280, ui.TesterOptions{})
 	ttParam.Frame()
-	if !ttParam.HasText("99,000") || !ttParam.HasText("66 µL 细胞悬液") || !ttParam.HasText("1.91 mL 培养基") || !ttParam.HasText("46.2 µL") || !ttParam.HasText("2.31 mL") {
+	if !ttParam.HasText("99,000") || !ttParam.HasText("原细胞悬液") || !ttParam.HasText("66 µL") || !ttParam.HasText("培养基") || !ttParam.HasText("1.91 mL") || !ttParam.HasText("46.2 µL") || !ttParam.HasText("2.31 mL") {
 		t.Fatalf("non-Golden parametric values mismatch: %v", ttParam.Texts())
 	}
 
@@ -486,7 +486,7 @@ func TestWave1Step21_InputsRetainFocusAcrossClearAndType(t *testing.T) {
 		t.Fatalf("expected DilutionFactor=2 after typing with preserved focus, got %v (texts=%v)",
 			seedSt.CountInput.DilutionFactor, ttSeed.Texts())
 	}
-	if !ttSeed.HasText("66 µL 细胞悬液") {
+	if !ttSeed.HasText("原细胞悬液") || !ttSeed.HasText("66 µL") {
 		t.Fatalf("expected live seeding output 66.0 uL after typing 2, got %v", ttSeed.Texts())
 	}
 

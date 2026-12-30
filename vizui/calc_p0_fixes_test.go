@@ -35,6 +35,14 @@ func TestSerialDilutionTransferOutArrowAndNoBlankArrow(t *testing.T) {
 
 	tt := ui.NewTesterWith(func() { RenderSerialDilutionBlock(tok, st, false) }, 1120, 900, ui.TesterOptions{})
 	tt.Frame()
+	// P3 derived details (保留 / 移出箭头) are hidden by default per SCI-005.5.
+	if joinedDefault := strings.Join(tt.Texts(), "\n"); strings.Contains(joinedDefault, "至下一梯度") {
+		t.Fatalf("expected P3 transfer arrows hidden by default, got:\n%s", joinedDefault)
+	}
+	if err := tt.Click("推算明细"); err != nil {
+		t.Fatalf("click 推算明细: %v", err)
+	}
+	tt.Frame()
 	joined := strings.Join(tt.Texts(), "\n")
 
 	wantS1Arrow := "↓ 移出 " + formatPipetteUL(st.Steps[0].TransferOutUL) + " µL 至下一梯度"
@@ -135,6 +143,14 @@ func TestSerialDilutionSolventCarryoverAndLocalization(t *testing.T) {
 		t.Fatalf("expected S1 FinalSolventPct=0.1, got %v", st.Steps[0].FinalSolventPct)
 	}
 	tt := ui.NewTesterWith(func() { RenderSerialDilutionBlock(tok, st, false) }, 1120, 900, ui.TesterOptions{})
+	tt.Frame()
+	// P3 derived details (保留 / 移出箭头) are hidden by default per SCI-005.5.
+	if joinedDefault := strings.Join(tt.Texts(), "\n"); strings.Contains(joinedDefault, "至下一梯度") {
+		t.Fatalf("expected P3 transfer arrows hidden by default, got:\n%s", joinedDefault)
+	}
+	if err := tt.Click("推算明细"); err != nil {
+		t.Fatalf("click 推算明细: %v", err)
+	}
 	tt.Frame()
 	joined := strings.Join(tt.Texts(), "\n")
 	if !strings.Contains(joined, "溶剂 0.1% DMSO") {

@@ -102,7 +102,15 @@ func TestAliquotTransferForm_AddEditDeadVolKindNoRawIDAndOverdraw(t *testing.T) 
 	if strings.Contains(joined, "tx-1") || strings.Contains(joined, "tx-2") {
 		t.Fatalf("AliquotTransfer UI leaked raw row ID tx-1/tx-2:\n%s", joined)
 	}
-	assertHas(t, tt, "管底死体积", "移液损耗", "+ 添加分装行", "母液µL", "死容µL", "单管µL", "目标管")
+	assertHas(t, tt, "损耗明细", "+ 添加分装行", "母液µL", "单管µL", "管数", "目标管")
+	if strings.Contains(joined, "管底死体积") {
+		t.Fatalf("expected P3 管底死体积 collapsed by default")
+	}
+	if err := tt.Click("损耗明细"); err != nil {
+		t.Fatalf("click 损耗明细: %v", err)
+	}
+	tt.Frame()
+	assertHas(t, tt, "管底死体积", "移液损耗", "死容µL")
 
 	// Add a transfer row
 	origLen := len(st.Model.Rows)
@@ -146,35 +154,39 @@ func TestMolarityForm_FourModesPurityDensityAndDraftGuard(t *testing.T) {
 	}
 	tt := ui.NewTesterWith(func() { RenderMolarityBlock(tok, st, false) }, 1180, 900, ui.TesterOptions{})
 	tt.Frame()
-	assertHas(t, tt, "质量", "浓度", "体积", "mg/mL", "纯度%", "盐型", "密度g/mL", "有效比", "98.0%")
+	assertHas(t, tt, "配溶液", "算浓度", "校正 · 纯度 98%", "MW g/mol", "目标浓度", "体积mL", "实称质量")
+	if err := tt.Click("校正 · 纯度 98%"); err != nil {
+		t.Fatalf("click 校正 drawer: %v", err)
+	}
+	tt.Frame()
+	assertHas(t, tt, "纯度%", "盐型", "密度g/mL")
 
-	// Switch across all 4 modes
-	if err := tt.Click("浓度"); err != nil {
+	// Switch between 算浓度 and 配溶液 modes + unit dropdown
+	if err := tt.Click("算浓度"); err != nil {
 		t.Fatalf("click molarity_from_mass: %v", err)
 	}
 	tt.Frame()
 	if st.Model.Mode != "molarity_from_mass" {
 		t.Fatalf("expected mode=molarity_from_mass, got %q", st.Model.Mode)
 	}
-	if err := tt.Click("% w/v"); err != nil {
-		t.Fatalf("click percent_wv: %v", err)
+	if err := tt.Click("配溶液"); err != nil {
+		t.Fatalf("click mass_from_molarity: %v", err)
 	}
+	tt.Frame()
+	st.prepUnitSig.Set("% w/v")
 	tt.Frame()
 	if st.Model.Mode != "percent_wv" {
 		t.Fatalf("expected mode=percent_wv, got %q", st.Model.Mode)
 	}
-	if err := tt.Click("mg/mL→mM"); err != nil {
-		t.Fatalf("click mgml_to_mm: %v", err)
-	}
+	st.prepUnitSig.Set("mg/mL")
 	tt.Frame()
 	if st.Model.Mode != "mgml_to_mm" {
 		t.Fatalf("expected mode=mgml_to_mm, got %q", st.Model.Mode)
 	}
+	st.prepUnitSig.Set("mM")
+	tt.Frame()
 
-	// Select EtOH preset with density -> shows liquid µL pipette badge
-	if err := tt.Click("质量"); err != nil {
-		t.Fatalf("click mass_from_molarity: %v", err)
-	}
+	// Select EtOH preset with density -> auto-opens calibration & shows liquid µL pipette badge
 	if err := tt.Click("EtOH"); err != nil {
 		t.Fatalf("click EtOH preset: %v", err)
 	}
@@ -207,17 +219,26 @@ func TestCentrifugeForm_ModePresetsOverLimitAndDraftGuard(t *testing.T) {
 	}
 	tt := ui.NewTesterWith(func() { RenderCentrifugeBlock(tok, st, false) }, 1180, 900, ui.TesterOptions{})
 	tt.Frame()
-	assertHas(t, tt, "×g→RPM", "RPM→×g", "r_max mm", "上限RPM", "上限×g", "时长min", "温度°C", "安全")
-
-	// Switch to A-4-62 rotor (max 4000 RPM / 3220 ×g) while RCF=12000 -> exceeds ceiling!
-	if err := tt.Click("A-4-62 · 180mm"); err != nil {
-		t.Fatalf("click rotor preset: %v", err)
+	assertHas(t, tt, "×g→RPM", "RPM→×g", "转子", "自定义", "目标×g", "温度°C", "时长min", "安全")
+	if err := tt.Click("自定义"); err != nil {
+		t.Fatalf("click 自定义 rotor drawer: %v", err)
 	}
+	tt.Frame()
+	assertHas(t, tt, "r_max mm", "上限RPM", "上限×g")
+
+	// Switch to A-4-62 rotor (max 4000 RPM / 3220 ×g) via dropdown while RCF=12000 -> exceeds ceiling!
+	st.rotorSel.Set("a462")
 	tt.Frame()
 	assertHas(t, tt, "超转子上限")
 	if changed == 0 {
 		t.Fatal("expected OnChange callback after rotor preset")
 	}
+
+	// Re-open custom drawer for invalid radius check
+	if err := tt.Click("自定义"); err != nil {
+		t.Fatalf("re-open 自定义 drawer: %v", err)
+	}
+	tt.Frame()
 
 	// Switch mode to RPM→×g
 	if err := tt.Click("RPM→×g"); err != nil {

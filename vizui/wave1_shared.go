@@ -874,3 +874,172 @@ func formatFloatComma(v float64) string {
 	}
 	return fmt.Sprintf("%.1f", v)
 }
+
+// --- SCI-005.4 / SCI-005.5 Shared Structured-Grid & 3-Tier Bench Hierarchy Helpers ---
+
+type wave1BenchCol struct {
+	Label string
+	Grow  float32
+	Width float32
+	End   bool
+	Tier  string // "p1" | "p2" | "p3"
+}
+
+// wave1ParamStrip renders a single-border unified horizontal strip (or stacked column on mobile)
+// separating core global parameters with hairline dividers instead of scattered floating boxes.
+func wave1ParamStrip(tok tokens.Tokens, mobile bool, cells ...func()) {
+	if len(cells) == 0 {
+		return
+	}
+	attrs := []s.Attr{
+		s.Width(s.Fill),
+		s.Radius(float32(tok.ControlRadius)),
+		s.Background(tok.Surface),
+		s.BorderWidth(1),
+		s.BorderColor(tok.BorderSubtle),
+		s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+		s.Gap(float32(tok.Spacing8)),
+	}
+	if mobile {
+		ui.Column().Style(attrs...).Children(func() {
+			for i, cell := range cells {
+				if i > 0 {
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+				}
+				if cell != nil {
+					cell()
+				}
+			}
+		})
+		return
+	}
+	attrs = append(attrs, s.Wrap(true), s.Align(s.Center))
+	ui.Row().Style(attrs...).Children(func() {
+		for i, cell := range cells {
+			if i > 0 {
+				ui.Box().Style(s.Width(1), s.Height(float32(tok.Spacing16)), s.Background(tok.HairlineDivider), s.NoShrink(true))
+			}
+			if cell != nil {
+				cell()
+			}
+		}
+	})
+}
+
+// wave1AdvDrawer renders a quiet collapsible secondary drawer for low-frequency calibration
+// specs or optional P3 audit fields (SCI-005.4 / SCI-005.5).
+func wave1AdvDrawer(tok tokens.Tokens, body func()) {
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Wrap(true),
+		s.Align(s.Center),
+		s.Gap(float32(tok.Spacing8)),
+		s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+		s.Radius(float32(tok.ControlRadius)),
+		s.Background(tok.RecessedWell.Alpha(0.55)),
+		s.BorderWidth(1),
+		s.BorderColor(tok.BorderSubtle),
+	).Children(body)
+}
+
+// wave1P1Text renders a primary bench action value (bold ink, tabular numerals).
+func wave1P1Text(tok tokens.Tokens, text string) ui.Element {
+	return ui.Text(text).ContentTransition(motion.NumericRoll()).Style(
+		s.FontSize(float32(tok.TextBody)),
+		s.FontWeight(s.Bold),
+		s.FontFeatures("tnum"),
+		s.TextColor(tok.Text),
+		s.SingleLine(true),
+	)
+}
+
+// wave1P2Text renders a secondary target/context verification value (muted regular ink, tabular numerals).
+func wave1P2Text(tok tokens.Tokens, text string) ui.Element {
+	return ui.Text(text).ContentTransition(motion.NumericRoll()).Style(
+		s.FontSize(float32(tok.TextMeta)),
+		s.FontWeight(s.Regular),
+		s.FontFeatures("tnum"),
+		s.TextColor(tok.TextMuted),
+		s.SingleLine(true),
+	)
+}
+
+func wave1BenchTable(tok tokens.Tokens, body func()) {
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Radius(float32(tok.ControlRadius)),
+		s.Background(tok.Surface),
+		s.BorderWidth(1),
+		s.BorderColor(tok.BorderSubtle),
+	).Children(body)
+}
+
+func wave1BenchTableHeader(tok tokens.Tokens, cols []wave1BenchCol) {
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Gap(float32(tok.Spacing8)),
+		s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+		s.Background(tok.Elevated),
+	).Children(func() {
+		for _, col := range cols {
+			attrs := []s.Attr{s.MinWidth(0)}
+			if col.Width > 0 {
+				attrs = append(attrs, s.Width(col.Width), s.NoShrink(true))
+			} else if col.Grow > 0 {
+				attrs = append(attrs, s.Grow(col.Grow))
+			} else {
+				attrs = append(attrs, s.Grow(1))
+			}
+			if col.End {
+				attrs = append(attrs, s.Justify(s.End))
+			}
+			fg := tok.TextMuted
+			wt := s.Medium
+			if col.Tier == "p1" {
+				fg = tok.Text
+				wt = s.Semibold
+			}
+			ui.Row().Style(attrs...).Children(func() {
+				ui.Text(col.Label).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.FontWeight(wt),
+					s.TextColor(fg),
+					s.SingleLine(true),
+				)
+			})
+		}
+	})
+	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+}
+
+func wave1BenchTableRow(tok tokens.Tokens, total bool, bg s.Color, body func()) {
+	if total {
+		bg = tok.Elevated
+	}
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Gap(float32(tok.Spacing8)),
+		s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+		s.Background(bg),
+	).Children(body)
+}
+
+func wave1BenchSectionRow(tok tokens.Tokens, label string) {
+	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Padding(float32(tok.Spacing4), float32(tok.Spacing12)),
+		s.Background(tok.Elevated),
+	).Children(func() {
+		ui.Text(label).Style(
+			s.FontSize(float32(tok.TextMeta)),
+			s.FontWeight(s.Semibold),
+			s.TextColor(tok.TextMuted),
+			s.SingleLine(true),
+		)
+	})
+	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+}

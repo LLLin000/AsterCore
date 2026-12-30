@@ -9,7 +9,6 @@ import (
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterCore/scimath"
 	"github.com/LLLin000/AsterUI/geo"
-	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -25,6 +24,7 @@ type CellSeedingBlockState struct {
 	Embedded         bool
 	Density          string // "micro" | "small" | "medium" | "large"
 	SourceMode       string // "bound" | "manual"
+	SourceInputMode  string // "" | "hemocytometer" | "direct"
 	ContainerOptions []ContainerBindingOption
 	GroupOptions     []GroupBindingOption
 	ValidationErr    string
@@ -789,7 +789,26 @@ func RenderCellSeedingContent(tok tokens.Tokens, st *CellSeedingBlockState, mobi
 	)
 }
 
+func (st *CellSeedingBlockState) effectiveSourceInputMode() string {
+	if st != nil {
+		switch strings.ToLower(strings.TrimSpace(st.SourceInputMode)) {
+		case "hemocytometer", "direct":
+			return strings.ToLower(strings.TrimSpace(st.SourceInputMode))
+		}
+	}
+	if st != nil && st.SeedingInput.ActualStockCellsPerML != nil && *st.SeedingInput.ActualStockCellsPerML > 0 {
+		return "direct"
+	}
+	return "hemocytometer"
+}
+
 func cellSeedingConcSource(st *CellSeedingBlockState, countRes scimath.CellCountResult) (float64, string, bool) {
+	if st != nil && st.SourceInputMode == "hemocytometer" {
+		if countRes.HasCount && countRes.ViableCellsPerML > 0 {
+			return countRes.ViableCellsPerML, "血球计数测算", true
+		}
+		return 0, "", false
+	}
 	if st != nil && st.SeedingInput.ActualStockCellsPerML != nil && *st.SeedingInput.ActualStockCellsPerML > 0 {
 		return *st.SeedingInput.ActualStockCellsPerML, "直接录入", true
 	}
@@ -1288,25 +1307,61 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 
 	zoneCount := func() {
 		wrapZone(func() {
-			ui.Text("实测计数").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted))
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(float32(tok.Spacing8))).Children(func() {
+				ui.Text("① 细胞来源").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted), s.SingleLine(true))
+				if !st.ReadOnly {
+					wave1Show(st.Rev, func() {
+						wave1SegmentedSwitcher(tok, "seed-src-mode:"+st.ID, "seed-src-pill:"+st.ID, st.effectiveSourceInputMode(), []wave1SegmentOption{
+							{Key: "hemocytometer", Label: "血球计数"},
+							{Key: "direct", Label: "直录浓度"},
+						}, func(next string) {
+							if st.effectiveSourceInputMode() == next && st.SourceInputMode == next {
+								return
+							}
+							st.SourceInputMode = next
+							if next == "hemocytometer" {
+								st.SeedingInput.ActualStockCellsPerML = nil
+								st.stockConcErr = ""
+								if st.stockConcDraft != nil {
+									st.stockConcDraft.Set("")
+								}
+							}
+							bumpRev(st.Rev)
+							if st.OnChange != nil {
+								st.OnChange()
+							}
+						})
+					})
+				}
+			})
 
 			if !st.ReadOnly {
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-					wave1GrowFieldPair(tok, "各大格活细胞", 160, func() {
-						fieldInput("seed-sq:"+st.ID, st.squareDraft, "如 75, 76, 74, 75", 0, st.applySquareCounts)
+				ui.Show(func() bool {
+					if st.Rev != nil {
+						_ = st.Rev.Get()
+					}
+					return st.effectiveSourceInputMode() == "hemocytometer"
+				}, func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+							wave1GrowFieldPair(tok, "各大格活细胞", 160, func() {
+								fieldInput("seed-sq:"+st.ID, st.squareDraft, "如 75, 76, 74, 75", 0, st.applySquareCounts)
+							})
+						})
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+							wave1GrowFieldPair(tok, "死细胞(可选)", 160, func() {
+								fieldInput("seed-dead:"+st.ID, st.deadDraft, "留空为未测", 0, st.applyDeadCounts)
+							})
+							wave1FieldPair(tok, "稀释倍数 ×", func() {
+								fieldInput("seed-dil:"+st.ID, st.dilutDraft, "2 (1:1)", 64, st.applyDilution)
+							})
+						})
 					})
-				})
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-					wave1GrowFieldPair(tok, "死细胞(可选)", 160, func() {
-						fieldInput("seed-dead:"+st.ID, st.deadDraft, "留空为未测", 0, st.applyDeadCounts)
-					})
-					wave1FieldPair(tok, "稀释倍数 ×", func() {
-						fieldInput("seed-dil:"+st.ID, st.dilutDraft, "2 (1:1)", 64, st.applyDilution)
-					})
-				})
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-					wave1GrowFieldPair(tok, "直录浓度 cells/mL", 180, func() {
-						fieldInput("seed-direct:"+st.ID, st.stockConcDraft, "如 2e6（可选，覆盖血球计数）", 0, st.applyStockConc)
+				}, func() {
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+						wave1GrowFieldPair(tok, "直录浓度 cells/mL", 180, func() {
+							fieldInput("seed-direct:"+st.ID, st.stockConcDraft, "如 2e6", 0, st.applyStockConc)
+						})
 					})
 				})
 			}
@@ -1361,7 +1416,7 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 
 	zonePlan := func() {
 		wrapZone(func() {
-			ui.Text("接种配液").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted))
+			ui.Text("② 接种目标").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted))
 			if !st.ReadOnly {
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 					wave1FieldPair(tok, "每孔细胞", func() {
@@ -1403,27 +1458,46 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 					case scimath.OpReadinessReady:
 						if sRes.StockSuspensionUL != nil && sRes.MediaVolumeUL != nil {
 							cellSeedingGeoBar(tok, st, sRes, float32(tok.Spacing8), 0)
-							ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Baseline), s.Gap(float32(tok.Spacing4))).Children(func() {
-								ui.Text(formatVolumeSmart(*sRes.StockSuspensionUL)+" 细胞悬液").ContentTransition(motion.NumericRoll()).Style(
-									s.FontSize(float32(tok.TextBody)),
-									s.FontWeight(s.Bold),
-									s.FontFeatures("tnum"),
-									s.TextColor(tok.InfoText),
-								)
-								ui.Text("+").Style(s.FontSize(float32(tok.TextBody)), s.TextColor(tok.TextMuted))
-								ui.Text(formatVolumeSmart(*sRes.MediaVolumeUL)+" 培养基").ContentTransition(motion.NumericRoll()).Style(
-									s.FontSize(float32(tok.TextBody)),
-									s.FontWeight(s.Bold),
-									s.FontFeatures("tnum"),
-									s.TextColor(tok.Text),
-								)
-								ui.Text("=").Style(s.FontSize(float32(tok.TextBody)), s.TextColor(tok.TextMuted))
-								ui.Text(formatVolumeSmart(sRes.TotalSuspensionUL)).ContentTransition(motion.NumericRoll()).Style(
-									s.FontSize(float32(tok.TextBody)),
-									s.FontWeight(s.Bold),
-									s.FontFeatures("tnum"),
-									s.TextColor(tok.Text),
-								)
+							stockPct, mediaPct := 0.0, 0.0
+							if sRes.TotalSuspensionUL > 0 {
+								stockPct = (*sRes.StockSuspensionUL / sRes.TotalSuspensionUL) * 100
+								mediaPct = (*sRes.MediaVolumeUL / sRes.TotalSuspensionUL) * 100
+							}
+							wave1BenchTable(tok, func() {
+								wave1BenchTableHeader(tok, []wave1BenchCol{
+									{Label: "组分", Grow: 1},
+									{Label: "配制用量", Width: 104, End: true, Tier: "p1"},
+									{Label: "占比", Width: 64, End: true, Tier: "p2"},
+								})
+								wave1BenchTableRow(tok, false, s.Transparent, func() {
+									ui.Text("原细胞悬液").Style(s.Grow(1), s.MinWidth(0), s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+									ui.Row().Style(s.Width(104), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+										wave1P1Text(tok, formatVolumeSmart(*sRes.StockSuspensionUL))
+									})
+									ui.Row().Style(s.Width(64), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+										wave1P2Text(tok, fmt.Sprintf("%.1f%%", stockPct))
+									})
+								})
+								ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+								wave1BenchTableRow(tok, false, s.Transparent, func() {
+									ui.Text("培养基").Style(s.Grow(1), s.MinWidth(0), s.FontSize(float32(tok.TextData)), s.TextColor(tok.Text))
+									ui.Row().Style(s.Width(104), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+										wave1P1Text(tok, formatVolumeSmart(*sRes.MediaVolumeUL))
+									})
+									ui.Row().Style(s.Width(64), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+										wave1P2Text(tok, fmt.Sprintf("%.1f%%", mediaPct))
+									})
+								})
+								ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+								wave1BenchTableRow(tok, true, tok.Elevated, func() {
+									ui.Text("总混悬液").Style(s.Grow(1), s.MinWidth(0), s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+									ui.Row().Style(s.Width(104), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+										wave1P1Text(tok, formatVolumeSmart(sRes.TotalSuspensionUL))
+									})
+									ui.Row().Style(s.Width(64), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+										wave1P2Text(tok, "100.0%")
+									})
+								})
 							})
 						}
 						if normalizeDensityTier(st.Density) == "large" {

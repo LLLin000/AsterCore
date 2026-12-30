@@ -9,7 +9,6 @@ import (
 	"github.com/LLLin000/AsterCore/scimath"
 	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/geo/interact"
-	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -829,14 +828,18 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 				OnFocus:  func(focused bool) { st.setFocusedKey(key, focused) },
 			})
 		}
-		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-			wave1FieldPair(tok, "稀释比例 1 :", func() {
-				fieldInput("ratio-denom:"+st.ID, st.ratioDenomDraft, "50", 58, st.applyRatioDenom)
-			})
-			wave1FieldPair(tok, "单孔用量(µL)", func() {
-				fieldInput("ratio-vol:"+st.ID, st.volTargetDraft, "100", 58, st.applyVolPerTarget)
-			})
-		})
+		wave1ParamStrip(tok, mobile,
+			func() {
+				wave1FieldPair(tok, "稀释比例 1 :", func() {
+					fieldInput("ratio-denom:"+st.ID, st.ratioDenomDraft, "50", 58, st.applyRatioDenom)
+				})
+			},
+			func() {
+				wave1FieldPair(tok, "单孔用量(µL)", func() {
+					fieldInput("ratio-vol:"+st.ID, st.volTargetDraft, "100", 58, st.applyVolPerTarget)
+				})
+			},
+		)
 	}
 
 	// Unified proportion RatioBar + inline scrubbable overfill control (zero duplicate text input).
@@ -992,58 +995,51 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 			return
 		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing12))).Children(func() {
-			accentCol := tok.InfoText
-
 			stockStr := formatVolumeSmart(rNow.StockVolumeUL)
 			dilStr := formatVolumeSmart(rNow.DiluentVolumeUL)
 			totStr := formatVolumeSmart(rNow.TotalVolumeUL)
-
-			if mobile {
-				mathAttrs := []s.Attr{s.Width(s.Fill), s.Gap(float32(tok.Spacing8))}
-				if !st.Embedded {
-					mathAttrs = append(mathAttrs,
-						s.Padding(float32(tok.Spacing12)),
-						s.Radius(tok.InnerPanelRadius(tok.Spacing4)),
-						s.Background(tok.RecessedWell),
-						s.BorderWidth(0),
-					)
-				}
-				// Vertical non-split mobile math (never leaves '=' dangling at end of row)
-				ui.Column().Style(mathAttrs...).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-						ui.Column().Style(s.Grow(1), s.Gap(float32(tok.Spacing4))).Children(func() {
-							ui.Text(stockStr).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(accentCol))
-							ui.Text(st.StockLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-						})
-						ui.Text("+").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
-						ui.Column().Style(s.Grow(1), s.Align(s.End), s.Gap(float32(tok.Spacing4))).Children(func() {
-							ui.Text(dilStr).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
-							ui.Text(st.DiluentLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-						})
-					})
-					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Baseline)).Children(func() {
-						ui.Text(st.TotalLabel).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-						ui.Spacer()
-						ui.Text(totStr).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
-					})
-				})
-			} else {
-				// Desktop horizontal fused equation: Stock + Diluent = Working solution
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing16))).Children(func() {
-					term := func(val, label string, col s.Color) {
-						ui.Column().Style(s.Gap(float32(tok.Spacing4))).Children(func() {
-							ui.Text(val).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(col))
-							ui.Text(label).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-						})
-					}
-					term(stockStr, st.StockLabel, accentCol)
-					ui.Text("+").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
-					term(dilStr, st.DiluentLabel, tok.Text)
-					ui.Text("=").Style(s.FontSize(float32(tok.TextSection)), s.TextColor(tok.TextMuted))
-					term(totStr, st.TotalLabel, tok.Text)
-				})
+			stockPct, dilPct := 0.0, 0.0
+			if rNow.TotalVolumeUL > 0 {
+				stockPct = (rNow.StockVolumeUL / rNow.TotalVolumeUL) * 100
+				dilPct = (rNow.DiluentVolumeUL / rNow.TotalVolumeUL) * 100
 			}
+			// SCI-005.4 / SCI-005.5: crisp 3-row bench recipe table (P1 配制体积 | P2 占比)
+			wave1BenchTable(tok, func() {
+				wave1BenchTableHeader(tok, []wave1BenchCol{
+					{Label: "组分", Grow: 1},
+					{Label: "配制体积", Width: 112, End: true, Tier: "p1"},
+					{Label: "占比", Width: 76, End: true, Tier: "p2"},
+				})
+				wave1BenchTableRow(tok, false, s.Transparent, func() {
+					ui.Text(st.StockLabel).Style(s.Grow(1), s.MinWidth(0), s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+					ui.Row().Style(s.Width(112), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+						wave1P1Text(tok, stockStr)
+					})
+					ui.Row().Style(s.Width(76), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+						wave1P2Text(tok, fmt.Sprintf("%.2f%%", stockPct))
+					})
+				})
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+				wave1BenchTableRow(tok, false, s.Transparent, func() {
+					ui.Text(st.DiluentLabel).Style(s.Grow(1), s.MinWidth(0), s.FontSize(float32(tok.TextData)), s.TextColor(tok.Text))
+					ui.Row().Style(s.Width(112), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+						wave1P1Text(tok, dilStr)
+					})
+					ui.Row().Style(s.Width(76), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+						wave1P2Text(tok, fmt.Sprintf("%.2f%%", dilPct))
+					})
+				})
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+				wave1BenchTableRow(tok, true, tok.Elevated, func() {
+					ui.Text(st.TotalLabel).Style(s.Grow(1), s.MinWidth(0), s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+					ui.Row().Style(s.Width(112), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+						wave1P1Text(tok, totStr)
+					})
+					ui.Row().Style(s.Width(76), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+						wave1P2Text(tok, "100.00%")
+					})
+				})
+			})
 
 			if normalizeDensityTier(st.Density) == "large" {
 				ui.Text(fmt.Sprintf("V_母液 = V_总 / %s · V_总 = %d × %s × (1 + %.0f%%)",

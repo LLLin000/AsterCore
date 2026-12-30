@@ -24,12 +24,13 @@ type aliqRowDraft struct {
 // AliquotTransferState drives SC-19 1->N aliquot mapping, inline editing,
 // and per-source volume conservation validation.
 type AliquotTransferState struct {
-	ID         string
-	Model      asterdoc.AliquotTransferModel
-	ReadOnly   bool
-	Rev        *ui.Signal[uint64]
-	OnChange   func()
-	FocusedKey string
+	ID              string
+	Model           asterdoc.AliquotTransferModel
+	ReadOnly        bool
+	ShowLossDetails bool
+	Rev             *ui.Signal[uint64]
+	OnChange        func()
+	FocusedKey      string
 
 	rowDrafts   map[string]*aliqRowDraft
 	parseErr    string
@@ -266,6 +267,10 @@ func RenderAliquotTransferContent(tok tokens.Tokens, st *AliquotTransferState, m
 				wave1StatusBadge(tok, "体积守恒", "success")
 			}
 			ui.Spacer()
+			wave1PillKey(tok, "aliq-p3:"+st.ID, "损耗明细", st.ShowLossDetails, func() {
+				st.ShowLossDetails = !st.ShowLossDetails
+				bumpRev(rev)
+			})
 			if !st.ReadOnly {
 				wave1PillKey(tok, "aliq-add:"+st.ID, "+ 添加分装行", false, func() {
 					rid := st.allocRowID()
@@ -458,29 +463,43 @@ func RenderAliquotTransferContent(tok tokens.Tokens, st *AliquotTransferState, m
 									OnFocus:  func(f bool) { st.setFocus(stkKey, f) },
 								})
 							})
-							deadKey := fmt.Sprintf("aliq-dead:%s:%s", st.ID, rowID)
-							wave1FieldPair(tok, "死容µL", func() {
-								wave1CompactInputWith(deadKey, draft.deadVol, "15", 54, tok, wave1InputOpts{
-									OnChange: func(v string) { st.applyRowNum(rowID, "dead", v, false) },
-									OnCommit: func(v string) { st.applyRowNum(rowID, "dead", v, true) },
-									OnFocus:  func(f bool) { st.setFocus(deadKey, f) },
-								})
-							})
-							wave1SegmentedSwitcher(tok, fmt.Sprintf("aliq-dk:%s:%s", st.ID, rowID), fmt.Sprintf("aliq-dk-pill:%s:%s", st.ID, rowID), deadKind, []wave1SegmentOption{
-								{Key: "unrecoverable_holdup", Label: "管底死体积"},
-								{Key: "pipetting_loss", Label: "移液损耗"},
-							}, func(next string) {
-								if ri := st.findRowIdx(rowID); ri >= 0 {
-									st.Model.Rows[ri].DeadVolumeKind = next
-									st.touch(true)
-								}
-							})
 							volKey := fmt.Sprintf("aliq-vol:%s:%s", st.ID, rowID)
 							wave1FieldPair(tok, "单管µL", func() {
 								wave1CompactInputWith(volKey, draft.aliqVol, "80", 58, tok, wave1InputOpts{
 									OnChange: func(v string) { st.applyRowNum(rowID, "aliq", v, false) },
 									OnCommit: func(v string) { st.applyRowNum(rowID, "aliq", v, true) },
 									OnFocus:  func(f bool) { st.setFocus(volKey, f) },
+								})
+							})
+							wave1FieldPair(tok, "管数", func() {
+								if len(r.DestIDs) > 1 {
+									wave1PillKey(tok, fmt.Sprintf("aliq-dst-sub:%s:%s", st.ID, rowID), "−", false, func() {
+										if ri := st.findRowIdx(rowID); ri >= 0 && len(st.Model.Rows[ri].DestIDs) > 1 {
+											st.Model.Rows[ri].DestIDs = st.Model.Rows[ri].DestIDs[:len(st.Model.Rows[ri].DestIDs)-1]
+											draft.destIDs.Set(strings.Join(st.Model.Rows[ri].DestIDs, ", "))
+											st.touch(true)
+										}
+									})
+								}
+								wave1P1Text(tok, fmt.Sprintf("%d", len(r.DestIDs)))
+								wave1PillKey(tok, fmt.Sprintf("aliq-dst-add:%s:%s", st.ID, rowID), "+", false, func() {
+									if ri := st.findRowIdx(rowID); ri >= 0 {
+										used := map[string]bool{}
+										for _, ar := range st.Model.Rows {
+											for _, d := range ar.DestIDs {
+												used[strings.TrimSpace(d)] = true
+											}
+										}
+										nextIdx := len(st.Model.Rows[ri].DestIDs) + 1
+										cand := fmt.Sprintf("分装-%d", nextIdx)
+										for used[cand] {
+											nextIdx++
+											cand = fmt.Sprintf("分装-%d", nextIdx)
+										}
+										st.Model.Rows[ri].DestIDs = append(st.Model.Rows[ri].DestIDs, cand)
+										draft.destIDs.Set(strings.Join(st.Model.Rows[ri].DestIDs, ", "))
+										st.touch(true)
+									}
 								})
 							})
 							dstKey := fmt.Sprintf("aliq-dst:%s:%s", st.ID, rowID)
@@ -505,32 +524,25 @@ func RenderAliquotTransferContent(tok tokens.Tokens, st *AliquotTransferState, m
 									})
 								})
 							}
-							wave1PillKey(tok, fmt.Sprintf("aliq-dst-add:%s:%s", st.ID, rowID), "+1管", false, func() {
-								if ri := st.findRowIdx(rowID); ri >= 0 {
-									used := map[string]bool{}
-									for _, ar := range st.Model.Rows {
-										for _, d := range ar.DestIDs {
-											used[strings.TrimSpace(d)] = true
+							if st.ShowLossDetails {
+								wave1AdvDrawer(tok, func() {
+									deadKey := fmt.Sprintf("aliq-dead:%s:%s", st.ID, rowID)
+									wave1FieldPair(tok, "死容µL", func() {
+										wave1CompactInputWith(deadKey, draft.deadVol, "15", 54, tok, wave1InputOpts{
+											OnChange: func(v string) { st.applyRowNum(rowID, "dead", v, false) },
+											OnCommit: func(v string) { st.applyRowNum(rowID, "dead", v, true) },
+											OnFocus:  func(f bool) { st.setFocus(deadKey, f) },
+										})
+									})
+									wave1SegmentedSwitcher(tok, fmt.Sprintf("aliq-dk:%s:%s", st.ID, rowID), fmt.Sprintf("aliq-dk-pill:%s:%s", st.ID, rowID), deadKind, []wave1SegmentOption{
+										{Key: "unrecoverable_holdup", Label: "管底死体积"},
+										{Key: "pipetting_loss", Label: "移液损耗"},
+									}, func(next string) {
+										if ri := st.findRowIdx(rowID); ri >= 0 {
+											st.Model.Rows[ri].DeadVolumeKind = next
+											st.touch(true)
 										}
-									}
-									nextIdx := len(st.Model.Rows[ri].DestIDs) + 1
-									cand := fmt.Sprintf("分装-%d", nextIdx)
-									for used[cand] {
-										nextIdx++
-										cand = fmt.Sprintf("分装-%d", nextIdx)
-									}
-									st.Model.Rows[ri].DestIDs = append(st.Model.Rows[ri].DestIDs, cand)
-									draft.destIDs.Set(strings.Join(st.Model.Rows[ri].DestIDs, ", "))
-									st.touch(true)
-								}
-							})
-							if len(r.DestIDs) > 1 {
-								wave1PillKey(tok, fmt.Sprintf("aliq-dst-sub:%s:%s", st.ID, rowID), "-1管", false, func() {
-									if ri := st.findRowIdx(rowID); ri >= 0 && len(st.Model.Rows[ri].DestIDs) > 1 {
-										st.Model.Rows[ri].DestIDs = st.Model.Rows[ri].DestIDs[:len(st.Model.Rows[ri].DestIDs)-1]
-										draft.destIDs.Set(strings.Join(st.Model.Rows[ri].DestIDs, ", "))
-										st.touch(true)
-									}
+									})
 								})
 							}
 						})

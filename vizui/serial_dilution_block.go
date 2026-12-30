@@ -59,6 +59,7 @@ type SerialDilutionBlockState struct {
 	TotalDiscardUL      float64
 	IncludeZero         bool
 	Density             string
+	ShowDerivedDetails  bool
 	Steps               []SerialDilutionStepSpec
 	ValidationErr       string
 	ReadOnly            bool
@@ -629,10 +630,21 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-				ui.Spacer()
 				if st.DilutionFactor > 0 {
 					ui.Text(fmt.Sprintf("1:%s", formatFloatCleanZero(st.DilutionFactor))).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
 				}
+				if st.ValidationErr == "" && len(st.Steps) > 0 {
+					if st.Mode == "minimal_waste" {
+						wave1StatusBadge(tok, "末管零弃液", "neutral")
+					} else if st.TotalDiscardUL > 0 {
+						wave1StatusBadge(tok, fmt.Sprintf("末管弃 %s µL", formatPipetteUL(st.TotalDiscardUL)), "neutral")
+					}
+				}
+				ui.Spacer()
+				wave1PillKey(tok, st.keyPrefix(false)+":p3", "推算明细", st.ShowDerivedDetails, func() {
+					st.ShowDerivedDetails = !st.ShowDerivedDetails
+					bumpRev(st.Rev)
+				})
 			})
 
 			if st.ValidationErr != "" {
@@ -686,47 +698,80 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 					})
 				})
 			}
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				field("起始浓度", st.topDraft, "", st.applyTopConc)
-				components.SelectQuiet(st.unitDraft, serialConcUnitOptions(st.ConcUnit), "浓度单位").Key(pfx + ":unit")
-				field("稀释倍数", st.factorDraft, "", st.applyFactor)
-				field("步数", st.stepsDraft, "", st.applySteps)
-				field("每步 µL", st.volDraft, "", st.applyStepVol)
-				field("死体积 µL", st.deadDraft, "", st.applyDeadVol)
-				field("母液浓度", st.stockConcDraft, "选填", st.applyStockConc)
-				wave1Show(st.Rev, func() {
-					curMode := st.Mode
-					if curMode == "" {
-						curMode = "equal_volume_discard"
-					}
-					wave1SegmentedSwitcher(tok, pfx+":mode", pfx+":mode-pill", curMode, []wave1SegmentOption{
-						{Key: "equal_volume_discard", Label: "等体积倍比"},
-						{Key: "minimal_waste", Label: "省液逆推"},
-					}, func(next string) {
-						if st.Mode != next {
-							st.Mode = next
-							st.notify()
-						}
-					})
-					if st.DebugMode {
-						// developer density pills
-						for _, d := range []string{"micro", "compact", "body", "operate"} {
-							dd := d
-							wave1PillKey(tok, pfx+":density:"+dd, dd, st.Density == dd, func() {
-								st.Density = dd
-								bumpRev(st.Rev)
-								if st.OnChange != nil {
-									st.OnChange()
-								}
-							})
-						}
-					}
-					wave1PillKey(tok, pfx+":include-zero", "含空白", st.IncludeZero, func() {
-						st.IncludeZero = !st.IncludeZero
-						st.notify()
+			zoneBox := func(zTitle string, body func()) {
+				ui.Column().Style(
+					s.Grow(1), s.MinWidth(0),
+					s.Padding(float32(tok.Spacing12)),
+					s.Radius(float32(tok.ControlRadius)),
+					s.Background(tok.Elevated),
+					s.BorderWidth(1), s.BorderColor(tok.BorderSubtle),
+					s.Gap(float32(tok.Spacing8)),
+				).Children(func() {
+					ui.Text(zTitle).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.TextMuted), s.SingleLine(true))
+					body()
+				})
+			}
+			z1 := func() {
+				zoneBox("① 浓度梯度", func() {
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+						field("起始浓度", st.topDraft, "", st.applyTopConc)
+						components.SelectQuiet(st.unitDraft, serialConcUnitOptions(st.ConcUnit), "浓度单位").Key(pfx + ":unit")
+						field("稀释倍数", st.factorDraft, "", st.applyFactor)
+						field("步数", st.stepsDraft, "", st.applySteps)
+						field("母液浓度", st.stockConcDraft, "选填", st.applyStockConc)
 					})
 				})
-			})
+			}
+			z2 := func() {
+				zoneBox("② 移液参数", func() {
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+						field("每步 µL", st.volDraft, "", st.applyStepVol)
+						field("死体积 µL", st.deadDraft, "", st.applyDeadVol)
+						wave1Show(st.Rev, func() {
+							curMode := st.Mode
+							if curMode == "" {
+								curMode = "equal_volume_discard"
+							}
+							wave1SegmentedSwitcher(tok, pfx+":mode", pfx+":mode-pill", curMode, []wave1SegmentOption{
+								{Key: "equal_volume_discard", Label: "等体积倍比"},
+								{Key: "minimal_waste", Label: "省液逆推"},
+							}, func(next string) {
+								if st.Mode != next {
+									st.Mode = next
+									st.notify()
+								}
+							})
+							if st.DebugMode {
+								for _, d := range []string{"micro", "compact", "body", "operate"} {
+									dd := d
+									wave1PillKey(tok, pfx+":density:"+dd, dd, st.Density == dd, func() {
+										st.Density = dd
+										bumpRev(st.Rev)
+										if st.OnChange != nil {
+											st.OnChange()
+										}
+									})
+								}
+							}
+							wave1PillKey(tok, pfx+":include-zero", "含空白", st.IncludeZero, func() {
+								st.IncludeZero = !st.IncludeZero
+								st.notify()
+							})
+						})
+					})
+				})
+			}
+			if mobile {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing8))).Children(func() {
+					z1()
+					z2()
+				})
+			} else {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Stretch), s.Gap(float32(tok.Spacing8))).Children(func() {
+					z1()
+					z2()
+				})
+			}
 		}
 
 		// Integrated volume-budget & dead-volume scrub strip directly ABOVE the dilution ladder.
@@ -851,10 +896,24 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 		}
 
 		wave1Show(st.Rev, func() {
-			// Ladder
+			// SCI-005.5 3-tier bench dilution table: P1 (移入 / 稀释液) | P2 (目标浓度) | P3 collapsible (保留 / 移出 / 弃液)
 			top := st.TopConc
 			if len(st.Steps) == 0 {
 				ui.Text("暂无梯度").Style(s.FontSize(float32(tok.TextBody)), s.TextColor(tok.TextMuted))
+				return
+			}
+			showP3 := st.ShowDerivedDetails
+			cols := []wave1BenchCol{
+				{Label: "梯度", Grow: 1},
+				{Label: "目标浓度", Width: 96, End: true, Tier: "p2"},
+				{Label: "移入", Width: 152, End: true, Tier: "p1"},
+				{Label: "稀释液", Width: 96, End: true, Tier: "p1"},
+			}
+			if showP3 {
+				cols = append(cols,
+					wave1BenchCol{Label: "保留", Width: 88, End: true, Tier: "p3"},
+					wave1BenchCol{Label: "移出/弃液", Width: 112, End: true, Tier: "p3"},
+				)
 			}
 			nonBlankCount := 0
 			for _, step := range st.Steps {
@@ -863,98 +922,145 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 				}
 			}
 			nonBlankIdx := 0
-			for idx, step := range st.Steps {
-				stp := step
-				blank := isBlankStepLabel(stp.Label)
-				stepCobaltAlpha := float32(0.90)
-				if !blank {
-					if nonBlankCount > 1 {
-						t := float32(nonBlankIdx) / float32(nonBlankCount-1)
-						stepCobaltAlpha = 0.90 - t*(0.90-0.24)
+			wave1BenchTable(tok, func() {
+				if !mobile {
+					wave1BenchTableHeader(tok, cols)
+				}
+				for idx, step := range st.Steps {
+					stp := step
+					blank := isBlankStepLabel(stp.Label)
+					stepCobaltAlpha := float32(0.90)
+					if !blank {
+						if nonBlankCount > 1 {
+							t := float32(nonBlankIdx) / float32(nonBlankCount-1)
+							stepCobaltAlpha = 0.90 - t*(0.90-0.24)
+						}
+						nonBlankIdx++
 					}
-					nonBlankIdx++
-				}
-				frac := 0.0
-				if top > 0 && stp.Concentration > 0 {
-					frac = stp.Concentration / top
-				}
-				barFrac := frac
-				if barFrac < 0.04 && stp.Concentration > 0 {
-					barFrac = 0.04
-				}
-				if blank {
-					barFrac = 0.02
-				}
-				ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(mobile), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-						ui.Text(stp.Label).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.Width(float32(tok.Spacing48)), s.SingleLine(true))
-						concText := formatFloatCleanZero(stp.Concentration) + " " + st.ConcUnit
-						if blank {
-							concText = "0 " + st.ConcUnit
-						}
-						ui.Text(concText).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.MinWidth(float32(tok.Spacing48)*2), s.SingleLine(true))
-						if !compact {
-							transferCol := tok.TextMuted
-							if stp.MicroPipetteWarn {
-								transferCol = tok.Text
-							}
-							if idx == 0 && !blank {
-								if st.StockConc > 0 && math.Abs(st.StockConc-st.TopConc) < 1e-12 {
-									ui.Text(fmt.Sprintf("直接取起始液 %s µL", formatPipetteUL(stp.TransferUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(transferCol), s.SingleLine(true))
-								} else {
-									s1StockConc := st.StockConc
-									if s1StockConc <= 0 {
-										s1StockConc = st.TopConc * st.DilutionFactor
-									}
-									ui.Text(fmt.Sprintf("母液(%s %s) %s µL", formatFloatCleanZero(s1StockConc), st.ConcUnit, formatPipetteUL(stp.TransferUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(transferCol), s.SingleLine(true))
-								}
+					frac := 0.0
+					if top > 0 && stp.Concentration > 0 {
+						frac = stp.Concentration / top
+					}
+					barFrac := frac
+					if barFrac < 0.04 && stp.Concentration > 0 {
+						barFrac = 0.04
+					}
+					if blank {
+						barFrac = 0.02
+					}
+					concText := formatFloatCleanZero(stp.Concentration) + " " + st.ConcUnit
+					if blank {
+						concText = "0 " + st.ConcUnit
+					}
+					transferText := "—"
+					if !blank {
+						if idx == 0 {
+							if st.StockConc > 0 && math.Abs(st.StockConc-st.TopConc) < 1e-12 {
+								transferText = fmt.Sprintf("直接取起始液 %s µL", formatPipetteUL(stp.TransferUL))
 							} else {
-								ui.Text(fmt.Sprintf("移入 %s µL", formatPipetteUL(stp.TransferUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(transferCol), s.SingleLine(true))
-							}
-							ui.Text(fmt.Sprintf("稀释液 %s µL", formatPipetteUL(stp.DiluentUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
-							ui.Text(fmt.Sprintf("保留 %s µL", formatPipetteUL(stp.RetainedUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
-							if stp.DiscardUL > 0 {
-								ui.Text(fmt.Sprintf("弃液 %s µL", formatPipetteUL(stp.DiscardUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
-							}
-							if stp.FinalSolventPct > 0 {
-								solvCol := tok.TextMuted
-								if st.MaxSolventPct > 0 && stp.FinalSolventPct > st.MaxSolventPct {
-									solvCol = tok.WarningText
+								s1StockConc := st.StockConc
+								if s1StockConc <= 0 {
+									s1StockConc = st.TopConc * st.DilutionFactor
 								}
-								solvLabel := strings.TrimSpace(st.StockSolvent)
-								if solvLabel != "" {
-									solvLabel = " " + solvLabel
-								}
-								ui.Text(fmt.Sprintf("溶剂 %s%%%s", formatFloatCleanZero(stp.FinalSolventPct), solvLabel)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(solvCol), s.SingleLine(true))
+								transferText = fmt.Sprintf("母液(%s %s) %s µL", formatFloatCleanZero(s1StockConc), st.ConcUnit, formatPipetteUL(stp.TransferUL))
 							}
+						} else {
+							transferText = fmt.Sprintf("%s µL", formatPipetteUL(stp.TransferUL))
 						}
-						if len(stp.MappedWells) > 0 {
-							ui.Text(strings.Join(stp.MappedWells, ",")).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
-						}
-						ui.Spacer()
-					})
-					// cool-cobalt concentration-decay tonal meter via geo.DensityMeter
+					}
+					diluentText := fmt.Sprintf("%s µL", formatPipetteUL(stp.DiluentUL))
 					meterCol := tok.InfoText.Alpha(stepCobaltAlpha)
 					if blank {
 						meterCol = tok.TextMuted.Alpha(0.28)
 					} else if stp.MicroPipetteWarn {
 						meterCol = tok.Warning
 					}
-					geo.DensityMeter(tok, float32(barFrac),
-						geo.WithDensityStyle(geo.DensityFluid),
-						geo.WithDensityWidth(float32(tok.Spacing48)*3),
-						geo.WithDensityHeight(float32(tok.Spacing8)),
-						geo.WithDensityColor(meterCol),
-						geo.WithDensityLabel(stp.Label+" 浓度比例"),
-					)
-					if idx < len(st.Steps)-1 && stp.TransferOutUL > 0 {
-						ui.Text(fmt.Sprintf("↓ 移出 %s µL 至下一梯度", formatPipetteUL(stp.TransferOutUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+
+					ui.Column().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Gap(float32(tok.Spacing4))).Children(func() {
+						if mobile {
+							ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+								ui.Text(stp.Label).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.SingleLine(true))
+								wave1P2Text(tok, concText)
+								ui.Spacer()
+								if !compact {
+									wave1P1Text(tok, "移入 "+transferText)
+									wave1P1Text(tok, "稀释液 "+diluentText)
+								}
+							})
+							if showP3 && !compact {
+								ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+									wave1P2Text(tok, fmt.Sprintf("保留 %s µL", formatPipetteUL(stp.RetainedUL)))
+									if stp.DiscardUL > 0 {
+										wave1P2Text(tok, fmt.Sprintf("弃液 %s µL", formatPipetteUL(stp.DiscardUL)))
+									}
+								})
+							}
+						} else {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+								ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+									ui.Text(stp.Label).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.Width(float32(tok.Spacing48)), s.SingleLine(true), s.NoShrink(true))
+									geo.DensityMeter(tok, float32(barFrac),
+										geo.WithDensityStyle(geo.DensityFluid),
+										geo.WithDensityWidth(float32(tok.Spacing48)*2),
+										geo.WithDensityHeight(float32(tok.Spacing8)),
+										geo.WithDensityColor(meterCol),
+										geo.WithDensityLabel(stp.Label+" 浓度比例"),
+									)
+								})
+								ui.Row().Style(s.Width(96), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+									wave1P2Text(tok, concText)
+								})
+								ui.Row().Style(s.Width(152), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+									if compact {
+										wave1P2Text(tok, "—")
+									} else {
+										wave1P1Text(tok, transferText)
+									}
+								})
+								ui.Row().Style(s.Width(96), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+									if compact {
+										wave1P2Text(tok, "—")
+									} else {
+										wave1P1Text(tok, diluentText)
+									}
+								})
+								if showP3 {
+									ui.Row().Style(s.Width(88), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+										wave1P2Text(tok, fmt.Sprintf("保留 %s µL", formatPipetteUL(stp.RetainedUL)))
+									})
+									ui.Row().Style(s.Width(112), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+										if stp.DiscardUL > 0 {
+											wave1P2Text(tok, fmt.Sprintf("弃液 %s µL", formatPipetteUL(stp.DiscardUL)))
+										} else {
+											wave1P2Text(tok, "—")
+										}
+									})
+								}
+							})
+						}
+						if stp.FinalSolventPct > 0 && !compact {
+							solvCol := tok.TextMuted
+							if st.MaxSolventPct > 0 && stp.FinalSolventPct > st.MaxSolventPct {
+								solvCol = tok.WarningText
+							}
+							solvLabel := strings.TrimSpace(st.StockSolvent)
+							if solvLabel != "" {
+								solvLabel = " " + solvLabel
+							}
+							ui.Text(fmt.Sprintf("溶剂 %s%%%s", formatFloatCleanZero(stp.FinalSolventPct), solvLabel)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(solvCol), s.SingleLine(true))
+						}
+						if len(stp.MappedWells) > 0 {
+							ui.Text(strings.Join(stp.MappedWells, ",")).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+						}
+						if showP3 && idx < len(st.Steps)-1 && stp.TransferOutUL > 0 {
+							ui.Text(fmt.Sprintf("↓ 移出 %s µL 至下一梯度", formatPipetteUL(stp.TransferOutUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+						}
+					})
+					if idx < len(st.Steps)-1 {
+						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
 					}
-				})
-				if idx < len(st.Steps)-1 {
-					ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing4)*0.25), s.Background(tok.HairlineDivider))
 				}
-			}
+			})
 		})
 	})
 }

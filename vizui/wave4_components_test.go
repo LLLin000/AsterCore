@@ -72,7 +72,7 @@ func TestWave4Components_GelWBThermocyclerMasterMixAndBrowser(t *testing.T) {
 		st := &MasterMixState{ID: "mm1", Model: mm, Rev: ui.NewSignal(uint64(1))}
 		tt := ui.NewTesterWith(func() { RenderMasterMixBlock(tok, st, sz.mobile) }, sz.w, sz.h, ui.TesterOptions{})
 		tt.Frame()
-		assertHas(t, tt, "qPCR Master Mix", "单孔单独加入", "微体积警示")
+		assertHas(t, tt, "qPCR Master Mix", "预混总管合计", "逐孔单加（不进总管）", "微体积警示")
 	}
 
 	// 5. Wave 4 Component Browser items (4 items, total 19)

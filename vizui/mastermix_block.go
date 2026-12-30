@@ -336,6 +336,22 @@ func RenderMasterMixContent(tok tokens.Tokens, st *MasterMixState, mobile bool) 
 						st.rowDrafts[id] = newMMRowDraft(comp)
 						st.touch(true)
 					})
+					wave1PillKey(tok, "mm-add-pw:"+st.ID, "+ 逐孔样本", false, func() {
+						id := st.allocCompID()
+						ord := len(st.Model.Components) + 1
+						comp := scimath.MasterMixComponent{
+							ID:                   id,
+							Name:                 fmt.Sprintf("样本 %d", ord),
+							Mode:                 scimath.MasterMixModeFixedVol,
+							StepOrder:            ord,
+							PerRxnUL:             2.0,
+							ExcludeFromMasterMix: true,
+							Role:                 "template",
+						}
+						st.Model.Components = append(st.Model.Components, comp)
+						st.rowDrafts[id] = newMMRowDraft(comp)
+						st.touch(true)
+					})
 				}
 			})
 			ui.Text(fmt.Sprintf("%d 反应 · %.1f µL/反应 · +%.0f%%", plan.ReactionCount, plan.ReactionVolUL, plan.OveragePct)).
@@ -350,11 +366,12 @@ func RenderMasterMixContent(tok tokens.Tokens, st *MasterMixState, mobile bool) 
 			})
 		})
 
-		// Interactive parameter bar
+		// Interactive parameter strip (SCI-005.4)
 		if !st.ReadOnly {
 			activeOv := fmt.Sprintf("%.0f", st.Model.OveragePct)
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				if st.Model.SourceMode != "bound" {
+			var stripCells []func()
+			if st.Model.SourceMode != "bound" {
+				stripCells = append(stripCells, func() {
 					rxnKey := "mm-rxn:" + st.ID
 					wave1FieldPair(tok, "反应", func() {
 						wave1CompactInputWith(rxnKey, st.rxnDraft, "16", 56, tok, wave1InputOpts{
@@ -363,7 +380,9 @@ func RenderMasterMixContent(tok tokens.Tokens, st *MasterMixState, mobile bool) 
 							OnFocus:  func(f bool) { st.setFocus(rxnKey, f) },
 						})
 					})
-				}
+				})
+			}
+			stripCells = append(stripCells, func() {
 				volKey := "mm-vol:" + st.ID
 				wave1FieldPair(tok, "单孔µL", func() {
 					wave1CompactInputWith(volKey, st.volDraft, "20", 60, tok, wave1InputOpts{
@@ -372,66 +391,71 @@ func RenderMasterMixContent(tok tokens.Tokens, st *MasterMixState, mobile bool) 
 						OnFocus:  func(f bool) { st.setFocus(volKey, f) },
 					})
 				})
+			})
+			stripCells = append(stripCells, func() {
 				ovKey := "mm-ov-in:" + st.ID
-				wave1FieldPair(tok, "余量%", func() {
-					wave1CompactInputWith(ovKey, st.overDraft, "10", 52, tok, wave1InputOpts{
-						OnChange: func(v string) { st.applyOverage(v, false) },
-						OnCommit: func(v string) { st.applyOverage(v, true) },
-						OnFocus:  func(f bool) { st.setFocus(ovKey, f) },
+				ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Wrap(true)).Children(func() {
+					wave1FieldPair(tok, "余量%", func() {
+						wave1CompactInputWith(ovKey, st.overDraft, "10", 52, tok, wave1InputOpts{
+							OnChange: func(v string) { st.applyOverage(v, false) },
+							OnCommit: func(v string) { st.applyOverage(v, true) },
+							OnFocus:  func(f bool) { st.setFocus(ovKey, f) },
+						})
+					})
+					if !mobile {
+						interact.ScrubTrack(
+							tok,
+							st.overScrub,
+							interact.WithScrubTrackLabel("配制余量百分比"),
+							interact.WithScrubTrackMode(interact.ScrubTrackOverfill),
+							interact.WithScrubTrackSize(108, 18),
+							interact.WithScrubTrackValueLabel(false),
+							interact.WithScrubTrackConstraint(interact.Constraint{
+								Min: 0, Max: 40, HardMin: 0, HardMax: 40,
+								HasHardMin: true, HasHardMax: true,
+								Step: 1, FineScale: 0.1, Detents: []float64{0, 5, 10, 15, 20},
+								Unit: "%",
+							}),
+							interact.WithScrubTrackHooks(interact.DragHooks[float64]{
+								OnPreview: func(v float64) {
+									r := math.Round(v)
+									st.Model.OveragePct = r
+									st.overDraft.Set(mmFmtFloat(r))
+									bumpRev(st.ensureRev())
+								},
+								OnCommit: func(_, v float64) {
+									r := math.Round(v)
+									st.Model.OveragePct = r
+									st.overDraft.Set(mmFmtFloat(r))
+									st.setParseErr("")
+									st.touch(true)
+								},
+								OnCancel: func(start float64) {
+									st.Model.OveragePct = start
+									st.overDraft.Set(mmFmtFloat(start))
+									bumpRev(st.ensureRev())
+								},
+							}),
+						)
+					}
+					wave1SegmentedSwitcher(tok, "mm-ov:"+st.ID, "mm-ov-pill:"+st.ID, activeOv, []wave1SegmentOption{
+						{Key: "5", Label: "+5%"},
+						{Key: "10", Label: "+10%"},
+						{Key: "15", Label: "+15%"},
+					}, func(k string) {
+						v, ok := parseFiniteFloat(k)
+						if !ok {
+							return
+						}
+						st.Model.OveragePct = v
+						st.overDraft.Set(mmFmtFloat(v))
+						st.overScrub.Set(clampMMOverage(v))
+						st.setParseErr("")
+						st.touch(true)
 					})
 				})
-				if !mobile {
-					interact.ScrubTrack(
-						tok,
-						st.overScrub,
-						interact.WithScrubTrackLabel("配制余量百分比"),
-						interact.WithScrubTrackMode(interact.ScrubTrackOverfill),
-						interact.WithScrubTrackSize(108, 18),
-						interact.WithScrubTrackValueLabel(false),
-						interact.WithScrubTrackConstraint(interact.Constraint{
-							Min: 0, Max: 40, HardMin: 0, HardMax: 40,
-							HasHardMin: true, HasHardMax: true,
-							Step: 1, FineScale: 0.1, Detents: []float64{0, 5, 10, 15, 20},
-							Unit: "%",
-						}),
-						interact.WithScrubTrackHooks(interact.DragHooks[float64]{
-							OnPreview: func(v float64) {
-								r := math.Round(v)
-								st.Model.OveragePct = r
-								st.overDraft.Set(mmFmtFloat(r))
-								bumpRev(st.ensureRev())
-							},
-							OnCommit: func(_, v float64) {
-								r := math.Round(v)
-								st.Model.OveragePct = r
-								st.overDraft.Set(mmFmtFloat(r))
-								st.setParseErr("")
-								st.touch(true)
-							},
-							OnCancel: func(start float64) {
-								st.Model.OveragePct = start
-								st.overDraft.Set(mmFmtFloat(start))
-								bumpRev(st.ensureRev())
-							},
-						}),
-					)
-				}
-				wave1SegmentedSwitcher(tok, "mm-ov:"+st.ID, "mm-ov-pill:"+st.ID, activeOv, []wave1SegmentOption{
-					{Key: "5", Label: "+5%"},
-					{Key: "10", Label: "+10%"},
-					{Key: "15", Label: "+15%"},
-				}, func(k string) {
-					v, ok := parseFiniteFloat(k)
-					if !ok {
-						return
-					}
-					st.Model.OveragePct = v
-					st.overDraft.Set(mmFmtFloat(v))
-					st.overScrub.Set(clampMMOverage(v))
-					st.setParseErr("")
-					st.touch(true)
-				})
 			})
+			wave1ParamStrip(tok, mobile, stripCells...)
 		}
 
 		// Fixed-slot parse error banner (never shifts sibling indices or drops input focus)
@@ -529,299 +553,393 @@ func RenderMasterMixContent(tok tokens.Tokens, st *MasterMixState, mobile bool) 
 			}
 		}
 
-		// Preserved user StepOrder table with inline component editing
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Radius(float32(tok.PanelRadius)),
-			s.Background(tok.Elevated),
-			s.BorderWidth(1),
-			s.BorderColor(tok.BorderSubtle),
-		).Children(func() {
-			if !mobile && st.ReadOnly {
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.Align(s.Center),
-					s.Gap(float32(tok.Spacing12)),
-					s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
-					s.Background(tok.RecessedWell.Alpha(0.45)),
-				).Children(func() {
-					ui.Text("组分名称").Style(
-						s.Grow(3), s.MinWidth(0),
-						s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.TextMuted),
-					)
-					ui.Row().Style(s.Width(260), s.NoShrink(true), s.Justify(s.End)).Children(func() {
-						ui.Text("单反应 · 总量").Style(
-							s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.TextMuted),
-						)
-					})
-					ui.Row().Style(s.Grow(2), s.MinWidth(0)).Children(func() {
-						ui.Text("备注").Style(
-							s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.TextMuted),
-						)
-					})
-				})
-				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+		// Partition Master Mix vs per-well additions (water row visually last inside Master Mix)
+		var mixRows, waterRows, pwRows []scimath.MasterMixComputedRow
+		for _, r := range plan.Rows {
+			switch {
+			case r.ExcludeFromMasterMix:
+				pwRows = append(pwRows, r)
+			case r.Mode == scimath.MasterMixModeBalanceWater:
+				waterRows = append(waterRows, r)
+			default:
+				mixRows = append(mixRows, r)
 			}
+		}
+		mixRows = append(mixRows, waterRows...)
+		mmPerWellSum, mmTotalSum := 0.0, 0.0
+		for _, r := range mixRows {
+			mmPerWellSum += r.PerRxnUL
+			mmTotalSum += r.TotalUL
+		}
+		mmTargetUnits := []components.SelectOption[string]{
+			{Value: "X", Label: "X"},
+			{Value: "M", Label: "M"},
+			{Value: "mM", Label: "mM"},
+			{Value: "µM", Label: "µM"},
+			{Value: "nM", Label: "nM"},
+			{Value: "mg/mL", Label: "mg/mL"},
+			{Value: "µg/mL", Label: "µg/mL"},
+			{Value: "ng/mL", Label: "ng/mL"},
+			{Value: "U/µL", Label: "U/µL"},
+			{Value: "%", Label: "%"},
+			{Value: "µL", Label: "µL"},
+		}
+		mmConcUnits := mmTargetUnits[:9]
+		mmNormalizeUnit := func(u string) string {
+			u = strings.TrimSpace(u)
+			switch u {
+			case "uM", "μM":
+				return "µM"
+			case "ug/mL", "μg/mL":
+				return "µg/mL"
+			case "U/uL", "U/μL":
+				return "U/µL"
+			case "uL", "μL":
+				return "µL"
+			default:
+				return u
+			}
+		}
+		mmUnitFamily := func(u string) string {
+			switch u {
+			case "M", "mM", "µM", "nM":
+				return "mol"
+			case "mg/mL", "µg/mL", "ng/mL":
+				return "mass"
+			case "U/µL":
+				return "act"
+			case "%":
+				return "pct"
+			case "µL":
+				return "vol"
+			default:
+				return "x"
+			}
+		}
+		mmDefaultStockUnit := func(fu string) string {
+			switch fu {
+			case "nM":
+				return "µM"
+			case "ng/mL":
+				return "µg/mL"
+			case "µg/mL":
+				return "mg/mL"
+			default:
+				return fu
+			}
+		}
 
-			for idx, r := range plan.Rows {
-				i := idx
-				row := r
-				compIdx := st.findCompIdx(row.ID)
-				bg := s.Transparent
-				if row.ExcludeFromMasterMix {
-					bg = tok.RecessedWell.Alpha(0.55)
-				} else if row.LowVolumeWarn {
-					bg = tok.Warning.Alpha(0.06)
-				}
-
-				if st.ReadOnly && !mobile {
-					ui.Row().Style(
-						s.Width(s.Fill),
-						s.Align(s.Center),
-						s.Gap(float32(tok.Spacing12)),
-						s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
-						s.Background(bg),
-						wave1InteractiveMicro(tok.SelectedRow),
-					).Children(func() {
-						ui.Text(fmt.Sprintf("%d. %s", i+1, row.Name)).Style(
-							s.Grow(3), s.MinWidth(0),
-							s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(tok.Text),
-						)
-						ui.Row().Style(s.Width(260), s.NoShrink(true), s.Align(s.Center), s.Justify(s.End), s.Gap(float32(tok.Spacing8))).Children(func() {
-							ui.Text(fmt.Sprintf("单反应 %.2f µL", row.PerRxnUL)).ContentTransition(motion.NumericRoll()).Style(
-								s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true),
-							)
-							if row.ExcludeFromMasterMix {
-								wave1StatusBadge(tok, "单孔单独加入", "neutral")
-							} else {
-								tone := "info"
-								if row.LowVolumeWarn {
-									tone = "warning"
-								}
-								wave1StatusBadge(tok, fmt.Sprintf("总量 %.2f µL", row.TotalUL), tone)
-							}
-						})
-						ui.Row().Style(s.Grow(2), s.MinWidth(0), s.Align(s.Center)).Children(func() {
-							if row.Note != "" {
-								ui.Text(row.Note).Style(s.Grow(1), s.MinWidth(0), s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-							}
-						})
-					})
-				} else {
-					ui.Column().Style(
-						s.Width(s.Fill),
-						s.Gap(float32(tok.Spacing4)),
-						s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
-						s.Background(bg),
-					).Children(func() {
-						// Top line: human-readable step title + volumes + row actions
-						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-							ui.Text(fmt.Sprintf("%d. %s", i+1, row.Name)).Style(
-								s.Grow(1), s.MinWidth(0),
-								s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(tok.Text),
-							)
-							ui.Text(fmt.Sprintf("单反应 %.2f µL", row.PerRxnUL)).ContentTransition(motion.NumericRoll()).Style(
-								s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true),
-							)
-							if row.ExcludeFromMasterMix {
-								wave1StatusBadge(tok, "单孔单独加入", "neutral")
-							} else {
-								tone := "info"
-								if row.LowVolumeWarn {
-									tone = "warning"
-								}
-								wave1StatusBadge(tok, fmt.Sprintf("总量 %.2f µL", row.TotalUL), tone)
-							}
-							if !st.ReadOnly && compIdx >= 0 {
-								ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4)), s.NoShrink(true)).Children(func() {
-									if len(st.Model.Components) > 1 && i > 0 {
-										wave1PillKey(tok, fmt.Sprintf("mm-up:%s:%s", st.ID, row.ID), "↑", false, func() {
-											swapMasterMixComponents(&st.Model.Components, row.ID, -1)
-											st.touch(true)
-										})
-									}
-									if len(st.Model.Components) > 1 && i < len(plan.Rows)-1 {
-										wave1PillKey(tok, fmt.Sprintf("mm-dn:%s:%s", st.ID, row.ID), "↓", false, func() {
-											swapMasterMixComponents(&st.Model.Components, row.ID, 1)
-											st.touch(true)
-										})
-									}
-									wave1PillKey(tok, fmt.Sprintf("mm-excl:%s:%s", st.ID, row.ID), "单孔直加", row.ExcludeFromMasterMix, func() {
-										ci := st.findCompIdx(row.ID)
-										if ci >= 0 {
-											st.Model.Components[ci].ExcludeFromMasterMix = !st.Model.Components[ci].ExcludeFromMasterMix
-											st.touch(true)
-										}
-									})
-									if len(st.Model.Components) > 1 {
-										wave1PillKey(tok, fmt.Sprintf("mm-del:%s:%s", st.ID, row.ID), "×", false, func() {
-											ci := st.findCompIdx(row.ID)
-											if ci >= 0 {
-												rid := st.Model.Components[ci].ID
-												st.Model.Components = append(st.Model.Components[:ci], st.Model.Components[ci+1:]...)
-												delete(st.rowDrafts, rid)
-												for k := range st.Model.Components {
-													st.Model.Components[k].StepOrder = k + 1
-												}
-												st.touch(true)
-											}
-										})
-									}
-								})
-							}
-						})
-
-						// Inline atomic editor strip
-						if !st.ReadOnly && compIdx >= 0 {
-							draft := st.rowDrafts[row.ID]
-							comp := st.Model.Components[compIdx]
-							curMode := comp.Mode
-							if curMode == "" {
-								curMode = scimath.MasterMixModeFixedVol
-							}
-							ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-								nKey := fmt.Sprintf("mm-name:%s:%s", st.ID, row.ID)
-								wave1FieldPair(tok, "名称", func() {
-									wave1CompactInputWith(nKey, draft.name, "组分名", 118, tok, wave1InputOpts{
-										OnChange: func(v string) {
-											ci := st.findCompIdx(row.ID)
-											if ci >= 0 && strings.TrimSpace(v) != "" {
-												st.Model.Components[ci].Name = strings.TrimSpace(v)
-												st.touch(true)
-											}
-										},
-										OnCommit: func(v string) {
-											ci := st.findCompIdx(row.ID)
-											if ci >= 0 {
-												if strings.TrimSpace(v) == "" {
-													st.setParseErr("组分名称不能为空")
-													st.touch(false)
-													return
-												}
-												st.setParseErr("")
-												st.Model.Components[ci].Name = strings.TrimSpace(v)
-												st.touch(true)
-											}
-										},
-										OnFocus: func(f bool) { st.setFocus(nKey, f) },
-									})
-								})
-								modeOpts := []wave1SegmentOption{
-									{Key: string(scimath.MasterMixModeFixedVol), Label: "定容"},
-									{Key: string(scimath.MasterMixModeConc), Label: "浓度"},
-									{Key: string(scimath.MasterMixModePercent), Label: "百分"},
-									{Key: string(scimath.MasterMixModeBalanceWater), Label: "补水"},
-								}
-								wave1SegmentedSwitcher(tok, fmt.Sprintf("mm-mode:%s:%s", st.ID, row.ID), fmt.Sprintf("mm-mode-pill:%s:%s", st.ID, row.ID), string(curMode), modeOpts, func(next string) {
-									ci := st.findCompIdx(row.ID)
-									if ci < 0 {
-										return
-									}
-									nm := scimath.MasterMixComponentMode(next)
-									st.Model.Components[ci].Mode = nm
-									if nm == scimath.MasterMixModeConc {
-										if st.Model.Components[ci].StockConc <= 0 {
-											st.Model.Components[ci].StockConc = 10
-											draft.stockConc.Set("10")
-										}
-										if st.Model.Components[ci].FinalConc <= 0 {
-											st.Model.Components[ci].FinalConc = 1
-											draft.finalConc.Set("1")
-										}
-										if st.Model.Components[ci].ConcUnit == "" && st.Model.Components[ci].StockUnit == "" {
-											st.Model.Components[ci].ConcUnit = "X"
-										}
-									}
-									st.setParseErr("")
-									st.touch(true)
-								})
-
-								switch curMode {
-								case scimath.MasterMixModeFixedVol:
-									vKey := fmt.Sprintf("mm-per:%s:%s", st.ID, row.ID)
-									wave1FieldPair(tok, "µL/孔", func() {
-										wave1CompactInputWith(vKey, draft.perRxn, "1.0", 58, tok, wave1InputOpts{
-											OnChange: func(v string) { st.applyRowFloat(row.ID, "per", v, false) },
-											OnCommit: func(v string) { st.applyRowFloat(row.ID, "per", v, true) },
-											OnFocus:  func(f bool) { st.setFocus(vKey, f) },
-										})
-									})
-								case scimath.MasterMixModeConc:
-									scKey := fmt.Sprintf("mm-sc:%s:%s", st.ID, row.ID)
-									fcKey := fmt.Sprintf("mm-fc:%s:%s", st.ID, row.ID)
-									mmUnits := []components.SelectOption[string]{
-										{Value: "X", Label: "X"},
-										{Value: "M", Label: "M"},
-										{Value: "mM", Label: "mM"},
-										{Value: "µM", Label: "µM"},
-										{Value: "nM", Label: "nM"},
-										{Value: "mg/mL", Label: "mg/mL"},
-										{Value: "µg/mL", Label: "µg/mL"},
-										{Value: "ng/mL", Label: "ng/mL"},
-										{Value: "U/µL", Label: "U/µL"},
-									}
-									su := firstNonEmptyViz(strings.TrimSpace(comp.StockUnit), firstNonEmptyViz(strings.TrimSpace(comp.ConcUnit), "X"))
-									fu := firstNonEmptyViz(strings.TrimSpace(comp.FinalUnit), firstNonEmptyViz(strings.TrimSpace(comp.ConcUnit), "X"))
-									suSig := ui.NewSignal(su)
-									fuSig := ui.NewSignal(fu)
-									ui.Watch(suSig.Get, func(next, _ string) {
-										if ci := st.findCompIdx(row.ID); ci >= 0 && next != "" && next != st.Model.Components[ci].StockUnit {
-											st.Model.Components[ci].StockUnit = next
-											st.touch(true)
-										}
-									})
-									ui.Watch(fuSig.Get, func(next, _ string) {
-										if ci := st.findCompIdx(row.ID); ci >= 0 && next != "" && next != st.Model.Components[ci].FinalUnit {
-											st.Model.Components[ci].FinalUnit = next
-											st.touch(true)
-										}
-									})
-									wave1FieldPair(tok, "母液", func() {
-										wave1CompactInputWith(scKey, draft.stockConc, "10", 54, tok, wave1InputOpts{
-											OnChange: func(v string) { st.applyRowFloat(row.ID, "stock_conc", v, false) },
-											OnCommit: func(v string) { st.applyRowFloat(row.ID, "stock_conc", v, true) },
-											OnFocus:  func(f bool) { st.setFocus(scKey, f) },
-										})
-										components.SelectQuiet(suSig, mmUnits, "母液单位").Key(scKey + ":u")
-									})
-									wave1FieldPair(tok, "终浓", func() {
-										wave1CompactInputWith(fcKey, draft.finalConc, "1", 54, tok, wave1InputOpts{
-											OnChange: func(v string) { st.applyRowFloat(row.ID, "final_conc", v, false) },
-											OnCommit: func(v string) { st.applyRowFloat(row.ID, "final_conc", v, true) },
-											OnFocus:  func(f bool) { st.setFocus(fcKey, f) },
-										})
-										components.SelectQuiet(fuSig, mmUnits, "终浓单位").Key(fcKey + ":u")
-									})
-								case scimath.MasterMixModePercent:
-									spKey := fmt.Sprintf("mm-sp:%s:%s", st.ID, row.ID)
-									tpKey := fmt.Sprintf("mm-tp:%s:%s", st.ID, row.ID)
-									wave1FieldPair(tok, "母%", func() {
-										wave1CompactInputWith(spKey, draft.stockPct, "100", 54, tok, wave1InputOpts{
-											OnChange: func(v string) { st.applyRowFloat(row.ID, "stock_pct", v, false) },
-											OnCommit: func(v string) { st.applyRowFloat(row.ID, "stock_pct", v, true) },
-											OnFocus:  func(f bool) { st.setFocus(spKey, f) },
-										})
-									})
-									wave1FieldPair(tok, "终%", func() {
-										wave1CompactInputWith(tpKey, draft.targetPct, "10", 54, tok, wave1InputOpts{
-											OnChange: func(v string) { st.applyRowFloat(row.ID, "target_pct", v, false) },
-											OnCommit: func(v string) { st.applyRowFloat(row.ID, "target_pct", v, true) },
-											OnFocus:  func(f bool) { st.setFocus(tpKey, f) },
-										})
-									})
-								case scimath.MasterMixModeBalanceWater:
-									ui.Text(fmt.Sprintf("自动补水 %s µL/孔", formatPipetteUL(row.PerRxnUL))).Style(
-										s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted),
-									)
-								}
-							})
-						} else if row.Note != "" {
-							ui.Text(row.Note).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+		renderMMRow := func(idx int, row scimath.MasterMixComputedRow, isPerWell bool, rowCount int) {
+			compIdx := st.findCompIdx(row.ID)
+			bg := s.Transparent
+			if isPerWell {
+				bg = tok.RecessedWell.Alpha(0.35)
+			} else if row.LowVolumeWarn {
+				bg = tok.Warning.Alpha(0.06)
+			}
+			if st.ReadOnly && !mobile {
+				ui.Row().Style(
+					s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing8)),
+					s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Background(bg),
+					wave1InteractiveMicro(tok.SelectedRow),
+				).Children(func() {
+					ui.Text(fmt.Sprintf("%d. %s", idx+1, row.Name)).Style(
+						s.Grow(3), s.MinWidth(0),
+						s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(tok.Text),
+					)
+					ui.Row().Style(s.Grow(2), s.MinWidth(0)).Children(func() {
+						if row.Note != "" {
+							wave1P2Text(tok, row.Note)
+						} else if row.Mode == scimath.MasterMixModeBalanceWater {
+							wave1P2Text(tok, "自动平衡")
+						} else if isPerWell {
+							wave1P2Text(tok, "逐孔单加")
 						}
 					})
+					ui.Row().Style(s.Width(96), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+						if isPerWell {
+							wave1P1Text(tok, fmt.Sprintf("%s µL", formatPipetteUL(row.PerRxnUL)))
+						} else {
+							wave1P2Text(tok, fmt.Sprintf("%s µL", formatPipetteUL(row.PerRxnUL)))
+						}
+					})
+					ui.Row().Style(s.Width(112), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+						if isPerWell {
+							wave1P2Text(tok, "逐孔加")
+						} else if row.LowVolumeWarn {
+							wave1StatusBadge(tok, fmt.Sprintf("%s µL", formatPipetteUL(row.TotalUL)), "warning")
+						} else {
+							wave1P1Text(tok, fmt.Sprintf("%s µL", formatPipetteUL(row.TotalUL)))
+						}
+					})
+				})
+				return
+			}
+
+			ui.Column().Style(
+				s.Width(s.Fill), s.Gap(float32(tok.Spacing4)),
+				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Background(bg),
+			).Children(func() {
+				// Top line: component name + P2/P1 readouts + actions
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+					ui.Text(fmt.Sprintf("%d. %s", idx+1, row.Name)).Style(
+						s.Grow(1), s.MinWidth(0),
+						s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(tok.Text),
+					)
+					if isPerWell {
+						wave1P1Text(tok, fmt.Sprintf("%s µL/孔", formatPipetteUL(row.PerRxnUL)))
+						wave1P2Text(tok, "逐孔加")
+					} else {
+						wave1P2Text(tok, fmt.Sprintf("单孔 %s µL", formatPipetteUL(row.PerRxnUL)))
+						if row.LowVolumeWarn {
+							wave1StatusBadge(tok, fmt.Sprintf("总管 %s µL", formatPipetteUL(row.TotalUL)), "warning")
+						} else {
+							wave1P1Text(tok, fmt.Sprintf("总管 %s µL", formatPipetteUL(row.TotalUL)))
+						}
+					}
+					if !st.ReadOnly && compIdx >= 0 {
+						ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4)), s.NoShrink(true)).Children(func() {
+							if len(st.Model.Components) > 1 && idx > 0 && row.Mode != scimath.MasterMixModeBalanceWater {
+								wave1PillKey(tok, fmt.Sprintf("mm-up:%s:%s", st.ID, row.ID), "↑", false, func() {
+									swapMasterMixComponents(&st.Model.Components, row.ID, -1)
+									st.touch(true)
+								})
+							}
+							if len(st.Model.Components) > 1 && idx < rowCount-1 && row.Mode != scimath.MasterMixModeBalanceWater {
+								wave1PillKey(tok, fmt.Sprintf("mm-dn:%s:%s", st.ID, row.ID), "↓", false, func() {
+									swapMasterMixComponents(&st.Model.Components, row.ID, 1)
+									st.touch(true)
+								})
+							}
+							moveLbl := "移至逐孔"
+							if isPerWell {
+								moveLbl = "移入总管"
+							}
+							wave1PillKey(tok, fmt.Sprintf("mm-excl:%s:%s", st.ID, row.ID), moveLbl, isPerWell, func() {
+								ci := st.findCompIdx(row.ID)
+								if ci >= 0 {
+									st.Model.Components[ci].ExcludeFromMasterMix = !st.Model.Components[ci].ExcludeFromMasterMix
+									st.touch(true)
+								}
+							})
+							if len(st.Model.Components) > 1 {
+								wave1PillKey(tok, fmt.Sprintf("mm-del:%s:%s", st.ID, row.ID), "×", false, func() {
+									ci := st.findCompIdx(row.ID)
+									if ci >= 0 {
+										rid := st.Model.Components[ci].ID
+										st.Model.Components = append(st.Model.Components[:ci], st.Model.Components[ci+1:]...)
+										delete(st.rowDrafts, rid)
+										for k := range st.Model.Components {
+											st.Model.Components[k].StepOrder = k + 1
+										}
+										st.touch(true)
+									}
+								})
+							}
+						})
+					}
+				})
+
+				// Unit-driven editor row (replaces textbook C1V1/百分 mode buttons — SCI-005.4)
+				if !st.ReadOnly && compIdx >= 0 {
+					draft := st.rowDrafts[row.ID]
+					comp := st.Model.Components[compIdx]
+					curMode := comp.Mode
+					if curMode == "" {
+						curMode = scimath.MasterMixModeFixedVol
+					}
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+						nKey := fmt.Sprintf("mm-name:%s:%s", st.ID, row.ID)
+						wave1FieldPair(tok, "名称", func() {
+							wave1CompactInputWith(nKey, draft.name, "组分名", 112, tok, wave1InputOpts{
+								OnChange: func(v string) {
+									ci := st.findCompIdx(row.ID)
+									if ci >= 0 && strings.TrimSpace(v) != "" {
+										st.Model.Components[ci].Name = strings.TrimSpace(v)
+										st.touch(true)
+									}
+								},
+								OnCommit: func(v string) {
+									ci := st.findCompIdx(row.ID)
+									if ci >= 0 {
+										if strings.TrimSpace(v) == "" {
+											st.setParseErr("组分名称不能为空")
+											st.touch(false)
+											return
+										}
+										st.setParseErr("")
+										st.Model.Components[ci].Name = strings.TrimSpace(v)
+										st.touch(true)
+									}
+								},
+								OnFocus: func(f bool) { st.setFocus(nKey, f) },
+							})
+						})
+
+						if curMode == scimath.MasterMixModeBalanceWater {
+							wave1P2Text(tok, fmt.Sprintf("自动平衡补水 %s µL/孔", formatPipetteUL(row.PerRxnUL)))
+							return
+						}
+
+						// Determine active target unit from current component mode
+						activeTargetUnit := "µL"
+						switch curMode {
+						case scimath.MasterMixModePercent:
+							activeTargetUnit = "%"
+						case scimath.MasterMixModeConc:
+							activeTargetUnit = mmNormalizeUnit(firstNonEmptyViz(strings.TrimSpace(comp.FinalUnit), firstNonEmptyViz(strings.TrimSpace(comp.ConcUnit), "X")))
+						}
+						targetUnitSig := ui.NewSignal(activeTargetUnit)
+						ui.Watch(targetUnitSig.Get, func(next, _ string) {
+							ci := st.findCompIdx(row.ID)
+							if ci < 0 || next == "" || next == activeTargetUnit {
+								return
+							}
+							switch next {
+							case "µL":
+								st.Model.Components[ci].Mode = scimath.MasterMixModeFixedVol
+								if st.Model.Components[ci].PerRxnUL <= 0 {
+									st.Model.Components[ci].PerRxnUL = 1
+									draft.perRxn.Set("1")
+								}
+							case "%":
+								st.Model.Components[ci].Mode = scimath.MasterMixModePercent
+								if st.Model.Components[ci].StockPct <= 0 {
+									st.Model.Components[ci].StockPct = 100
+									draft.stockPct.Set("100")
+								}
+								if st.Model.Components[ci].TargetPct <= 0 {
+									st.Model.Components[ci].TargetPct = 1
+									draft.targetPct.Set("1")
+								}
+							default:
+								prevFam := mmUnitFamily(activeTargetUnit)
+								nextFam := mmUnitFamily(next)
+								st.Model.Components[ci].Mode = scimath.MasterMixModeConc
+								st.Model.Components[ci].FinalUnit = next
+								if prevFam != nextFam || st.Model.Components[ci].StockUnit == "" {
+									st.Model.Components[ci].StockUnit = mmDefaultStockUnit(next)
+								}
+								if st.Model.Components[ci].StockConc <= 0 {
+									st.Model.Components[ci].StockConc = 10
+									draft.stockConc.Set("10")
+								}
+								if st.Model.Components[ci].FinalConc <= 0 {
+									st.Model.Components[ci].FinalConc = 1
+									draft.finalConc.Set("1")
+								}
+							}
+							st.setParseErr("")
+							st.touch(true)
+						})
+
+						// Stock cell auto-linked to target unit
+						switch curMode {
+						case scimath.MasterMixModeFixedVol:
+							if isPerWell {
+								wave1P2Text(tok, "逐孔单加")
+							} else {
+								wave1P2Text(tok, "固定体积")
+							}
+							vKey := fmt.Sprintf("mm-per:%s:%s", st.ID, row.ID)
+							wave1FieldPair(tok, "目标", func() {
+								wave1CompactInputWith(vKey, draft.perRxn, "1.0", 54, tok, wave1InputOpts{
+									OnChange: func(v string) { st.applyRowFloat(row.ID, "per", v, false) },
+									OnCommit: func(v string) { st.applyRowFloat(row.ID, "per", v, true) },
+									OnFocus:  func(f bool) { st.setFocus(vKey, f) },
+								})
+								components.SelectQuiet(targetUnitSig, mmTargetUnits, "目标单位").Key(vKey + ":tu")
+							})
+						case scimath.MasterMixModePercent:
+							spKey := fmt.Sprintf("mm-sp:%s:%s", st.ID, row.ID)
+							tpKey := fmt.Sprintf("mm-tp:%s:%s", st.ID, row.ID)
+							wave1FieldPair(tok, "母液", func() {
+								wave1CompactInputWith(spKey, draft.stockPct, "100", 50, tok, wave1InputOpts{
+									OnChange: func(v string) { st.applyRowFloat(row.ID, "stock_pct", v, false) },
+									OnCommit: func(v string) { st.applyRowFloat(row.ID, "stock_pct", v, true) },
+									OnFocus:  func(f bool) { st.setFocus(spKey, f) },
+								})
+								wave1P2Text(tok, "%")
+							})
+							wave1FieldPair(tok, "目标", func() {
+								wave1CompactInputWith(tpKey, draft.targetPct, "2", 50, tok, wave1InputOpts{
+									OnChange: func(v string) { st.applyRowFloat(row.ID, "target_pct", v, false) },
+									OnCommit: func(v string) { st.applyRowFloat(row.ID, "target_pct", v, true) },
+									OnFocus:  func(f bool) { st.setFocus(tpKey, f) },
+								})
+								components.SelectQuiet(targetUnitSig, mmTargetUnits, "目标单位").Key(tpKey + ":tu")
+							})
+						case scimath.MasterMixModeConc:
+							scKey := fmt.Sprintf("mm-sc:%s:%s", st.ID, row.ID)
+							fcKey := fmt.Sprintf("mm-fc:%s:%s", st.ID, row.ID)
+							su := mmNormalizeUnit(firstNonEmptyViz(strings.TrimSpace(comp.StockUnit), firstNonEmptyViz(strings.TrimSpace(comp.ConcUnit), "X")))
+							suSig := ui.NewSignal(su)
+							ui.Watch(suSig.Get, func(next, _ string) {
+								if ci := st.findCompIdx(row.ID); ci >= 0 && next != "" && next != st.Model.Components[ci].StockUnit {
+									st.Model.Components[ci].StockUnit = next
+									st.touch(true)
+								}
+							})
+							wave1FieldPair(tok, "母液", func() {
+								wave1CompactInputWith(scKey, draft.stockConc, "10", 50, tok, wave1InputOpts{
+									OnChange: func(v string) { st.applyRowFloat(row.ID, "stock_conc", v, false) },
+									OnCommit: func(v string) { st.applyRowFloat(row.ID, "stock_conc", v, true) },
+									OnFocus:  func(f bool) { st.setFocus(scKey, f) },
+								})
+								components.SelectQuiet(suSig, mmConcUnits, "母液单位").Key(scKey + ":u")
+							})
+							wave1FieldPair(tok, "目标", func() {
+								wave1CompactInputWith(fcKey, draft.finalConc, "1", 50, tok, wave1InputOpts{
+									OnChange: func(v string) { st.applyRowFloat(row.ID, "final_conc", v, false) },
+									OnCommit: func(v string) { st.applyRowFloat(row.ID, "final_conc", v, true) },
+									OnFocus:  func(f bool) { st.setFocus(fcKey, f) },
+								})
+								components.SelectQuiet(targetUnitSig, mmTargetUnits, "目标单位").Key(fcKey + ":tu")
+							})
+						}
+					})
+				} else if row.Note != "" {
+					ui.Text(row.Note).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 				}
-				if i < len(plan.Rows)-1 {
+			})
+		}
+
+		// Two-section Master Mix table: 预混总管 + 预混总管合计 + 逐孔单加（不进总管）
+		wave1BenchTable(tok, func() {
+			if !mobile {
+				wave1BenchTableHeader(tok, []wave1BenchCol{
+					{Label: "组分", Grow: 3},
+					{Label: "母液 / 目标", Grow: 2},
+					{Label: "单孔", Width: 96, End: true, Tier: "p2"},
+					{Label: "总管", Width: 112, End: true, Tier: "p1"},
+				})
+			}
+			for i, r := range mixRows {
+				renderMMRow(i, r, false, len(mixRows))
+				if i < len(mixRows)-1 {
 					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+				}
+			}
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+			wave1BenchTableRow(tok, true, tok.Elevated, func() {
+				ui.Text("预混总管合计").Style(s.Grow(3), s.MinWidth(0), s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+				ui.Row().Style(s.Grow(2), s.MinWidth(0)).Children(func() {
+					wave1P2Text(tok, fmt.Sprintf("每孔分装 %s µL", formatPipetteUL(mmPerWellSum)))
+				})
+				ui.Row().Style(s.Width(96), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+					wave1P2Text(tok, fmt.Sprintf("%s µL", formatPipetteUL(mmPerWellSum)))
+				})
+				ui.Row().Style(s.Width(112), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+					wave1P1Text(tok, fmt.Sprintf("%s µL", formatPipetteUL(mmTotalSum)))
+				})
+			})
+			if len(pwRows) > 0 {
+				wave1BenchSectionRow(tok, "逐孔单加（不进总管）")
+				for i, r := range pwRows {
+					renderMMRow(i, r, true, len(pwRows))
+					if i < len(pwRows)-1 {
+						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+					}
 				}
 			}
 		})

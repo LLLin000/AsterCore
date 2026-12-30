@@ -324,6 +324,6 @@ func TestWave4InstrumentsV3_LightDarkAndDebugMode(t *testing.T) {
 		renderAndCheck("v3_mm_"+themeTag+".png", 900, 520, dark, false, func(tk tokens.Tokens) {
 			st := &MasterMixState{ID: "mm-v3", Model: asterdoc.DefaultMasterMixBlockModel(), Rev: ui.NewSignal(uint64(1))}
 			RenderMasterMixBlock(tk, st, false)
-		}, "qPCR Master Mix", "1. RNase-free Water")
+		}, "qPCR Master Mix", "RNase-free Water", "预混总管合计", "逐孔单加（不进总管）")
 	}
 }
