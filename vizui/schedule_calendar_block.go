@@ -13,11 +13,12 @@ import (
 
 // ScheduleCalendarState drives SC-22 multi-day anchor calendar and ±1d downstream cascade shifts.
 type ScheduleCalendarState struct {
-	ID       string
-	Model    asterdoc.ScheduleCalendarModel
-	ReadOnly bool
-	Rev      *ui.Signal[uint64]
-	OnChange func()
+	ID          string
+	Model       asterdoc.ScheduleCalendarModel
+	ReadOnly    bool
+	ShowDetails bool // SCI-005.5 P3 collapsible details drawer
+	Rev         *ui.Signal[uint64]
+	OnChange    func()
 }
 
 func (st *ScheduleCalendarState) ensureRev() *ui.Signal[uint64] {
@@ -96,7 +97,19 @@ func RenderScheduleCalendarContent(tok tokens.Tokens, st *ScheduleCalendarState,
 			if eval.ShiftedCount > 0 {
 				wave1StatusBadge(tok, fmt.Sprintf("联动顺延 %d 项", eval.ShiftedCount), "warning")
 			}
+			ui.Spacer()
+			wave1DetailsToggle(tok, "cal-details:"+st.ID, st.ShowDetails, "依赖明细", func() {
+				st.ShowDetails = !st.ShowDetails
+				bumpRev(rev)
+			})
 		})
+
+		// SCI-005.4 / SCI-005.5 structured KPI strip
+		wave1ParamStrip(tok, mobile,
+			func() { wave1KPIItem(tok, "锚点跨度", fmt.Sprintf("D%d–D%d", eval.MinDay, eval.MaxDay), true) },
+			func() { wave1KPIItem(tok, "日程项", fmt.Sprintf("%d 项", len(st.Model.Events)), false) },
+			func() { wave1KPIItem(tok, "已顺延", fmt.Sprintf("%d 项", eval.ShiftedCount), false) },
+		)
 
 		if len(st.Model.Events) > 0 {
 			railNodes := make([]geo.StepRailNode, 0, len(st.Model.Events))
@@ -128,34 +141,29 @@ func RenderScheduleCalendarContent(tok tokens.Tokens, st *ScheduleCalendarState,
 		for _, ev := range st.Model.Events {
 			eventByID[ev.ID] = ev
 		}
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Radius(float32(tok.ControlRadius)),
-			s.Background(tok.Canvas),
-			s.BorderWidth(1),
-			s.BorderColor(tok.BorderSubtle),
-			s.Padding(float32(tok.Spacing8)),
-			s.Gap(float32(tok.Spacing4)),
-		).Children(func() {
+		wave1BenchTable(tok, func() {
+			wave1BenchTableHeader(tok, []wave1BenchCol{
+				{Label: "日程节点", Grow: 2, Tier: "p1"},
+				{Label: "时间 / 操作", Grow: 2, End: true, Tier: "p2"},
+			})
 			for idx := range st.Model.Events {
 				evIdx := idx
 				ev := st.Model.Events[evIdx]
-				if idx > 0 {
-					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
-				}
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing4), float32(tok.Spacing4))).Children(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12))).Children(func() {
 					wave1StatusBadge(tok, fmt.Sprintf("D%d", ev.DayOffset), "accent")
-					ui.Text(ev.Name).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Medium), s.TextColor(tok.Text))
+					wave1P1Text(tok, ev.Name)
 					if ev.TimeOfDay != "" {
-						ui.Text(ev.TimeOfDay).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
+						wave1P2Text(tok, ev.TimeOfDay)
 					}
-					if ev.DependsOn != "" {
+					if st.ShowDetails && ev.DependsOn != "" {
 						depName := ev.DependsOn
 						if dep, ok := eventByID[ev.DependsOn]; ok && strings.TrimSpace(dep.Name) != "" {
 							depName = dep.Name
 						}
-						ui.Text("依赖：" + depName).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+						wave1P2Text(tok, "依赖："+depName)
 					}
+					ui.Spacer()
 					stLabel, stTone := localizedScheduleStatus(ev.Status)
 					wave1StatusBadge(tok, stLabel, stTone)
 					if !st.ReadOnly {

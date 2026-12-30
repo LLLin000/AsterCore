@@ -43,11 +43,26 @@ func wave6ListBox(tok tokens.Tokens, body func()) {
 
 // --- SC-02 Cryo Box ---
 type CryoBoxState struct {
-	ID       string
-	Model    asterdoc.CryoBoxModel
-	ReadOnly bool
-	Rev      *ui.Signal[uint64]
-	OnChange func()
+	ID             string
+	Model          asterdoc.CryoBoxModel
+	ReadOnly       bool
+	ExpandedEdit   bool   // XC-2026-005 D-XC005-1: mobile read-only preview default
+	ShowDetails    bool   // SCI-005.5 P3 collapsible details drawer
+	OnOpenExpanded func() // Optional host full-screen editor callback
+	Rev            *ui.Signal[uint64]
+	OnChange       func()
+}
+
+func (st *CryoBoxState) ToggleExpanded() {
+	if st == nil {
+		return
+	}
+	if !st.ExpandedEdit && st.OnOpenExpanded != nil {
+		st.OnOpenExpanded()
+		return
+	}
+	st.ExpandedEdit = !st.ExpandedEdit
+	bumpRev(st.Rev)
 }
 
 func RenderCryoBoxBlock(tok tokens.Tokens, st *CryoBoxState, mobile bool) ui.Element {
@@ -65,12 +80,22 @@ func RenderCryoBoxContent(tok tokens.Tokens, st *CryoBoxState, mobile bool) {
 		st.Rev = ui.NewSignal(uint64(1))
 	}
 	wave1Show(st.Rev, func() {
-		totalSlots := st.Model.Rows * st.Model.Cols
-		if totalSlots <= 0 {
-			totalSlots = 81
+		rows, cols := st.Model.Rows, st.Model.Cols
+		if rows <= 0 {
+			rows = 9
 		}
+		if cols <= 0 {
+			cols = 9
+		}
+		totalSlots := rows * cols
 		occupied := len(st.Model.Slots)
+		emptyCount := totalSlots - occupied
+		if emptyCount < 0 {
+			emptyCount = 0
+		}
 		occFrac := float32(occupied) / float32(totalSlots)
+		mobileReadOnly := ShouldDefaultMobileReadOnly(mobile, st.ExpandedEdit)
+
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			geo.ProgressRing(
 				tok,
@@ -81,38 +106,76 @@ func RenderCryoBoxContent(tok tokens.Tokens, st *CryoBoxState, mobile bool) {
 				geo.WithProgressLabel(fmt.Sprintf("冻存盒占用 %d/%d", occupied, totalSlots)),
 			)
 			ui.Text(firstNonEmptyViz(st.Model.Title, "冻存盒与样本架 (9×9)")).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-			wave1StatusBadge(tok, fmt.Sprintf("%s · %dx%d (%d 冻存管)", st.Model.BoxID, st.Model.Rows, st.Model.Cols, occupied), "accent")
-		})
-		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
-				geo.StatusGlyph(tok, geo.StatusActive, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusProgress(1), geo.WithStatusLabel("已存冻存管"))
-				ui.Text(fmt.Sprintf("已占 %d", occupied)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
+			wave1StatusBadge(tok, fmt.Sprintf("%s · %dx%d (%d 冻存管)", st.Model.BoxID, rows, cols, occupied), "accent")
+			ui.Spacer()
+			wave1DetailsToggle(tok, "cryo-details:"+st.ID, st.ShowDetails, "溯源明细", func() {
+				st.ShowDetails = !st.ShowDetails
+				bumpRev(st.Rev)
 			})
-			emptyCount := totalSlots - occupied
-			if emptyCount < 0 {
-				emptyCount = 0
+		})
+
+		// SCI-005.4 / SCI-005.5 structured KPI strip
+		wave1ParamStrip(tok, mobile,
+			func() { wave1KPIItem(tok, "已占槽位", fmt.Sprintf("%d", occupied), true) },
+			func() { wave1KPIItem(tok, "空槽位", fmt.Sprintf("%d", emptyCount), true) },
+			func() { wave1KPIItem(tok, "规格", fmt.Sprintf("%dx%d", rows, cols), false) },
+		)
+
+		if mobile {
+			wave1MobilePreviewGateBar(tok, "cryo-mobile-edit:"+st.ID, st.ExpandedEdit, st.ToggleExpanded)
+		}
+
+		// Spatial 9x9 read-only thermal dot grid preview (XC-2026-005 D-XC005-1 safe: zero pointer capture)
+		wellGroup := make(map[string]string, len(st.Model.Slots))
+		for _, sl := range st.Model.Slots {
+			if sl.Slot != "" {
+				wellGroup[strings.ToUpper(strings.TrimSpace(sl.Slot))] = firstNonEmptyViz(sl.CellLine, "occupied")
 			}
-			ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
-				geo.StatusGlyph(tok, geo.StatusPlanned, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("空槽位"))
-				ui.Text(fmt.Sprintf("空槽 %d", emptyCount)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
-			})
+		}
+		RenderCompactPlateCanvas(tok, CompactPlateSpec{
+			Rows:          rows,
+			Cols:          cols,
+			WellGroup:     wellGroup,
+			CompactHeight: float32(tok.Spacing48)*2 + float32(tok.Spacing32),
 		})
+
+		if mobileReadOnly {
+			return
+		}
+
+		if st.ShowDetails {
+			wave1AdvDrawer(tok, func() {
+				wave1P2Text(tok, fmt.Sprintf("盒号 %s · 共 %d/%d 管（母样 ParentSampleID 与冻存日期随表保存）", firstNonEmptyViz(st.Model.BoxID, "—"), occupied, totalSlots))
+			})
+		}
+
 		if len(st.Model.Slots) == 0 {
-			ui.Text("空冻存盒 — 待绑定 ParentSampleID 放入冻存管").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+			ui.Text("空冻存盒 — 待绑定母样编号放入冻存管").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 		} else {
-			wave6ListBox(tok, func() {
-				for idx, sl := range st.Model.Slots {
-					if idx > 0 {
-						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
-					}
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing4), float32(tok.Spacing4))).Children(func() {
-						geo.StatusGlyph(tok, geo.StatusActive, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusProgress(1), geo.WithStatusLabel("已占槽位"))
-						wave1StatusBadge(tok, sl.Slot, "accent")
-						ui.Text(sl.SampleID).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-						if sl.ParentSampleID != "" {
-							wave1StatusBadge(tok, "母样 "+sl.ParentSampleID, "neutral")
-						}
-						ui.Text(strings.TrimSpace(sl.CellLine+" "+sl.Passage)).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+			wave1BenchTable(tok, func() {
+				wave1BenchTableHeader(tok, []wave1BenchCol{
+					{Label: "槽位 / 样本", Grow: 2, Tier: "p1"},
+					{Label: "谱系 / 代次", Grow: 2, Tier: "p2"},
+				})
+				for _, sl := range st.Model.Slots {
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+					wave1BenchTableRow(tok, false, s.Transparent, func() {
+						ui.Row().Style(s.Grow(2), s.MinWidth(0), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+							geo.StatusGlyph(tok, geo.StatusActive, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusProgress(1), geo.WithStatusLabel("已占槽位"))
+							wave1StatusBadge(tok, sl.Slot, "accent")
+							wave1P1Text(tok, sl.SampleID)
+						})
+						ui.Row().Style(s.Grow(2), s.MinWidth(0), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+							if sl.ParentSampleID != "" {
+								wave1P2Text(tok, "母样 "+sl.ParentSampleID)
+							}
+							if meta := strings.TrimSpace(sl.CellLine + " " + sl.Passage); meta != "" {
+								wave1P2Text(tok, meta)
+							}
+							if st.ShowDetails && strings.TrimSpace(sl.StoredDate) != "" {
+								wave1P2Text(tok, sl.StoredDate)
+							}
+						})
 					})
 				}
 			})
@@ -122,11 +185,12 @@ func RenderCryoBoxContent(tok tokens.Tokens, st *CryoBoxState, mobile bool) {
 
 // --- SC-03 Culture Dish / Transwell ---
 type CultureDishState struct {
-	ID       string
-	Model    asterdoc.CultureDishModel
-	ReadOnly bool
-	Rev      *ui.Signal[uint64]
-	OnChange func()
+	ID          string
+	Model       asterdoc.CultureDishModel
+	ReadOnly    bool
+	ShowDetails bool // SCI-005.5 P3 collapsible details drawer
+	Rev         *ui.Signal[uint64]
+	OnChange    func()
 }
 
 func RenderCultureDishBlock(tok tokens.Tokens, st *CultureDishState, mobile bool) ui.Element {
@@ -154,7 +218,21 @@ func RenderCultureDishContent(tok tokens.Tokens, st *CultureDishState, mobile bo
 			geo.StatusGlyph(tok, glyphState, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusProgress(1), geo.WithStatusLabel("培养器皿状态"))
 			ui.Text(firstNonEmptyViz(st.Model.Title, "培养皿与 Transwell 小室")).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			wave1StatusBadge(tok, fmt.Sprintf("%d 器皿 · 总生长面积 %.2f cm²", len(st.Model.Slots), totalArea), "accent")
+			ui.Spacer()
+			wave1DetailsToggle(tok, "dish-details:"+st.ID, st.ShowDetails, "面积明细", func() {
+				st.ShowDetails = !st.ShowDetails
+				bumpRev(st.Rev)
+			})
 		})
+		wave1ParamStrip(tok, mobile,
+			func() { wave1KPIItem(tok, "总生长面积", fmt.Sprintf("%.2f cm²", totalArea), true) },
+			func() { wave1KPIItem(tok, "器皿数量", fmt.Sprintf("%d", len(st.Model.Slots)), false) },
+		)
+		if st.ShowDetails {
+			wave1AdvDrawer(tok, func() {
+				wave1P2Text(tok, "面积严格按标准器皿规格累加，供下游细胞接种密度（cells/cm²）直接引用。")
+			})
+		}
 		if len(st.Model.Slots) == 0 {
 			ui.Text("空培养器皿 · 可按面积关联细胞接种与 TEER 记录").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 		} else {
@@ -178,29 +256,39 @@ func RenderCultureDishContent(tok tokens.Tokens, st *CultureDishState, mobile bo
 					geo.RatioBar(tok, segs, geo.WithRatioHeight(float32(tok.Spacing4)*1.5), geo.WithRatioLabel("器皿生长面积占比"))
 				}
 			}
-			wave6ListBox(tok, func() {
+			wave1BenchTable(tok, func() {
+				wave1BenchTableHeader(tok, []wave1BenchCol{
+					{Label: "槽位 / 分组", Grow: 2, Tier: "p1"},
+					{Label: "面积", Width: 96, End: true, Tier: "p1"},
+					{Label: "Transwell / TEER", Grow: 2, End: true, Tier: "p2"},
+				})
 				for idx, sl := range st.Model.Slots {
-					if idx > 0 {
-						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
-					}
 					col := tok.Accent
 					if len(pal) > 0 {
 						col = pal[idx%len(pal)]
 					}
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing4), float32(tok.Spacing4))).Children(func() {
-						geo.StatusGlyph(tok, geo.StatusActive, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusProgress(1), geo.WithStatusColor(col), geo.WithStatusLabel(sl.Slot))
-						wave1StatusBadge(tok, sl.Slot, "accent")
-						ui.Text(sl.Group).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Medium), s.TextColor(tok.Text))
-						wave1StatusBadge(tok, fmt.Sprintf("%.2f cm²", sl.GrowthAreaCM2), "neutral")
-						if sl.InsertID != "" {
-							teerTxt := "TEER —"
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+					wave1BenchTableRow(tok, false, s.Transparent, func() {
+						ui.Row().Style(s.Grow(2), s.MinWidth(0), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+							geo.StatusGlyph(tok, geo.StatusActive, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusProgress(1), geo.WithStatusColor(col), geo.WithStatusLabel(sl.Slot))
+							wave1StatusBadge(tok, sl.Slot, "accent")
+							wave1P1Text(tok, firstNonEmptyViz(sl.Group, "—"))
+						})
+						ui.Row().Style(s.Width(96), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+							wave1P1Text(tok, fmt.Sprintf("%.2f cm²", sl.GrowthAreaCM2))
+						})
+						ui.Row().Style(s.Grow(2), s.MinWidth(0), s.Justify(s.End)).Children(func() {
+							teerTxt := "—"
 							if sl.TEEROhmsCM2 > 0 {
 								teerTxt = fmt.Sprintf("TEER %.0f Ω·cm²", sl.TEEROhmsCM2)
+							} else if sl.InsertID != "" {
+								teerTxt = "TEER —"
 							}
-							ui.Text(fmt.Sprintf("%s · %s", sl.InsertID, teerTxt)).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-						} else if sl.TEEROhmsCM2 > 0 {
-							ui.Text(fmt.Sprintf("TEER %.0f Ω·cm²", sl.TEEROhmsCM2)).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-						}
+							if sl.InsertID != "" {
+								teerTxt = sl.InsertID + " · " + teerTxt
+							}
+							wave1P2Text(tok, teerTxt)
+						})
 					})
 				}
 			})
@@ -210,11 +298,12 @@ func RenderCultureDishContent(tok tokens.Tokens, st *CultureDishState, mobile bo
 
 // --- SC-06 Animal Cage ---
 type AnimalCageState struct {
-	ID       string
-	Model    asterdoc.AnimalCageModel
-	ReadOnly bool
-	Rev      *ui.Signal[uint64]
-	OnChange func()
+	ID          string
+	Model       asterdoc.AnimalCageModel
+	ReadOnly    bool
+	ShowDetails bool // SCI-005.5 P3 collapsible details drawer
+	Rev         *ui.Signal[uint64]
+	OnChange    func()
 }
 
 func RenderAnimalCageBlock(tok tokens.Tokens, st *AnimalCageState, mobile bool) ui.Element {
@@ -275,7 +364,22 @@ func RenderAnimalCageContent(tok tokens.Tokens, st *AnimalCageState, mobile bool
 				)
 				ui.Text(fmt.Sprintf("%d/%d", peakCount, maxPer)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
 			})
+			ui.Spacer()
+			wave1DetailsToggle(tok, "cage-details:"+st.ID, st.ShowDetails, "伦理明细", func() {
+				st.ShowDetails = !st.ShowDetails
+				bumpRev(st.Rev)
+			})
 		})
+		wave1ParamStrip(tok, mobile,
+			func() { wave1KPIItem(tok, "独立动物", fmt.Sprintf("n=%d", nAnim), true) },
+			func() { wave1KPIItem(tok, "峰值密度", fmt.Sprintf("%d/%d", peakCount, maxPer), true) },
+			func() { wave1KPIItem(tok, "笼数", fmt.Sprintf("%d 笼", len(cageCounts)), false) },
+		)
+		if st.ShowDetails {
+			wave1AdvDrawer(tok, func() {
+				wave1P2Text(tok, fmt.Sprintf("伦理上限 %d/笼 · 按独立动物编号去重防伪重复", maxPer))
+			})
+		}
 		for _, iss := range issues {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
 				wave1StatusBadge(tok, iss, "danger")
@@ -284,25 +388,31 @@ func RenderAnimalCageContent(tok tokens.Tokens, st *AnimalCageState, mobile bool
 		if len(st.Model.Animals) == 0 {
 			ui.Text("空笼位映射 — 支持导入随机编号与独立动物编号").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 		} else {
-			wave6ListBox(tok, func() {
-				for idx, a := range st.Model.Animals {
-					if idx > 0 {
-						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
-					}
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing4), float32(tok.Spacing4))).Children(func() {
-						wave1StatusBadge(tok, a.CageID+"/"+a.Slot, "accent")
-						ui.Text(a.AnimalID).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-						wave1StatusBadge(tok, a.Group, "neutral")
-						if sx := strings.ToUpper(strings.TrimSpace(a.Sex)); sx == "M" || sx == "F" {
-							sxLbl := "雄"
-							if sx == "F" {
-								sxLbl = "雌"
+			wave1BenchTable(tok, func() {
+				wave1BenchTableHeader(tok, []wave1BenchCol{
+					{Label: "笼位 / 个体", Grow: 2, Tier: "p1"},
+					{Label: "分组 / 性别 / 体重", Grow: 2, End: true, Tier: "p2"},
+				})
+				for _, a := range st.Model.Animals {
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+					wave1BenchTableRow(tok, false, s.Transparent, func() {
+						ui.Row().Style(s.Grow(2), s.MinWidth(0), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+							wave1StatusBadge(tok, a.CageID+"/"+a.Slot, "accent")
+							wave1P1Text(tok, a.AnimalID)
+						})
+						ui.Row().Style(s.Grow(2), s.MinWidth(0), s.Wrap(true), s.Justify(s.End), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+							wave1P2Text(tok, firstNonEmptyViz(a.Group, "—"))
+							if sx := strings.ToUpper(strings.TrimSpace(a.Sex)); sx == "M" || sx == "F" {
+								sxLbl := "雄"
+								if sx == "F" {
+									sxLbl = "雌"
+								}
+								wave1P2Text(tok, sxLbl)
 							}
-							wave1StatusBadge(tok, sxLbl, "neutral")
-						}
-						if a.WeightG > 0 {
-							wave1StatusBadge(tok, fmt.Sprintf("%.1f g", a.WeightG), "neutral")
-						}
+							if a.WeightG > 0 {
+								wave1P2Text(tok, fmt.Sprintf("%.1f g", a.WeightG))
+							}
+						})
 					})
 				}
 			})
@@ -315,6 +425,7 @@ type RandomizationState struct {
 	ID             string
 	Model          asterdoc.RandomizationModel
 	ReadOnly       bool
+	ShowDetails    bool // SCI-005.5 P3 collapsible details drawer
 	Rev            *ui.Signal[uint64]
 	UnblindActor   *ui.Signal[string]
 	UnblindReason  *ui.Signal[string]
@@ -359,7 +470,21 @@ func RenderRandomizationContent(tok tokens.Tokens, st *RandomizationState, mobil
 			} else {
 				wave1StatusBadge(tok, "已审计解盲 ✓", "success")
 			}
+			ui.Spacer()
+			wave1DetailsToggle(tok, "rnd-details:"+st.ID, st.ShowDetails, "盲态审计", func() {
+				st.ShowDetails = !st.ShowDetails
+				bumpRev(st.Rev)
+			})
 		})
+		blindTxt := "已设盲"
+		if !st.Model.Blinded {
+			blindTxt = "已解盲"
+		}
+		wave1ParamStrip(tok, mobile,
+			func() { wave1KPIItem(tok, "独立单位", fmt.Sprintf("%d 例", len(st.Model.Assignments)), true) },
+			func() { wave1KPIItem(tok, "区组大小", fmt.Sprintf("%d", st.Model.BlockSize), false) },
+			func() { wave1KPIItem(tok, "盲态", blindTxt, false) },
+		)
 	})
 
 	ui.Show(func() bool {
@@ -436,22 +561,30 @@ func RenderRandomizationContent(tok tokens.Tokens, st *RandomizationState, mobil
 		if len(rows) == 0 {
 			ui.Text("尚无随机化独立实验单位 — 添加 UnitID 后生成区组随机表").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 		} else {
-			wave6ListBox(tok, func() {
-				for idx, r := range rows {
-					if idx > 0 {
-						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
-					}
+			wave1BenchTable(tok, func() {
+				wave1BenchTableHeader(tok, []wave1BenchCol{
+					{Label: "盲码 / 独立单位", Grow: 2, Tier: "p1"},
+					{Label: "区组 / 分组状态", Grow: 2, End: true, Tier: "p2"},
+				})
+				for _, r := range rows {
 					armLabel := r.Arm
 					if st.Model.Blinded {
 						armLabel = "已设盲"
 					} else if strings.TrimSpace(armLabel) == "" {
 						armLabel = "—"
 					}
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing4), float32(tok.Spacing4))).Children(func() {
-						wave1StatusBadge(tok, r.BlindCode, "accent")
-						ui.Text(r.UnitID).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-						wave1StatusBadge(tok, r.BlockID, "neutral")
-						wave1StatusBadge(tok, armLabel, "neutral")
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+					wave1BenchTableRow(tok, false, s.Transparent, func() {
+						ui.Row().Style(s.Grow(2), s.MinWidth(0), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+							wave1StatusBadge(tok, r.BlindCode, "accent")
+							wave1P1Text(tok, r.UnitID)
+						})
+						ui.Row().Style(s.Grow(2), s.MinWidth(0), s.Justify(s.End), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+							if st.ShowDetails || r.BlockID != "" {
+								wave1P2Text(tok, r.BlockID)
+							}
+							wave1StatusBadge(tok, armLabel, "neutral")
+						})
 					})
 				}
 			})
@@ -1954,11 +2087,12 @@ func RenderReagentBudgetContent(tok tokens.Tokens, st *ReagentBudgetState, mobil
 }
 
 type MultilayerStackState struct {
-	ID       string
-	Model    asterdoc.MultilayerStackModel
-	ReadOnly bool
-	Rev      *ui.Signal[uint64]
-	OnChange func()
+	ID          string
+	Model       asterdoc.MultilayerStackModel
+	ReadOnly    bool
+	ShowDetails bool // SCI-005.5 P3 collapsible details drawer
+	Rev         *ui.Signal[uint64]
+	OnChange    func()
 }
 
 func RenderMultilayerStackBlock(tok tokens.Tokens, st *MultilayerStackState, mobile bool) ui.Element {
@@ -1985,7 +2119,22 @@ func RenderMultilayerStackContent(tok tokens.Tokens, st *MultilayerStackState, m
 				tone = "danger"
 			}
 			wave1StatusBadge(tok, fmt.Sprintf("功能层 %s / 上限 %s µm", formatPipetteUL(ev.FunctionalThicknessUM), formatPipetteUL(st.Model.MaxFunctionalSumUM)), tone)
+			ui.Spacer()
+			wave1DetailsToggle(tok, "stack-details:"+st.ID, st.ShowDetails, "层厚明细", func() {
+				st.ShowDetails = !st.ShowDetails
+				bumpRev(st.Rev)
+			})
 		})
+		wave1ParamStrip(tok, mobile,
+			func() { wave1KPIItem(tok, "功能层总厚", fmt.Sprintf("%s µm", formatPipetteUL(ev.FunctionalThicknessUM)), true) },
+			func() { wave1KPIItem(tok, "约束上限", fmt.Sprintf("%s µm", formatPipetteUL(st.Model.MaxFunctionalSumUM)), false) },
+			func() { wave1KPIItem(tok, "总厚度", fmt.Sprintf("%s µm", formatPipetteUL(ev.TotalThicknessUM)), false) },
+		)
+		if st.ShowDetails {
+			wave1AdvDrawer(tok, func() {
+				wave1P2Text(tok, fmt.Sprintf("共 %d 层结构（基底不计入功能层厚度求和约束）", len(st.Model.Layers)))
+			})
+		}
 		if ev.WarningMessage != "" {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center)).Children(func() {
 				wave1StatusBadge(tok, ev.WarningMessage, "danger")
@@ -2015,22 +2164,33 @@ func RenderMultilayerStackContent(tok tokens.Tokens, st *MultilayerStackState, m
 				geo.RatioBar(tok, segs, geo.WithRatioHeight(float32(tok.Spacing8)), geo.WithRatioLabel("多层厚度比例"))
 			}
 		}
-		wave6ListBox(tok, func() {
+		wave1BenchTable(tok, func() {
+			wave1BenchTableHeader(tok, []wave1BenchCol{
+				{Label: "层名称", Grow: 2, Tier: "p1"},
+				{Label: "类型", Width: 72, Tier: "p2"},
+				{Label: "厚度", Width: 96, End: true, Tier: "p1"},
+			})
 			for idx, l := range st.Model.Layers {
-				if idx > 0 {
-					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
-				}
 				col := tok.TextMuted.Alpha(0.45)
 				if !l.IsSubstrate && len(pal) > 0 {
 					col = pal[idx%len(pal)]
 				}
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-					geo.StatusGlyph(tok, geo.StatusActive, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusProgress(1), geo.WithStatusColor(col), geo.WithStatusLabel(l.Name))
-					ui.Text(l.Name).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-					wave1StatusBadge(tok, fmt.Sprintf("%s µm", formatPipetteUL(l.PlannedThicknessUM)), "neutral")
-					if l.IsSubstrate {
-						wave1StatusBadge(tok, "基底", "neutral")
-					}
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+				wave1BenchTableRow(tok, false, s.Transparent, func() {
+					ui.Row().Style(s.Grow(2), s.MinWidth(0), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+						geo.StatusGlyph(tok, geo.StatusActive, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusProgress(1), geo.WithStatusColor(col), geo.WithStatusLabel(l.Name))
+						wave1P1Text(tok, l.Name)
+					})
+					ui.Row().Style(s.Width(72), s.NoShrink(true)).Children(func() {
+						if l.IsSubstrate {
+							wave1P2Text(tok, "基底")
+						} else {
+							wave1P2Text(tok, "功能层")
+						}
+					})
+					ui.Row().Style(s.Width(96), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+						wave1P1Text(tok, fmt.Sprintf("%s µm", formatPipetteUL(l.PlannedThicknessUM)))
+					})
 				})
 			}
 		})
@@ -2038,11 +2198,12 @@ func RenderMultilayerStackContent(tok tokens.Tokens, st *MultilayerStackState, m
 }
 
 type QuantCanvasState struct {
-	ID       string
-	Model    asterdoc.QuantCanvasModel
-	ReadOnly bool
-	Rev      *ui.Signal[uint64]
-	OnChange func()
+	ID          string
+	Model       asterdoc.QuantCanvasModel
+	ReadOnly    bool
+	ShowDetails bool // SCI-005.5 P3 collapsible details drawer
+	Rev         *ui.Signal[uint64]
+	OnChange    func()
 }
 
 func RenderQuantCanvasBlock(tok tokens.Tokens, st *QuantCanvasState, mobile bool) ui.Element {
@@ -2061,26 +2222,55 @@ func RenderQuantCanvasContent(tok tokens.Tokens, st *QuantCanvasState, mobile bo
 	}
 	wave1Show(st.Rev, func() {
 		ev := asterdoc.EvaluateQuantCanvas(st.Model)
+		unit := firstNonEmptyViz(st.Model.Unit, "mm")
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			ui.Text(firstNonEmptyViz(st.Model.Title, "定量二维物理标尺画布")).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-			wave1StatusBadge(tok, fmt.Sprintf("1:1 %s · %.0f×%.0f", st.Model.Unit, st.Model.CanvasWidthMM, st.Model.CanvasHeightMM), "accent")
+			wave1StatusBadge(tok, fmt.Sprintf("1:1 %s · %.0f×%.0f", unit, st.Model.CanvasWidthMM, st.Model.CanvasHeightMM), "accent")
 			if st.Model.PixelCalibrated && st.Model.PxPerMM > 0 {
-				wave1StatusBadge(tok, fmt.Sprintf("已校定 %.1f px/%s", st.Model.PxPerMM, firstNonEmptyViz(st.Model.Unit, "mm")), "success")
+				wave1StatusBadge(tok, fmt.Sprintf("已校定 %.1f px/%s", st.Model.PxPerMM, unit), "success")
 			} else {
 				wave1StatusBadge(tok, "未校定像素比例尺", "warning")
 			}
+			ui.Spacer()
+			wave1DetailsToggle(tok, "quant-details:"+st.ID, st.ShowDetails, "标尺明细", func() {
+				st.ShowDetails = !st.ShowDetails
+				bumpRev(st.Rev)
+			})
 		})
+		calTxt := "未校定"
+		if st.Model.PixelCalibrated && st.Model.PxPerMM > 0 {
+			calTxt = fmt.Sprintf("%.1f px/%s", st.Model.PxPerMM, unit)
+		}
+		wave1ParamStrip(tok, mobile,
+			func() { wave1KPIItem(tok, "比例尺状态", calTxt, true) },
+			func() { wave1KPIItem(tok, "画布尺寸", fmt.Sprintf("%.0f×%.0f %s", st.Model.CanvasWidthMM, st.Model.CanvasHeightMM, unit), false) },
+			func() { wave1KPIItem(tok, "标注对象", fmt.Sprintf("%d", len(st.Model.Shapes)), false) },
+		)
+		if st.ShowDetails {
+			wave1AdvDrawer(tok, func() {
+				wave1P2Text(tok, "像素比例尺未校定前禁止输出任何物理实测读数。")
+			})
+		}
 		if ev.BlockingIssue != "" {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center)).Children(func() {
 				wave1StatusBadge(tok, ev.BlockingIssue, "danger")
 			})
 		}
 		if len(st.Model.Shapes) > 0 {
-			wave6ListBox(tok, func() {
+			wave1BenchTable(tok, func() {
+				wave1BenchTableHeader(tok, []wave1BenchCol{
+					{Label: "对象", Grow: 2, Tier: "p1"},
+					{Label: "实测尺寸", Width: 112, End: true, Tier: "p1"},
+				})
 				for _, sh := range st.Model.Shapes {
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-						ui.Text(sh.Label).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Medium), s.TextColor(tok.Text))
-						wave1StatusBadge(tok, fmt.Sprintf("Ø %.1f %s", sh.DiameterMM, st.Model.Unit), "neutral")
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+					wave1BenchTableRow(tok, false, s.Transparent, func() {
+						ui.Row().Style(s.Grow(2), s.MinWidth(0)).Children(func() {
+							wave1P1Text(tok, sh.Label)
+						})
+						ui.Row().Style(s.Width(112), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+							wave1P1Text(tok, fmt.Sprintf("Ø %.1f %s", sh.DiameterMM, unit))
+						})
 					})
 				}
 			})

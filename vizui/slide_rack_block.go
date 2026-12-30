@@ -20,8 +20,11 @@ type SlideRackBlockState struct {
 	Embedded    bool
 	Density     string // "micro" | "small" | "medium" | "large"
 	Mode        string // "design" | "reading" | "run"
-	ReadOnly    bool
-	DebugMode   bool
+	ReadOnly       bool
+	ExpandedEdit   bool   // XC-2026-005 D-XC005-1: mobile read-only preview default
+	ShowDetails    bool   // SCI-005.5 P3 collapsible details drawer
+	OnOpenExpanded func() // Optional host full-screen editor callback
+	DebugMode      bool
 	Model       asterdoc.SlideRackModel
 	RunStages   map[string]string // slotID -> "待固定" | "封闭中" | "一抗" | "二抗" | "已封片" | "脱片异常"
 	Rev         *ui.Signal[uint64]
@@ -52,6 +55,18 @@ func (st *SlideRackBlockState) notify() {
 	if st.OnChange != nil {
 		st.OnChange()
 	}
+}
+
+func (st *SlideRackBlockState) ToggleExpanded() {
+	if st == nil {
+		return
+	}
+	if !st.ExpandedEdit && st.OnOpenExpanded != nil {
+		st.OnOpenExpanded()
+		return
+	}
+	st.ExpandedEdit = !st.ExpandedEdit
+	bumpRev(st.Rev)
 }
 
 func (st *SlideRackBlockState) AddSampleSlide() {
@@ -263,6 +278,9 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 		}
 
 		// Header + 6-level spatial hierarchy strip
+		mobileReadOnly := ShouldDefaultMobileReadOnly(mobile, st.ExpandedEdit)
+		effectiveReadOnly := st.ReadOnly || mobileReadOnly
+
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			if !st.Embedded {
 				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.TextColor(tok.Text))
@@ -271,10 +289,26 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 			wave1StatusBadge(tok, fmt.Sprintf("切片 %d · 玻片 %d · 槽位 %d", counts.SectionCount, counts.PhysicalSlideCount, counts.RackSlotCount), "neutral")
 			wave1StatusBadge(tok, fmt.Sprintf("一抗 %d 区 / 二抗 %d 区", counts.TotalPrimaryRegions, counts.TotalSecondaryRegions), "info")
 			ui.Spacer()
-			if !st.ReadOnly && st.Mode == "design" && st.OnSyncAlloc != nil {
+			if !effectiveReadOnly && st.Mode == "design" && st.OnSyncAlloc != nil {
 				wave1PillKey(tok, "sc04-sync-alloc:"+st.ID, "从样本矩阵同步", false, st.OnSyncAlloc)
 			}
+			wave1DetailsToggle(tok, "sc04-details:"+st.ID, st.ShowDetails, "配液明细", func() {
+				st.ShowDetails = !st.ShowDetails
+				bumpRev(st.Rev)
+			})
 		})
+
+		// SCI-005.4 / SCI-005.5 structured KPI strip (P1: reagent region counts, P2: physical hierarchy)
+		wave1ParamStrip(tok, mobile,
+			func() { wave1KPIItem(tok, "一抗区", fmt.Sprintf("%d 区", counts.TotalPrimaryRegions), true) },
+			func() { wave1KPIItem(tok, "二抗区", fmt.Sprintf("%d 区", counts.TotalSecondaryRegions), true) },
+			func() { wave1KPIItem(tok, "原始样本", fmt.Sprintf("%d", counts.OriginalSampleCount), false) },
+			func() { wave1KPIItem(tok, "玻片 / 槽位", fmt.Sprintf("%d / %d", counts.PhysicalSlideCount, counts.RackSlotCount), false) },
+		)
+
+		if mobile {
+			wave1MobilePreviewGateBar(tok, "sc04-mobile-edit:"+st.ID, st.ExpandedEdit, st.ToggleExpanded)
+		}
 
 		if density == "small" {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(float32(tok.Spacing8))).Children(func() {
@@ -314,12 +348,12 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 					host := localizedHostSpecies(panel.PrimaryHost)
 					lbl := fmt.Sprintf("%s (%s) · 一抗 %d / 二抗 %d", panel.Label, host, pCnt, sCnt)
 					wave1PillKey(tok, fmt.Sprintf("sc04-panel:%s:%d", st.ID, pIdx), lbl, false, func() {
-						if !st.ReadOnly && st.Mode == "design" {
+						if !effectiveReadOnly && st.Mode == "design" {
 							st.CyclePanelHost(pIdx)
 						}
 					})
 				}
-				if !st.ReadOnly && st.Mode == "design" {
+				if !effectiveReadOnly && st.Mode == "design" {
 					ui.Spacer()
 					wave1PillKey(tok, "sc04-add-slide:"+st.ID, "+ 样本玻片", false, st.AddSampleSlide)
 				}
@@ -423,12 +457,12 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 								if reg.Excluded {
 									wave1StatusBadge(tok, "异常排除", "danger")
 								}
-								if !st.ReadOnly && st.Mode == "design" {
+								if !effectiveReadOnly && st.Mode == "design" {
 									wave1PillKey(tok, fmt.Sprintf("sc04-rmode:%s:%d", st.ID, idx), modeTxt, reg.RegionMode == "shared", func() {
 										st.ToggleRegionMode(idx)
 									})
 								}
-								if !st.ReadOnly && st.Mode == "run" {
+								if !effectiveReadOnly && st.Mode == "run" {
 									stageLbl := st.RunStages[reg.SlotID]
 									if stageLbl == "" {
 										stageLbl = "待固定"
@@ -507,22 +541,22 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 			}
 		})
 
-		// Reagent scope summary strip
-		panelKeys := make([]string, 0, len(counts.SecondaryRegionsByPanel))
-		for k := range counts.SecondaryRegionsByPanel {
-			panelKeys = append(panelKeys, k)
-		}
-		sort.Strings(panelKeys)
-		if len(panelKeys) > 0 {
-			var parts []string
-			for _, pk := range panelKeys {
-				parts = append(parts, fmt.Sprintf("%s: 一抗 %d 区 / 二抗 %d 区", pk, counts.PrimaryRegionsByPanel[pk], counts.SecondaryRegionsByPanel[pk]))
+		// Reagent scope summary strip (P3 collapsible drawer, SCI-005.5)
+		if st.ShowDetails {
+			panelKeys := make([]string, 0, len(counts.SecondaryRegionsByPanel))
+			for k := range counts.SecondaryRegionsByPanel {
+				panelKeys = append(panelKeys, k)
 			}
-			ui.Text("配液区统计：" + strings.Join(parts, " · ")).Style(
-				s.FontSize(float32(tok.TextMeta)),
-				s.FontFeatures("tnum"),
-				s.TextColor(tok.TextMuted),
-			)
+			sort.Strings(panelKeys)
+			if len(panelKeys) > 0 {
+				var parts []string
+				for _, pk := range panelKeys {
+					parts = append(parts, fmt.Sprintf("%s: 一抗 %d 区 / 二抗 %d 区", pk, counts.PrimaryRegionsByPanel[pk], counts.SecondaryRegionsByPanel[pk]))
+				}
+				wave1AdvDrawer(tok, func() {
+					wave1P2Text(tok, "配液区统计："+strings.Join(parts, " · "))
+				})
+			}
 		}
 
 		// Diagnostics

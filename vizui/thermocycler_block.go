@@ -20,6 +20,7 @@ type ThermocyclerState struct {
 	ID             string
 	Model          asterdoc.ThermocyclerModel
 	ReadOnly       bool
+	ShowDetails    bool // SCI-005.5 P3 collapsible details drawer
 	Rev            *ui.Signal[uint64]
 	OnChange       func()
 	OnSwitchPreset func(preset string)
@@ -197,7 +198,24 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 				lidTone = "danger"
 			}
 			wave1StatusBadge(tok, fmt.Sprintf("热盖 %.0f°C", st.Model.LidTempC), lidTone)
+			wave1DetailsToggle(tok, "tc-details:"+st.ID, st.ShowDetails, "升降温明细", func() {
+				st.ShowDetails = !st.ShowDetails
+				bumpRev(rev)
+			})
 		})
+
+		// SCI-005.4 / SCI-005.5 structured KPI strip
+		wave1ParamStrip(tok, mobile,
+			func() { wave1KPIItem(tok, "总耗时", asterdoc.FormatCompactMin(eval.TotalSec/60.0), true) },
+			func() { wave1KPIItem(tok, "热盖温度", fmt.Sprintf("%.0f°C", st.Model.LidTempC), true) },
+			func() { wave1KPIItem(tok, "循环数", fmt.Sprintf("×%d", eval.TotalCycles), false) },
+			func() { wave1KPIItem(tok, "升降温", fmt.Sprintf("+%.0fs", eval.RampSec), false) },
+		)
+		if st.ShowDetails {
+			wave1AdvDrawer(tok, func() {
+				wave1P2Text(tok, fmt.Sprintf("升降温速率 %.1f °C/s · 恒温停留 %.0fs · 峰值温度 %.1f°C", st.Model.RampRateCPerSec, eval.TotalSec-eval.RampSec, eval.MaxStepTempC))
+			})
+		}
 
 		if !st.ReadOnly {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {

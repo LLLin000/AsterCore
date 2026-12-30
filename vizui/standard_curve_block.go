@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterUI/geo"
-	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -78,6 +77,7 @@ type StandardCurveBlockState struct {
 	ReplaceCompactBadge bool
 	CompactHeaderExtra  func()
 	CompactFooter       func()
+	ShowDetails         bool // SCI-005.5 P3 collapsible details drawer
 	Rev                 *ui.Signal[uint64]
 	OnModelChange       func(string)
 	OnTogglePoint       func(idx int)
@@ -509,25 +509,36 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 				}
 			})
 
-			// Stats strip
+			// SCI-005.4 / SCI-005.5 structured stats strip (P1: R² & accepted range, P2: RMSE & calibration span)
 			accepted := (st.HasAcceptedRange != nil && *st.HasAcceptedRange) || (st.HasAcceptedRange == nil && (st.LLOQ > 0 || st.ULOQ > 0))
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing12))).Children(func() {
-				ui.Text(fmt.Sprintf("R² = %.4f", st.R2)).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.FontWeight(s.Semibold), s.TextColor(tok.Text), s.SingleLine(true))
-				ui.Text(fmt.Sprintf("RMSE = %s", formatFloatCleanZero(st.RMSE))).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
-				if st.CalibrationMax > 0 {
-					covTxt := fmt.Sprintf("校准覆盖 %s–%s", formatFloatCleanZero(st.CalibrationMin), formatFloatCleanZero(st.CalibrationMax))
-					if st.Unit != "" {
-						covTxt += " " + st.Unit
-					}
-					ui.Text(covTxt).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+			rangeTxt := "未建立有效定量区间"
+			if accepted {
+				rangeTxt = fmt.Sprintf("%s–%s", formatFloatCleanZero(st.LLOQ), formatFloatCleanZero(st.ULOQ))
+				if st.Unit != "" {
+					rangeTxt += " " + st.Unit
 				}
-				if accepted {
-					rangeTxt := fmt.Sprintf("定量区间 %s–%s", formatFloatCleanZero(st.LLOQ), formatFloatCleanZero(st.ULOQ))
-					if st.Unit != "" {
-						rangeTxt += " " + st.Unit
+			}
+			covTxt := "—"
+			if st.CalibrationMax > 0 {
+				covTxt = fmt.Sprintf("%s–%s", formatFloatCleanZero(st.CalibrationMin), formatFloatCleanZero(st.CalibrationMax))
+				if st.Unit != "" {
+					covTxt += " " + st.Unit
+				}
+			}
+			wave1ParamStrip(tok, mobile,
+				func() { wave1KPIItem(tok, "拟合优度", fmt.Sprintf("R² = %.4f", st.R2), true) },
+				func() {
+					if accepted {
+						wave1KPIItem(tok, "定量范围", "定量区间 "+rangeTxt, true)
+					} else {
+						wave1KPIItem(tok, "定量范围", "未建立", true)
 					}
-					ui.Text(rangeTxt).ContentTransition(motion.NumericRoll()).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.FontWeight(s.Medium), s.TextColor(tok.InfoText), s.SingleLine(true))
-				} else {
+				},
+				func() { wave1KPIItem(tok, "误差", fmt.Sprintf("RMSE = %s", formatFloatCleanZero(st.RMSE)), false) },
+				func() { wave1KPIItem(tok, "校准覆盖", covTxt, false) },
+			)
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+				if !accepted {
 					wave1StatusBadge(tok, "未建立有效定量区间", "warning")
 				}
 				if st.AmbiguousFit {
@@ -538,7 +549,17 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 						wave1StatusBadge(tok, trimmed, "warning")
 					}
 				}
+				ui.Spacer()
+				wave1DetailsToggle(tok, "w2-std-details", st.ShowDetails, "拟合明细", func() {
+					st.ShowDetails = !st.ShowDetails
+					bumpRev(st.Rev)
+				})
 			})
+			if st.ShowDetails {
+				wave1AdvDrawer(tok, func() {
+					wave1P2Text(tok, fmt.Sprintf("R² = %.4f · RMSE = %s · 校准覆盖 %s", st.R2, formatFloatCleanZero(st.RMSE), covTxt))
+				})
+			}
 			hasSamples := len(st.CurveSamples) >= 2
 			resolvedRes, hasProvidedRes := ResolveStandardResiduals(st)
 			ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing4)*0.25), s.Background(tok.HairlineDivider))

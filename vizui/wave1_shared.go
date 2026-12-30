@@ -1043,3 +1043,78 @@ func wave1BenchSectionRow(tok tokens.Tokens, label string) {
 	})
 	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
 }
+
+// wave1DetailsToggle renders a calm P3 collapsible drawer toggle pill (SCI-005.5).
+func wave1DetailsToggle(tok tokens.Tokens, key string, expanded bool, label string, onToggle func()) {
+	if strings.TrimSpace(label) == "" {
+		label = "推算明细"
+	}
+	txt := "▸ " + label
+	if expanded {
+		txt = "▾ 收起" + label
+	}
+	wave1PillKey(tok, key, txt, expanded, onToggle)
+}
+
+// wave1MobilePreviewGateBar renders the canonical mobile read-only preview banner
+// and explicit full-screen/expanded edit toggle required by XC-2026-005 D-XC005-1.
+func wave1MobilePreviewGateBar(tok tokens.Tokens, key string, expanded bool, onToggle func()) {
+	if !expanded {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Wrap(true),
+			s.Align(s.Center),
+			s.Gap(float32(tok.Spacing8)),
+			s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+			s.Radius(float32(tok.ControlRadius)),
+			s.Background(tok.RecessedWell),
+			s.BorderWidth(1),
+			s.BorderColor(tok.BorderSubtle),
+		).Children(func() {
+			ui.Text("只读预览 · 单指上下滚动文档").Style(
+				s.FontSize(float32(tok.TextMeta)),
+				s.TextColor(tok.TextMuted),
+				s.Grow(1),
+				s.MinWidth(0),
+			)
+			wave1PillKey(tok, key, "打开全屏编辑", true, onToggle)
+		})
+		return
+	}
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Wrap(true),
+		s.Align(s.Center),
+		s.Gap(float32(tok.Spacing8)),
+		s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
+		s.Radius(float32(tok.ControlRadius)),
+		s.Background(tok.InfoBg),
+		s.BorderWidth(0),
+	).Children(func() {
+		ui.Text("已进入全屏/展开编辑模式").Style(
+			s.FontSize(float32(tok.TextMeta)),
+			s.FontWeight(s.Medium),
+			s.TextColor(tok.InfoText),
+			s.Grow(1),
+			s.MinWidth(0),
+		)
+		wave1PillKey(tok, key+":close", "收起预览", false, onToggle)
+	})
+}
+
+// wave1KPIItem renders a compact column-aligned KPI cell for wave1ParamStrip
+// separating P1 action values (bold ink) from P2 context labels (muted).
+func wave1KPIItem(tok tokens.Tokens, label, value string, p1 bool) {
+	ui.Column().Style(s.Gap(float32(tok.Spacing4)*0.5), s.MinWidth(0)).Children(func() {
+		ui.Text(label).Style(
+			s.FontSize(float32(tok.TextMeta)),
+			s.TextColor(tok.TextMuted),
+			s.SingleLine(true),
+		)
+		if p1 {
+			wave1P1Text(tok, value)
+		} else {
+			wave1P2Text(tok, value)
+		}
+	})
+}

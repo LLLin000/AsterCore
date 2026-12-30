@@ -28,6 +28,7 @@ type GroupCompareState struct {
 	ID             string
 	Model          asterdoc.GroupCompareModel
 	ReadOnly       bool
+	ShowDetails    bool // SCI-005.5 P3 collapsible details drawer
 	Rev            *ui.Signal[uint64]
 	UnblindActor   *ui.Signal[string]
 	UnblindReason  *ui.Signal[string]
@@ -145,7 +146,36 @@ func RenderGroupCompareContent(tok tokens.Tokens, st *GroupCompareState, mobile 
 				}
 				wave1StatusBadge(tok, fmt.Sprintf("独立单位 n=%d (原始 %d 测点)", cmp.TotalBiologicalUnits, cmp.TotalRawMeasurements), "neutral")
 			}
+			ui.Spacer()
+			wave1DetailsToggle(tok, "gc-details:"+st.ID, st.ShowDetails, "统计明细", func() {
+				st.ShowDetails = !st.ShowDetails
+				bumpRev(rev)
+			})
 		})
+
+		// SCI-005.4 / SCI-005.5 structured summary strip
+		pStripVal := "—"
+		nStripVal := fmt.Sprintf("%d 行", len(st.Model.Rows))
+		if eval.Comparison != nil {
+			nStripVal = fmt.Sprintf("n=%d", eval.Comparison.TotalBiologicalUnits)
+			if eval.Comparison.Estimable && !math.IsNaN(eval.Comparison.PValue) {
+				pStripVal = fmt.Sprintf("%.4f", eval.Comparison.PValue)
+			}
+		}
+		blindLabel := "已解盲"
+		if st.Model.Blinded {
+			blindLabel = "盲态遮罩"
+		}
+		wave1ParamStrip(tok, mobile,
+			func() { wave1KPIItem(tok, "独立单位", nStripVal, true) },
+			func() { wave1KPIItem(tok, "p 值", pStripVal, true) },
+			func() { wave1KPIItem(tok, "盲态", blindLabel, false) },
+		)
+		if st.ShowDetails && eval.DeltaDeltaCt != nil {
+			wave1AdvDrawer(tok, func() {
+				wave1P2Text(tok, fmt.Sprintf("检验尺度 %s · %s", eval.DeltaDeltaCt.TestScale, eval.DeltaDeltaCt.EfficiencyAssumption))
+			})
+		}
 
 		if !st.ReadOnly {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
@@ -226,64 +256,72 @@ func RenderGroupCompareContent(tok tokens.Tokens, st *GroupCompareState, mobile 
 		if len(st.Model.Rows) == 0 {
 			ui.Text("暂无实测数据行 — 请录入或导入 Ct / 分组测量结果").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 		} else {
-			ui.Column().Style(
-			s.Width(s.Fill),
-			s.Radius(float32(tok.ControlRadius)),
-			s.Background(tok.Canvas),
-			s.BorderWidth(1),
-			s.BorderColor(tok.BorderSubtle),
-			s.Padding(float32(tok.Spacing8)),
-			s.Gap(float32(tok.Spacing4)),
-		).Children(func() {
-			if eval.DeltaDeltaCt != nil {
-				dd := eval.DeltaDeltaCt
-				for idx, g := range dd.Groups {
-					if idx > 0 {
-						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
+			wave1BenchTable(tok, func() {
+				wave1BenchTableHeader(tok, []wave1BenchCol{
+					{Label: "分组 / 盲码", Grow: 2, Tier: "p1"},
+					{Label: "独立 n", Grow: 1, Tier: "p2"},
+					{Label: "核心统计", Grow: 2, End: true, Tier: "p1"},
+				})
+				if eval.DeltaDeltaCt != nil {
+					dd := eval.DeltaDeltaCt
+					for _, g := range dd.Groups {
+						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12))).Children(func() {
+							ui.Row().Style(s.Grow(2), s.MinWidth(0), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+								if st.Model.Blinded {
+									geo.StatusGlyph(tok, geo.StatusLocked, geo.WithStatusSize(12), geo.WithStatusLabel("盲态遮罩"))
+								}
+								wave1P1Text(tok, g.DisplayGroup)
+							})
+							ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
+								if g.UnitN > 0 {
+									perUnit := g.TechMeasureN / g.UnitN
+									if perUnit < 1 {
+										perUnit = 1
+									}
+									geo.DotMatrix(tok, g.UnitN, perUnit, geo.WithMaxClusters(6), geo.WithMaxPerCluster(4), geo.WithDotLabel(fmt.Sprintf("%d×%d", g.UnitN, perUnit)))
+								}
+								wave1P2Text(tok, fmt.Sprintf("n=%d (%d)", g.UnitN, g.TechMeasureN))
+							})
+							ui.Row().Style(s.Grow(2), s.MinWidth(0), s.Justify(s.End)).Children(func() {
+								wave1P1Text(tok, fmt.Sprintf("ΔCt %.2f · Fold %.2f× ± %.2f", g.MeanDeltaCt, g.MeanFoldChange, g.FoldChangeSD))
+							})
+						})
 					}
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing4), float32(tok.Spacing4))).Children(func() {
-						if st.Model.Blinded {
-							geo.StatusGlyph(tok, geo.StatusLocked, geo.WithStatusSize(12), geo.WithStatusLabel("盲态遮罩"))
-						}
-						ui.Text(g.DisplayGroup).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-						if g.UnitN > 0 {
-							perUnit := g.TechMeasureN / g.UnitN
-							if perUnit < 1 {
-								perUnit = 1
+				} else if eval.Comparison != nil {
+					for _, g := range eval.Comparison.Groups {
+						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12))).Children(func() {
+							ui.Row().Style(s.Grow(2), s.MinWidth(0), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+								if st.Model.Blinded {
+									geo.StatusGlyph(tok, geo.StatusLocked, geo.WithStatusSize(12), geo.WithStatusLabel("盲态遮罩"))
+								}
+								wave1P1Text(tok, g.DisplayGroup)
+							})
+							ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
+								if g.UnitN > 0 {
+									perUnit := g.MeasurementN / g.UnitN
+									if perUnit < 1 {
+										perUnit = 1
+									}
+									geo.DotMatrix(tok, g.UnitN, perUnit, geo.WithMaxClusters(6), geo.WithMaxPerCluster(4), geo.WithDotLabel(fmt.Sprintf("%d×%d", g.UnitN, perUnit)))
+								}
+								wave1P2Text(tok, fmt.Sprintf("n=%d (%d)", g.UnitN, g.MeasurementN))
+							})
+							unitSuf := ""
+							if u := strings.TrimSpace(st.Model.MetricUnit); u != "" {
+								unitSuf = " " + u
 							}
-							geo.DotMatrix(tok, g.UnitN, perUnit, geo.WithMaxClusters(6), geo.WithMaxPerCluster(4), geo.WithDotLabel(fmt.Sprintf("%d×%d", g.UnitN, perUnit)))
-						}
-						wave1StatusBadge(tok, fmt.Sprintf("独立 n=%d (复孔 %d)", g.UnitN, g.TechMeasureN), "neutral")
-						ui.Text(fmt.Sprintf("ΔCt %.2f · Fold %.2f× ± %.2f", g.MeanDeltaCt, g.MeanFoldChange, g.FoldChangeSD)).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.Accent))
-					})
-				}
-			} else if eval.Comparison != nil {
-				for idx, g := range eval.Comparison.Groups {
-					if idx > 0 {
-						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
+							ui.Row().Style(s.Grow(2), s.MinWidth(0), s.Justify(s.End)).Children(func() {
+								wave1P1Text(tok, fmt.Sprintf("%.3f ± %.3f%s", g.Mean, g.SD, unitSuf))
+								if st.ShowDetails {
+									wave1P2Text(tok, fmt.Sprintf("中位 %.3f%s", g.Median, unitSuf))
+								}
+							})
+						})
 					}
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing4), float32(tok.Spacing4))).Children(func() {
-						if st.Model.Blinded {
-							geo.StatusGlyph(tok, geo.StatusLocked, geo.WithStatusSize(12), geo.WithStatusLabel("盲态遮罩"))
-						}
-						ui.Text(g.DisplayGroup).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-						if g.UnitN > 0 {
-							perUnit := g.MeasurementN / g.UnitN
-							if perUnit < 1 {
-								perUnit = 1
-							}
-							geo.DotMatrix(tok, g.UnitN, perUnit, geo.WithMaxClusters(6), geo.WithMaxPerCluster(4), geo.WithDotLabel(fmt.Sprintf("%d×%d", g.UnitN, perUnit)))
-						}
-						wave1StatusBadge(tok, fmt.Sprintf("独立 n=%d (原始 %d)", g.UnitN, g.MeasurementN), "neutral")
-						unitSuf := ""
-						if u := strings.TrimSpace(st.Model.MetricUnit); u != "" {
-							unitSuf = " " + u
-						}
-						ui.Text(fmt.Sprintf("均值 %.3f ± %.3f%s (中位 %.3f%s)", g.Mean, g.SD, unitSuf, g.Median, unitSuf)).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.Text))
-					})
 				}
-			}
-		})
+			})
 		}
 	})
 }

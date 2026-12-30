@@ -13,11 +13,12 @@ import (
 
 // WorkflowDAGState drives SC-18 fork/join DAG inspection, node progression, and cycle guards.
 type WorkflowDAGState struct {
-	ID       string
-	Model    asterdoc.WorkflowDAGModel
-	ReadOnly bool
-	Rev      *ui.Signal[uint64]
-	OnChange func()
+	ID          string
+	Model       asterdoc.WorkflowDAGModel
+	ReadOnly    bool
+	ShowDetails bool // SCI-005.5 P3 collapsible details drawer
+	Rev         *ui.Signal[uint64]
+	OnChange    func()
 }
 
 func (st *WorkflowDAGState) ensureRev() *ui.Signal[uint64] {
@@ -123,7 +124,23 @@ func RenderWorkflowDAGContent(tok tokens.Tokens, st *WorkflowDAGState, mobile bo
 			} else {
 				wave1StatusBadge(tok, "拓扑无环 ✓", "success")
 			}
+			ui.Spacer()
+			wave1DetailsToggle(tok, "dag-details:"+st.ID, st.ShowDetails, "执行顺序", func() {
+				st.ShowDetails = !st.ShowDetails
+				bumpRev(rev)
+			})
 		})
+
+		// SCI-005.4 / SCI-005.5 structured KPI strip
+		cycleState := "无环"
+		if eval.HasCycle {
+			cycleState = "含环阻断"
+		}
+		wave1ParamStrip(tok, mobile,
+			func() { wave1KPIItem(tok, "关键路径", fmt.Sprintf("%.0f min", eval.CriticalPathMin), true) },
+			func() { wave1KPIItem(tok, "节点 / 分支", fmt.Sprintf("%d / %d", len(st.Model.Nodes), eval.BranchCount), false) },
+			func() { wave1KPIItem(tok, "拓扑校验", cycleState, false) },
+		)
 
 		nodeByID := map[string]asterdoc.DAGNode{}
 		for _, n := range st.Model.Nodes {
@@ -136,12 +153,14 @@ func RenderWorkflowDAGContent(tok tokens.Tokens, st *WorkflowDAGState, mobile bo
 			return "未知节点"
 		}
 
-		if !eval.HasCycle && len(eval.TopoOrder) > 0 {
+		if st.ShowDetails && !eval.HasCycle && len(eval.TopoOrder) > 0 {
 			orderedTitles := make([]string, 0, len(eval.TopoOrder))
 			for _, nid := range eval.TopoOrder {
 				orderedTitles = append(orderedTitles, nodeTitle(nid))
 			}
-			ui.Text("执行顺序：" + strings.Join(orderedTitles, " → ")).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+			wave1AdvDrawer(tok, func() {
+				wave1P2Text(tok, "执行顺序："+strings.Join(orderedTitles, " → "))
+			})
 		}
 
 		if len(st.Model.Nodes) > 0 {
@@ -181,22 +200,16 @@ func RenderWorkflowDAGContent(tok tokens.Tokens, st *WorkflowDAGState, mobile bo
 			geo.StepRail(tok, railNodes, geo.WithStepAxis(geo.AxisHorizontal), geo.WithSignalDoneNodes(), geo.WithStepRailLabel("流程拓扑进度"))
 		}
 
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Radius(float32(tok.ControlRadius)),
-			s.Background(tok.Canvas),
-			s.BorderWidth(1),
-			s.BorderColor(tok.BorderSubtle),
-			s.Padding(float32(tok.Spacing8)),
-			s.Gap(float32(tok.Spacing4)),
-		).Children(func() {
+		wave1BenchTable(tok, func() {
+			wave1BenchTableHeader(tok, []wave1BenchCol{
+				{Label: "节点 / 类型", Grow: 2, Tier: "p1"},
+				{Label: "耗时 / 状态", Grow: 2, End: true, Tier: "p2"},
+			})
 			for idx := range st.Model.Nodes {
 				nodeIdx := idx
 				n := st.Model.Nodes[nodeIdx]
-				if idx > 0 {
-					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
-				}
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing4), float32(tok.Spacing4))).Children(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12))).Children(func() {
 					kindTone := "neutral"
 					switch n.NodeKind {
 					case "fork":
@@ -205,18 +218,19 @@ func RenderWorkflowDAGContent(tok tokens.Tokens, st *WorkflowDAGState, mobile bo
 						kindTone = "success"
 					}
 					wave1StatusBadge(tok, localizedDAGNodeKind(n.NodeKind), kindTone)
-					ui.Text(n.Title).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Medium), s.TextColor(tok.Text))
+					wave1P1Text(tok, n.Title)
 					if n.BranchID != "" && n.BranchID != "main" {
 						wave1StatusBadge(tok, n.BranchID, "neutral")
 					}
-					if len(n.ParentIDs) > 0 {
+					if st.ShowDetails && len(n.ParentIDs) > 0 {
 						pTitles := make([]string, 0, len(n.ParentIDs))
 						for _, pid := range n.ParentIDs {
 							pTitles = append(pTitles, nodeTitle(pid))
 						}
-						ui.Text("前置：" + strings.Join(pTitles, "、")).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+						wave1P2Text(tok, "前置："+strings.Join(pTitles, "、"))
 					}
-					ui.Text(fmt.Sprintf("%.0f min", n.DurationMin)).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
+					ui.Spacer()
+					wave1P2Text(tok, fmt.Sprintf("%.0f min", n.DurationMin))
 					stLabel, stTone := localizedDAGNodeStatus(n.Status)
 					wave1StatusBadge(tok, stLabel, stTone)
 					if !st.ReadOnly && !eval.HasCycle {

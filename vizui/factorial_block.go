@@ -13,11 +13,27 @@ import (
 
 // FactorialMatrixState drives SC-08 factorial combination planning, biological n edits, and randomization.
 type FactorialMatrixState struct {
-	ID       string
-	Model    asterdoc.FactorialMatrixModel
-	ReadOnly bool
-	Rev      *ui.Signal[uint64]
-	OnChange func()
+	ID          string
+	Model       asterdoc.FactorialMatrixModel
+	ReadOnly    bool
+	ShowDetails bool // SCI-005.5 P3 collapsible details drawer
+	Rev         *ui.Signal[uint64]
+	OnChange    func()
+}
+
+func localizedFactorialRole(role string) (string, string) {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "control":
+		return "对照组", "accent"
+	case "positive_control":
+		return "阳性对照", "accent"
+	case "negative_control":
+		return "阴性对照", "neutral"
+	case "blank":
+		return "空白对照", "neutral"
+	default:
+		return "处理组", "neutral"
+	}
 }
 
 func (st *FactorialMatrixState) ensureRev() *ui.Signal[uint64] {
@@ -77,10 +93,22 @@ func RenderFactorialMatrixContent(tok tokens.Tokens, st *FactorialMatrixState, m
 			if st.Model.DesignOnly {
 				wave1StatusBadge(tok, "纯设计参考", "neutral")
 			}
+			ui.Spacer()
+			wave1DetailsToggle(tok, "fac-details:"+st.ID, st.ShowDetails, "因子明细", func() {
+				st.ShowDetails = !st.ShowDetails
+				bumpRev(rev)
+			})
 		})
 
-		if len(st.Model.Factors) > 0 {
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+		// SCI-005.4 / SCI-005.5 structured KPI strip
+		wave1ParamStrip(tok, mobile,
+			func() { wave1KPIItem(tok, "生物学样本", fmt.Sprintf("n=%d", sum.TotalBiologicalUnits), true) },
+			func() { wave1KPIItem(tok, "复孔总槽", fmt.Sprintf("%d", sum.TotalTechnicalWells), true) },
+			func() { wave1KPIItem(tok, "因素 / 条件格", fmt.Sprintf("%d / %d", sum.FactorCount, sum.CellCount), false) },
+		)
+
+		if st.ShowDetails && len(st.Model.Factors) > 0 {
+			wave1AdvDrawer(tok, func() {
 				for _, f := range st.Model.Factors {
 					wave1StatusBadge(tok, fmt.Sprintf("%s: %s", f.Name, strings.Join(f.Levels, " / ")), "neutral")
 				}
@@ -117,29 +145,20 @@ func RenderFactorialMatrixContent(tok tokens.Tokens, st *FactorialMatrixState, m
 			})
 		}
 
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Radius(float32(tok.ControlRadius)),
-			s.Background(tok.Canvas),
-			s.BorderWidth(1),
-			s.BorderColor(tok.BorderSubtle),
-			s.Padding(float32(tok.Spacing8)),
-			s.Gap(float32(tok.Spacing4)),
-		).Children(func() {
+		wave1BenchTable(tok, func() {
+			wave1BenchTableHeader(tok, []wave1BenchCol{
+				{Label: "随机序 / 条件组", Grow: 2, Tier: "p1"},
+				{Label: "独立 n / 复孔", Grow: 2, Tier: "p2"},
+			})
 			for idx := range st.Model.Cells {
 				cellIdx := idx
 				c := st.Model.Cells[cellIdx]
-				if idx > 0 {
-					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
-				}
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing4), float32(tok.Spacing4))).Children(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12))).Children(func() {
 					ui.Text(fmt.Sprintf("#%d", c.RandomOrder)).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.FontWeight(s.Semibold), s.TextColor(tok.Accent))
-					ui.Text(c.GroupLabel).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Medium), s.TextColor(tok.Text))
-					roleTone := "neutral"
-					if c.Role == "control" {
-						roleTone = "accent"
-					}
-					wave1StatusBadge(tok, c.Role, roleTone)
+					wave1P1Text(tok, c.GroupLabel)
+					roleLbl, roleTone := localizedFactorialRole(c.Role)
+					wave1StatusBadge(tok, roleLbl, roleTone)
 					if c.IndependentN > 0 {
 						dotRole := geo.DotTreatment
 						if c.Role == "control" {
@@ -154,18 +173,18 @@ func RenderFactorialMatrixContent(tok tokens.Tokens, st *FactorialMatrixState, m
 							geo.WithDotLabel(fmt.Sprintf("%d×%d", c.IndependentN, max(1, c.TechReplicates))),
 						)
 					}
-					wave1StatusBadge(tok, fmt.Sprintf("n=%d · rep×%d (%d 孔)", c.IndependentN, c.TechReplicates, c.IndependentN*c.TechReplicates), "neutral")
-					if c.BlockID != "" {
-						ui.Text(c.BlockID).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+					wave1P2Text(tok, fmt.Sprintf("n=%d · 复孔×%d (%d 孔)", c.IndependentN, c.TechReplicates, c.IndependentN*c.TechReplicates))
+					if st.ShowDetails && c.BlockID != "" {
+						wave1P2Text(tok, c.BlockID)
 					}
-					if !st.ReadOnly {
-						wave1PillKey(tok, fmt.Sprintf("fac-cell-n-minus:%s:%d", st.ID, cellIdx), fmt.Sprintf("%s n-1", c.ID), false, func() {
+					if !st.ReadOnly && c.Role != "blank" {
+						wave1PillKey(tok, fmt.Sprintf("fac-cell-n-minus:%s:%d", st.ID, cellIdx), "n-1", false, func() {
 							if st.Model.Cells[cellIdx].IndependentN > 1 {
 								st.Model.Cells[cellIdx].IndependentN--
 								st.touch(true)
 							}
 						})
-						wave1PillKey(tok, fmt.Sprintf("fac-cell-n-plus:%s:%d", st.ID, cellIdx), fmt.Sprintf("%s n+1", c.ID), false, func() {
+						wave1PillKey(tok, fmt.Sprintf("fac-cell-n-plus:%s:%d", st.ID, cellIdx), "n+1", false, func() {
 							st.Model.Cells[cellIdx].IndependentN++
 							st.touch(true)
 						})

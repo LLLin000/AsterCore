@@ -317,3 +317,16 @@ func (a *GestureArbiter) LastCancelReason() string {
 func (a *GestureArbiter) ShouldHandleWheel(mods ui.Modifiers) bool {
 	return mods&(ui.Ctrl|ui.Super) != 0
 }
+
+// ShouldDefaultMobileReadOnly enforces XC-2026-005 D-XC005-1:
+// on narrow mobile viewports (e.g. 402x874), inline spatial canvas/grid blocks
+// default to read-only preview so single-finger scroll passes to the document
+// until the user explicitly opens full-screen/expanded edit mode.
+func ShouldDefaultMobileReadOnly(mobile, expanded bool) bool {
+	return mobile && !expanded
+}
+
+// AllowsInlineCanvasDrag reports whether inline canvas/grid pointer capture is allowed.
+func (a *GestureArbiter) AllowsInlineCanvasDrag(mobile, expanded bool) bool {
+	return !ShouldDefaultMobileReadOnly(mobile, expanded)
+}

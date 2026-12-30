@@ -13,12 +13,13 @@ import (
 
 // QCGateState drives SC-20 troubleshooting If/Else QC gates and abort flags.
 type QCGateState struct {
-	ID       string
-	Model    asterdoc.QCGateModel
-	OpLabels map[string]string // optional map from dependent operation ID -> Chinese title
-	ReadOnly bool
-	Rev      *ui.Signal[uint64]
-	OnChange func()
+	ID          string
+	Model       asterdoc.QCGateModel
+	OpLabels    map[string]string // optional map from dependent operation ID -> Chinese title
+	ReadOnly    bool
+	ShowDetails bool // SCI-005.5 P3 collapsible details drawer
+	Rev         *ui.Signal[uint64]
+	OnChange    func()
 }
 
 // SetGateOutcome updates a gate rule's outcome safely (guarded by ReadOnly and valid enum values).
@@ -108,7 +109,18 @@ func RenderQCGateContent(tok tokens.Tokens, st *QCGateState, mobile bool) {
 					)
 				})
 			}
+			wave1DetailsToggle(tok, "qc-details:"+st.ID, st.ShowDetails, "分支说明", func() {
+				st.ShowDetails = !st.ShowDetails
+				bumpRev(rev)
+			})
 		})
+
+		// SCI-005.4 / SCI-005.5 structured KPI strip
+		wave1ParamStrip(tok, mobile,
+			func() { wave1KPIItem(tok, "已通过", fmt.Sprintf("%d/%d", eval.PassedCount, eval.TotalGates), true) },
+			func() { wave1KPIItem(tok, "未通过", fmt.Sprintf("%d", eval.FailedCount), false) },
+			func() { wave1KPIItem(tok, "待判定", fmt.Sprintf("%d", eval.PendingCount), false) },
+		)
 
 		if len(st.Model.Gates) > 0 {
 			nodes := make([]geo.StepRailNode, 0, len(st.Model.Gates))
@@ -156,24 +168,18 @@ func RenderQCGateContent(tok tokens.Tokens, st *QCGateState, mobile bool) {
 			wave1StatusBadge(tok, "止损终止："+eval.AbortedSummary, "danger")
 		}
 
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Radius(float32(tok.ControlRadius)),
-			s.Background(tok.Canvas),
-			s.BorderWidth(1),
-			s.BorderColor(tok.BorderSubtle),
-			s.Padding(float32(tok.Spacing8)),
-			s.Gap(float32(tok.Spacing8)),
-		).Children(func() {
+		wave1BenchTable(tok, func() {
+			wave1BenchTableHeader(tok, []wave1BenchCol{
+				{Label: "质控门控", Grow: 2, Tier: "p1"},
+				{Label: "判定 / 操作", Grow: 2, End: true, Tier: "p2"},
+			})
 			for idx := range st.Model.Gates {
 				gIdx := idx
 				g := st.Model.Gates[gIdx]
-				if idx > 0 {
-					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
-				}
-				ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
+				ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12))).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-						ui.Text(g.Label).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+						wave1P1Text(tok, g.Label)
 						outTone, outTxt := "neutral", "待判定"
 						switch g.Outcome {
 						case "pass":
@@ -200,6 +206,7 @@ func RenderQCGateContent(tok tokens.Tokens, st *QCGateState, mobile bool) {
 								wave1StatusBadge(tok, fmt.Sprintf("已绑定 %d 项下游操作", len(g.DependentOperationIDs)), "neutral")
 							}
 						}
+						ui.Spacer()
 						if !st.ReadOnly {
 							wave1PillKey(tok, fmt.Sprintf("qc-pass:%s:%s", st.ID, g.ID), "判定通过", g.Outcome == "pass", func() {
 								st.SetGateOutcome(gIdx, "pass")
@@ -209,11 +216,13 @@ func RenderQCGateContent(tok tokens.Tokens, st *QCGateState, mobile bool) {
 							})
 						}
 					})
-					ui.Text("判定条件："+g.Condition).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(float32(tok.Spacing12))).Children(func() {
-						ui.Text("通过 → "+g.PassAction).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.Success))
-						ui.Text("未通过 → "+g.FailAction).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.Danger))
-					})
+					wave1P2Text(tok, "判定条件："+g.Condition)
+					if st.ShowDetails {
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(float32(tok.Spacing12))).Children(func() {
+							ui.Text("通过 → "+g.PassAction).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.Success))
+							ui.Text("未通过 → "+g.FailAction).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.Danger))
+						})
+					}
 				})
 			}
 		})

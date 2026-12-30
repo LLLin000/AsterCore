@@ -34,6 +34,9 @@ type PlateDesignerState struct {
 	PendingDiff     *asterdoc.LayoutDiffPreview
 	pendingRes      *asterdoc.PlateLayoutPlateResult
 	ReadOnly        bool
+	ExpandedEdit    bool   // D-005F-3 (384-well compact toggle) & D-XC005-1 (mobile full-screen edit toggle)
+	ShowDetails     bool   // SCI-005.5 P3 collapsible details drawer
+	OnOpenExpanded  func() // Optional host callback to open full-screen/modal editor
 	Rev             *ui.Signal[uint64]
 	OnChange        func(wells []asterdoc.PlateWellState)
 
@@ -535,6 +538,84 @@ func (st *PlateDesignerState) ToggleAnomaly(coord string) {
 	bumpRev(st.Rev)
 }
 
+// IsCompact384 reports whether the plate is 384-well density or larger (D-005F-3).
+func (st *PlateDesignerState) IsCompact384() bool {
+	if st == nil {
+		return false
+	}
+	return st.Format >= 384 || st.Rows*st.Cols >= 384
+}
+
+// ToggleExpanded toggles between compact/read-only preview and expanded interactive edit mode.
+func (st *PlateDesignerState) ToggleExpanded() {
+	if st == nil {
+		return
+	}
+	if !st.ExpandedEdit && st.OnOpenExpanded != nil {
+		st.OnOpenExpanded()
+		return
+	}
+	if st.ExpandedEdit {
+		st.CancelDrag()
+	}
+	st.ExpandedEdit = !st.ExpandedEdit
+	bumpRev(st.Rev)
+}
+
+// buildCompactPlateSpec converts PlateDesignerState into a CompactPlateSpec for 384-well
+// thermal dot summary cards and mobile read-only previews (D-005F-3 / D-XC005-1).
+func (st *PlateDesignerState) buildCompactPlateSpec(tok tokens.Tokens) CompactPlateSpec {
+	wellGroup := make(map[string]string, len(st.Wells))
+	wellRole := make(map[string]string, len(st.Wells))
+	pinned := make(map[string]bool)
+	groupOrder := make([]string, 0, len(st.Groups))
+	groupLabels := make(map[string]string, len(st.Groups))
+	groupColors := make(map[string]s.Color, len(st.Groups))
+	for i, g := range st.Groups {
+		cIdx := g.ColorIdx
+		if cIdx == 0 && i > 0 {
+			cIdx = i
+		}
+		groupOrder = append(groupOrder, g.ID)
+		groupLabels[g.ID] = localizedPlateGroupLabel(g.ID, g.Name)
+		groupColors[g.ID] = wave1GroupSwatch(tok, g.Role, cIdx)
+	}
+	for coord, w := range st.Wells {
+		if w.GroupID != "" {
+			wellGroup[coord] = w.GroupID
+		}
+		if w.Role != "" {
+			wellRole[coord] = w.Role
+		}
+		if w.Pinned {
+			pinned[coord] = true
+		}
+	}
+	h := float32(156)
+	if st.IsCompact384() {
+		h = 168
+	}
+	return CompactPlateSpec{
+		Rows:          st.Rows,
+		Cols:          st.Cols,
+		WellGroup:     wellGroup,
+		WellRole:      wellRole,
+		Pinned:        pinned,
+		Excluded:      st.Anomalies,
+		GroupColors:   groupColors,
+		GroupOrder:    groupOrder,
+		GroupLabels:   groupLabels,
+		CompactHeight: h,
+	}
+}
+
+// RenderCanonicalPlate is the canonical single-entry renderer for plate blocks
+// in AsterCore/vizui (FS-2026-005F D-005F-1), supporting 6–384 wells, 384-well
+// compact thermal dot summary cards (D-005F-3), and mobile read-only previews (D-XC005-1).
+func RenderCanonicalPlate(tok tokens.Tokens, st *PlateDesignerState, mobile bool) ui.Element {
+	return RenderPlateDesigner(tok, st, mobile)
+}
+
 // RenderPlateDesigner renders the standalone SC-01 direct-manipulation plate editor.
 func RenderPlateDesigner(tok tokens.Tokens, st *PlateDesignerState, mobile bool) ui.Element {
 	if st == nil {
@@ -757,6 +838,9 @@ func renderPlateInner(tok tokens.Tokens, st *PlateDesignerState, mobile bool) {
 		if title == "" {
 			title = fmt.Sprintf("%d 孔板", st.Format)
 		}
+		mobileReadOnly := ShouldDefaultMobileReadOnly(mobile, st.ExpandedEdit)
+		compact384 := st.IsCompact384() && !st.ExpandedEdit
+		effectiveReadOnly := st.ReadOnly || mobileReadOnly
 
 		// Clean Scientific Editorial header (zero developer IDs or jargon)
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
@@ -774,7 +858,14 @@ func renderPlateInner(tok tokens.Tokens, st *PlateDesignerState, mobile bool) {
 				s.FontFeatures("tnum"),
 				s.TextColor(tok.TextMuted),
 			)
-			if !st.ReadOnly {
+			if st.IsCompact384() && !mobile {
+				toggleLbl := "展开精编 384 孔"
+				if st.ExpandedEdit {
+					toggleLbl = "收起微缩卡"
+				}
+				wave1PillKey(tok, "plate-384-expand:"+st.ID, toggleLbl, !st.ExpandedEdit, st.ToggleExpanded)
+			}
+			if !effectiveReadOnly && !compact384 {
 				wave1Pill(tok, "自动排布", st.PendingDiff != nil, func() {
 					var specs []asterdoc.PlateLayoutGroupSpec
 					for _, g := range st.Groups {
@@ -796,7 +887,47 @@ func renderPlateInner(tok tokens.Tokens, st *PlateDesignerState, mobile bool) {
 					wave1Pill(tok, "重做", false, func() { st.Redo() })
 				}
 			}
+			wave1DetailsToggle(tok, "plate-details:"+st.ID, st.ShowDetails, "统计明细", func() {
+				st.ShowDetails = !st.ShowDetails
+				bumpRev(st.Rev)
+			})
 		})
+
+		// SCI-005.4 / SCI-005.5: structured 3-tier summary strip
+		wave1ParamStrip(tok, mobile,
+			func() { wave1KPIItem(tok, "含样本孔", fmt.Sprintf("%d", counts.Seeded), true) },
+			func() { wave1KPIItem(tok, "已用总孔", fmt.Sprintf("%d/%d", counts.Occupied, st.Rows*st.Cols), true) },
+			func() { wave1KPIItem(tok, "空白对照", fmt.Sprintf("%d", counts.Blank), false) },
+			func() { wave1KPIItem(tok, "外圈 PBS", fmt.Sprintf("%d", counts.EdgePBS), false) },
+		)
+		if st.ShowDetails {
+			wave1AdvDrawer(tok, func() {
+				dirLbl := "按行 (12道排枪)"
+				if st.Direction == asterdoc.LayoutColMajor {
+					dirLbl = "按列 (8道排枪)"
+				}
+				wave1P2Text(tok, fmt.Sprintf("规格 %d×%d · 排布 %s · 已锁定 %d 孔 · 异常排除 %d 孔", st.Rows, st.Cols, dirLbl, pinned, len(st.Anomalies)))
+			})
+		}
+
+		// XC-2026-005 D-XC005-1: explicit mobile read-only preview gate
+		if mobile {
+			wave1MobilePreviewGateBar(tok, "plate-mobile-edit:"+st.ID, st.ExpandedEdit, st.ToggleExpanded)
+		}
+
+		// FS-2026-005F D-005F-3 (384-well compact thermal dot summary card) & D-XC005-1 (mobile read-only preview)
+		if compact384 || mobileReadOnly {
+			if compact384 {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+					wave1StatusBadge(tok, "384 孔微缩热色点阵预览", "info")
+					if st.IsCompact384() && mobile {
+						wave1PillKey(tok, "plate-384-expand-m:"+st.ID, "展开精编 384 孔", false, st.ToggleExpanded)
+					}
+				})
+			}
+			RenderCompactPlateCanvas(tok, st.buildCompactPlateSpec(tok))
+			return
+		}
 
 		// Interactive plate canvas: click well, drag box, Ctrl+click multi-select, clickable row/col headers
 		const padL, padT, padR, padB float32 = 28, 22, 8, 8

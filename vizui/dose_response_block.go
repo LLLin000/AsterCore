@@ -199,6 +199,7 @@ type DoseResponseBlockState struct {
 	ReplaceCompactBadge bool
 	CompactHeaderExtra  func()
 	CompactFooter       func()
+	ShowDetails         bool // SCI-005.5 P3 collapsible details drawer
 	Rev                 *ui.Signal[uint64]
 	OnToggleMode        func(string)
 }
@@ -517,22 +518,30 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 				}
 			})
 
-			// Prism 4PL parameter & quality strip (only rendered when supplied/flagged)
+			// SCI-005.4 / SCI-005.5 structured 4PL parameter & quality strip
 			if st.HasParams || st.ZPrime != nil || st.ExtrapolatedIC50 || st.IncompletePlateau || st.AmbiguousFit {
+				var cells []func()
+				if st.HasParams {
+					cells = append(cells,
+						func() { wave1KPIItem(tok, "斜率", fmt.Sprintf("HillSlope = %s", formatFloatCleanZero(st.HillSlope)), true) },
+						func() { wave1KPIItem(tok, "动态跨度", fmt.Sprintf("Top–Bottom = %s", formatFloatCleanZero(st.Top-st.Bottom)), false) },
+					)
+				}
+				if st.ZPrime != nil {
+					zpTxt := fmt.Sprintf("Z' = %.3f", *st.ZPrime)
+					if gLbl := formatDoseEnumLabel(st.ZPrimeGrade); gLbl != "" {
+						zpTxt += " · " + gLbl
+					}
+					cells = append(cells, func() { wave1KPIItem(tok, "质控因子", zpTxt, true) })
+				}
+				if len(cells) > 0 {
+					wave1ParamStrip(tok, mobile, cells...)
+				}
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 					if st.HasParams {
-						ui.Text(fmt.Sprintf("HillSlope = %s", formatFloatCleanZero(st.HillSlope))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.SingleLine(true))
-						ui.Text(fmt.Sprintf("Top–Bottom = %s", formatFloatCleanZero(st.Top-st.Bottom))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
 						if icLbl := formatDoseEnumLabel(st.IC50Type); icLbl != "" {
-							ui.Text(icLbl).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted), s.SingleLine(true))
+							wave1P2Text(tok, icLbl)
 						}
-					}
-					if st.ZPrime != nil {
-						zpTxt := fmt.Sprintf("Z' = %.3f", *st.ZPrime)
-						if gLbl := formatDoseEnumLabel(st.ZPrimeGrade); gLbl != "" {
-							zpTxt += " · " + gLbl
-						}
-						ui.Text(zpTxt).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.FontWeight(s.Semibold), s.TextColor(tok.InfoText), s.SingleLine(true))
 					}
 					if st.ExtrapolatedIC50 {
 						wave1StatusBadge(tok, "外推 IC50", "warning")
@@ -543,7 +552,17 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 					if st.AmbiguousFit {
 						wave1StatusBadge(tok, "拟合存在歧义", "warning")
 					}
+					ui.Spacer()
+					wave1DetailsToggle(tok, "w2-dose-details", st.ShowDetails, "拟合诊断", func() {
+						st.ShowDetails = !st.ShowDetails
+						bumpRev(st.Rev)
+					})
 				})
+				if st.ShowDetails && st.HasParams {
+					wave1AdvDrawer(tok, func() {
+						wave1P2Text(tok, fmt.Sprintf("Bottom = %s · Top = %s · HillSlope = %s", formatFloatCleanZero(st.Bottom), formatFloatCleanZero(st.Top), formatFloatCleanZero(st.HillSlope)))
+					})
+				}
 			}
 
 			// Summary table with aligned columns and hairline dividers (horizontal scroll safe on narrow viewports)

@@ -23,6 +23,9 @@ type WBMembraneState struct {
 	SampleLaneCount int // linked gel sample lane count (<= 0 defaults to 4)
 	SelectedStrip   string
 	ReadOnly        bool
+	ExpandedEdit    bool   // XC-2026-005 D-XC005-1: mobile read-only preview default
+	ShowDetails     bool   // SCI-005.5 P3 collapsible details drawer
+	OnOpenExpanded  func() // Optional host full-screen editor callback
 	Rev             *ui.Signal[uint64]
 	OnChange        func()
 	OnAttachECL     func(stripID string)
@@ -109,6 +112,22 @@ func (st *WBMembraneState) touch(emit bool) {
 	}
 }
 
+func (st *WBMembraneState) ToggleExpanded() {
+	if st == nil {
+		return
+	}
+	if !st.ExpandedEdit && st.OnOpenExpanded != nil {
+		st.OnOpenExpanded()
+		return
+	}
+	if st.ExpandedEdit {
+		st.CancelDrag()
+	}
+	st.ExpandedEdit = !st.ExpandedEdit
+	bumpRev(st.cutListRev)
+	bumpRev(st.ensureRev())
+}
+
 // RenderWBMembraneBlock renders SC-30 wrapped in a surface card.
 func RenderWBMembraneBlock(tok tokens.Tokens, st *WBMembraneState, mobile bool) ui.Element {
 	if st == nil {
@@ -133,37 +152,66 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 		return
 	}
 	rev := st.ensureRev()
+
 	wave1Show(rev, func() {
+		effectiveReadOnly := st.ReadOnly || ShouldDefaultMobileReadOnly(mobile, st.ExpandedEdit)
 		issues := asterdoc.ValidateWBMembrane(st.Model)
 
-		ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4))).Children(func() {
-			title := st.Model.Title
-			if title == "" {
-				title = "Western Blot 裁膜与条带校准"
-			}
-			ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-			metaParts := []string{
-				"对数 kDa 标尺",
-				fmt.Sprintf("%d 刀裁切 → %d 条带", len(st.Model.CutLines), len(st.Model.Strips)),
-			}
-			if gelLbl := strings.TrimSpace(st.GelLabel); gelLbl != "" {
-				metaParts = append(metaParts, "来源凝胶 "+gelLbl)
-			}
-			if st.Model.CalibratedMaxKDa > st.Model.CalibratedMinKDa {
-				srcTxt := "规划校准"
-				if st.Model.CalibrationSource == "measured_marker_image" {
-					srcTxt = "实测 Marker"
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(float32(tok.Spacing4))).Children(func() {
+				title := st.Model.Title
+				if title == "" {
+					title = "Western Blot 裁膜与条带校准"
 				}
-				metaParts = append(metaParts, fmt.Sprintf("%s %.0f–%.0f kDa", srcTxt, st.Model.CalibratedMinKDa, st.Model.CalibratedMaxKDa))
-			}
-			ui.Text(strings.Join(metaParts, " · ")).ContentTransition(motion.NumericRoll()).Style(
-				s.FontSize(float32(tok.TextMeta)),
-				s.FontFeatures("tnum"),
-				s.TextColor(tok.TextMuted),
-			)
+				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+				metaParts := []string{
+					"对数 kDa 标尺",
+					fmt.Sprintf("%d 刀裁切 → %d 条带", len(st.Model.CutLines), len(st.Model.Strips)),
+				}
+				if gelLbl := strings.TrimSpace(st.GelLabel); gelLbl != "" {
+					metaParts = append(metaParts, "来源凝胶 "+gelLbl)
+				}
+				if st.Model.CalibratedMaxKDa > st.Model.CalibratedMinKDa {
+					srcTxt := "规划校准"
+					if st.Model.CalibrationSource == "measured_marker_image" {
+						srcTxt = "实测 Marker"
+					}
+					metaParts = append(metaParts, fmt.Sprintf("%s %.0f–%.0f kDa", srcTxt, st.Model.CalibratedMinKDa, st.Model.CalibratedMaxKDa))
+				}
+				ui.Text(strings.Join(metaParts, " · ")).ContentTransition(motion.NumericRoll()).Style(
+					s.FontSize(float32(tok.TextMeta)),
+					s.FontFeatures("tnum"),
+					s.TextColor(tok.TextMuted),
+				)
+			})
+			wave1DetailsToggle(tok, "wb-details:"+st.ID, st.ShowDetails, "条带明细", func() {
+				st.ShowDetails = !st.ShowDetails
+				bumpRev(rev)
+			})
 		})
 
-		if !st.ReadOnly {
+		// SCI-005.4 / SCI-005.5 structured summary strip
+		calRange := "未校准"
+		if st.Model.CalibratedMaxKDa > st.Model.CalibratedMinKDa {
+			calRange = fmt.Sprintf("%.0f–%.0f kDa", st.Model.CalibratedMinKDa, st.Model.CalibratedMaxKDa)
+		}
+		wave1ParamStrip(tok, mobile,
+			func() { wave1KPIItem(tok, "裁切方案", fmt.Sprintf("%d 刀 → %d 条带", len(st.Model.CutLines), len(st.Model.Strips)), true) },
+			func() { wave1KPIItem(tok, "样本泳道", fmt.Sprintf("%d 道", st.effectiveSampleLaneCount()), true) },
+			func() { wave1KPIItem(tok, "校准量程", calRange, false) },
+			func() { wave1KPIItem(tok, "目的蛋白", fmt.Sprintf("%d 个", len(st.Model.Targets)), false) },
+		)
+		if st.ShowDetails {
+			wave1AdvDrawer(tok, func() {
+				wave1P2Text(tok, fmt.Sprintf("安全边距阈值 %.0f kDa · 校准带 %d 条 · 目标蛋白 %d 个", WBCutMinMarginKDa, len(st.Model.MarkerBands), len(st.Model.Targets)))
+			})
+		}
+
+		if mobile {
+			wave1MobilePreviewGateBar(tok, "wb-mobile-edit:"+st.ID, st.ExpandedEdit, st.ToggleExpanded)
+		}
+
+		if !effectiveReadOnly {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 				wave1PillKey(tok, "wb-add-cut50:"+st.ID, "+ 新增 50 kDa 裁膜线", false, func() {
 					st.Model.CutLines = append(st.Model.CutLines, asterdoc.WBCutLine{
@@ -450,11 +498,13 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 
 			// Integrated cut-line calibration rail mounted directly inside the membrane panel.
 			// Keyed by st.cutListRev (sibling to wave1Show(rev)) so dragging never unmounts AxisHandle.
-			if !st.ReadOnly {
-				wave1Show(st.cutListRev, func() {
-					if len(st.Model.CutLines) == 0 {
-						return
-					}
+			wave1Show(st.cutListRev, func() {
+				if st.ReadOnly || ShouldDefaultMobileReadOnly(mobile, st.ExpandedEdit) {
+					return
+				}
+				if len(st.Model.CutLines) == 0 {
+					return
+				}
 					minCal := st.Model.CalibratedMinKDa
 					maxCal := st.Model.CalibratedMaxKDa
 					if minCal <= 0 || maxCal <= minCal {
@@ -529,12 +579,12 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 						}
 					})
 				})
-			}
 		})
 	}
 
 	renderStripInspector := func() {
 		wave1Show(rev, func() {
+			effectiveReadOnly := st.ReadOnly || ShouldDefaultMobileReadOnly(mobile, st.ExpandedEdit)
 			inspAttrs := []s.Attr{
 				s.Radius(float32(tok.PanelRadius)),
 				s.Background(tok.Elevated),
@@ -596,7 +646,7 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 								})
 							}
 							ui.Spacer()
-							if !st.ReadOnly {
+							if !effectiveReadOnly {
 								lbl := "启用洗脱重探"
 								if sSpec.StripReprobe {
 									lbl = "已启用重探 ✓"
@@ -606,7 +656,7 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 									st.touch(true)
 								})
 							}
-							if st.OnAttachECL != nil {
+							if !effectiveReadOnly && st.OnAttachECL != nil {
 								sid := sSpec.StripID
 								wave1PillKey(tok, fmt.Sprintf("wb-ecl:%s:%s", st.ID, sid), "挂载条带 ECL 图", false, func() {
 									st.SelectedStrip = sid

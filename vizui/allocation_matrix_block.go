@@ -24,6 +24,7 @@ type AllocationMatrixBlockState struct {
 	Model          asterdoc.AllocationMatrixModel
 	RunProgress    map[string]string // "sampleID::assayKey" -> "pending" | "sampled" | "completed"
 	SyncDiffNotice string
+	ShowDetails    bool // SCI-005.5 P3 collapsible details drawer
 	Rev            *ui.Signal[uint64]
 	OnChange    func()
 	OnSyncSlide func(asterdoc.AllocationMatrixModel)
@@ -83,7 +84,7 @@ func (st *AllocationMatrixBlockState) AddAssay(label string) {
 		return
 	}
 	if strings.TrimSpace(label) == "" {
-		label = fmt.Sprintf("Marker %d", len(st.Model.Assays)+1)
+		label = fmt.Sprintf("指标 %d", len(st.Model.Assays)+1)
 	}
 	key := asterdoc.NormalizeAssayKey(label)
 	for _, a := range st.Model.Assays {
@@ -268,7 +269,23 @@ func RenderAllocationMatrixContent(tok tokens.Tokens, st *AllocationMatrixBlockS
 					st.OnSyncSlide(st.Model)
 				})
 			}
+			wave1DetailsToggle(tok, "sc09-details:"+st.ID, st.ShowDetails, "对照与诊断", func() {
+				st.ShowDetails = !st.ShowDetails
+				bumpRev(st.Rev)
+			})
 		})
+
+		// SCI-005.4 / SCI-005.5 structured KPI strip
+		wave1ParamStrip(tok, mobile,
+			func() { wave1KPIItem(tok, "独立样本", fmt.Sprintf("n=%d", audit.IndependentSampleCount), true) },
+			func() { wave1KPIItem(tok, "检测单元", fmt.Sprintf("%d", audit.AssayUnitCount), true) },
+			func() { wave1KPIItem(tok, "独立阴性对照", fmt.Sprintf("%d", audit.ControlCount), false) },
+		)
+		if st.ShowDetails {
+			wave1AdvDrawer(tok, func() {
+				wave1P2Text(tok, fmt.Sprintf("共 %d 项检测指标 · 阴性对照严格隔离，不计入独立样本数 n", len(st.Model.Assays)))
+			})
+		}
 
 		if density == "small" {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(float32(tok.Spacing8))).Children(func() {
@@ -304,7 +321,7 @@ func RenderAllocationMatrixContent(tok tokens.Tokens, st *AllocationMatrixBlockS
 					wave1PillKey(tok, "sc09-del-sample:"+st.ID, "- 样本", false, st.RemoveLastSample)
 				}
 				wave1PillKey(tok, "sc09-add-assay:"+st.ID, "+ 指标", false, func() {
-					st.AddAssay(fmt.Sprintf("Target %d", len(st.Model.Assays)+1))
+					st.AddAssay(fmt.Sprintf("指标 %d", len(st.Model.Assays)+1))
 				})
 			})
 		}

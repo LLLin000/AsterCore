@@ -26,6 +26,14 @@ func TestWave4Components_GelWBThermocyclerMasterMixAndBrowser(t *testing.T) {
 		tt := ui.NewTesterWith(func() { RenderGelLanesBlock(tok, st, sz.mobile) }, sz.w, sz.h, ui.TesterOptions{})
 		tt.Frame()
 		assertHas(t, tt, "SDS-PAGE", "kDa", "Ladder")
+		if sz.mobile {
+			// XC-2026-005 D-XC005-1: mobile inline canvas defaults to read-only preview until expanded.
+			assertHas(t, tt, "打开全屏编辑")
+			if err := tt.Click("打开全屏编辑"); err != nil {
+				t.Fatalf("%s click 打开全屏编辑: %v", sz.name, err)
+			}
+			tt.Frame()
+		}
 		if err := tt.Click("核酸琼脂糖 (bp)"); err != nil {
 			t.Fatalf("%s click agarose: %v", sz.name, err)
 		}

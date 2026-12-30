@@ -19,6 +19,9 @@ type GelLanesState struct {
 	Model            asterdoc.GelLanesModel
 	SelectedLane     int
 	ReadOnly         bool
+	ExpandedEdit     bool   // XC-2026-005 D-XC005-1: mobile read-only preview default
+	ShowDetails      bool   // SCI-005.5 P3 collapsible details drawer
+	OnOpenExpanded   func() // Optional host full-screen editor callback
 	Rev              *ui.Signal[uint64]
 	OnChange         func()
 	OnSwitchKind     func(kind string)
@@ -107,6 +110,18 @@ func (st *GelLanesState) touch(emit bool) {
 	}
 }
 
+func (st *GelLanesState) ToggleExpanded() {
+	if st == nil {
+		return
+	}
+	if !st.ExpandedEdit && st.OnOpenExpanded != nil {
+		st.OnOpenExpanded()
+		return
+	}
+	st.ExpandedEdit = !st.ExpandedEdit
+	bumpRev(st.ensureRev())
+}
+
 // RenderGelLanesBlock renders the SC-05 electrophoresis gel planner inside a standard surface container.
 func RenderGelLanesBlock(tok tokens.Tokens, st *GelLanesState, mobile bool) ui.Element {
 	if st == nil {
@@ -134,6 +149,8 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 	wave1Show(rev, func() {
 		issues := asterdoc.ValidateGelLanes(st.Model)
 		blkIssue, isBlocked := asterdoc.HasBlockingGelLanesIssue(issues)
+		mobileReadOnly := ShouldDefaultMobileReadOnly(mobile, st.ExpandedEdit)
+		effectiveReadOnly := st.ReadOnly || mobileReadOnly
 
 		// Header row: title + gel system + strict unit badge
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
@@ -149,10 +166,32 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 			wave1StatusBadge(tok, fmt.Sprintf("%s %.1f%%", kindLbl, st.Model.GelPercent), "info")
 			wave1StatusBadge(tok, fmt.Sprintf("标尺 %s (非物理距离 mm)", st.Model.AxisUnit), "neutral")
 			wave1StatusBadge(tok, fmt.Sprintf("%d 孔梳 · 上限 %.0f µL/孔", st.Model.CombSlots, st.Model.MaxWellVolUL), "neutral")
+			ui.Spacer()
+			wave1DetailsToggle(tok, "gel-details:"+st.ID, st.ShowDetails, "标尺明细", func() {
+				st.ShowDetails = !st.ShowDetails
+				bumpRev(rev)
+			})
 		})
 
+		// SCI-005.4 / SCI-005.5 structured parameter strip
+		wave1ParamStrip(tok, mobile,
+			func() { wave1KPIItem(tok, "孔容上限", fmt.Sprintf("%.0f µL", st.Model.MaxWellVolUL), true) },
+			func() { wave1KPIItem(tok, "泳道数", fmt.Sprintf("%d / %d", len(st.Model.Lanes), st.Model.CombSlots), true) },
+			func() { wave1KPIItem(tok, "胶浓度", fmt.Sprintf("%.1f%%", st.Model.GelPercent), false) },
+			func() { wave1KPIItem(tok, "迁移标尺", st.Model.AxisUnit, false) },
+		)
+		if st.ShowDetails {
+			wave1AdvDrawer(tok, func() {
+				wave1P2Text(tok, fmt.Sprintf("Marker 预设：%s · %d 条校准带（严禁混用物理 mm/cm 刻度）", firstNonEmptyViz(st.Model.MarkerName, "默认标准"), len(st.Model.LadderMarks)))
+			})
+		}
+
+		if mobile {
+			wave1MobilePreviewGateBar(tok, "gel-mobile-edit:"+st.ID, st.ExpandedEdit, st.ToggleExpanded)
+		}
+
 		// Mode switcher segmented track (protein kDa vs nucleic acid bp) + quick actions when editable
-		if !st.ReadOnly {
+		if !effectiveReadOnly {
 			activeKind := "sds_page"
 			if st.Model.GelKind == "agarose" {
 				activeKind = "agarose"
@@ -405,12 +444,14 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 					}
 				}
 			})
-			cassetteBox.OnPointer(func(ev ui.PointerEvent) {
-				r := st.lastCassetteRect
-				// OnPointer delivers element-local coordinates (0..W, 0..H).
-				localRect := ui.Rect{X: 0, Y: 0, W: r.W, H: r.H}
-				st.HandleCanvasPointer(ev, localRect)
-			})
+			if !mobileReadOnly {
+				cassetteBox.OnPointer(func(ev ui.PointerEvent) {
+					r := st.lastCassetteRect
+					// OnPointer delivers element-local coordinates (0..W, 0..H).
+					localRect := ui.Rect{X: 0, Y: 0, W: r.W, H: r.H}
+					st.HandleCanvasPointer(ev, localRect)
+				})
+			}
 		}
 
 		renderLaneList := func() {
@@ -498,7 +539,7 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 								)
 							}
 							ui.Spacer()
-							if !st.ReadOnly {
+							if !effectiveReadOnly {
 								wave1PillKey(tok, fmt.Sprintf("gel-vol-dec:%s:%d", st.ID, i), "-5 µL", false, func() {
 									if st.Model.Lanes[i].LoadVolUL >= 5 {
 										st.Model.Lanes[i].LoadVolUL -= 5
