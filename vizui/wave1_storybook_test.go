@@ -105,7 +105,7 @@ func TestWave1Production_NoDevJargon_And_LiveCoreMath(t *testing.T) {
 	tt.Frame()
 
 	// Must display Design waiting state before cell count is entered
-	if !tt.HasText("待实测计数") || !tt.HasText("132,000") || !tt.HasText("2.640 mL") {
+	if !tt.HasText("待实测计数") || !tt.HasText("132,000") || !tt.HasText("2.64 mL") {
 		t.Fatalf("expected live Design waiting state & totals, got %v", tt.Texts())
 	}
 	if tt.HasText("132.0 µL 细胞悬液") {
@@ -123,7 +123,7 @@ func TestWave1Production_NoDevJargon_And_LiveCoreMath(t *testing.T) {
 	// Enter live cell count -> updates through scimath.CountCells & scimath.ComputeCellSeeding
 	seedSt.SetSquareCounts([]int{50, 50, 50, 50}, []int{2, 2, 2, 2}, 2)
 	tt.Frame()
-	if !tt.HasText("可执行") || !tt.HasText("132.0 µL 细胞悬液") || !tt.HasText("2.508 mL 培养基") || !tt.HasText("297.0 µL") || !tt.HasText("2.673 mL") || !tt.HasText("2.970 mL") {
+	if !tt.HasText("可执行") || !tt.HasText("132 µL 细胞悬液") || !tt.HasText("2.51 mL 培养基") || !tt.HasText("297 µL") || !tt.HasText("2.67 mL") || !tt.HasText("2.97 mL") {
 		t.Fatalf("expected live computed Ready seeding & ratio values, got %v", tt.Texts())
 	}
 }
@@ -195,7 +195,7 @@ func TestWave1Production_ParametricNonGolden_DirectPlate_And_Browser(t *testing.
 		buildProductionWave1ManuscriptFixture(tok, "Parametric non-Golden validation", groups, plate, seedSt, ratioSt, 1120)
 	}, 1120, 1280, ui.TesterOptions{})
 	ttParam.Frame()
-	if !ttParam.HasText("99,000") || !ttParam.HasText("66.0 µL 细胞悬液") || !ttParam.HasText("1.914 mL 培养基") || !ttParam.HasText("46.2 µL") || !ttParam.HasText("2.310 mL") {
+	if !ttParam.HasText("99,000") || !ttParam.HasText("66 µL 细胞悬液") || !ttParam.HasText("1.91 mL 培养基") || !ttParam.HasText("46.2 µL") || !ttParam.HasText("2.31 mL") {
 		t.Fatalf("non-Golden parametric values mismatch: %v", ttParam.Texts())
 	}
 
@@ -318,7 +318,7 @@ func TestWave1Step21_SharedPrimitives_Binding_Density_And_StrictValidation(t *te
 		t.Fatalf("click Plate B selector: %v", err)
 	}
 	ttBind.Frame()
-	if !ttBind.HasText("66.0 µL") || !ttBind.HasText("660.0 µL") {
+	if !ttBind.HasText("66 µL") || !ttBind.HasText("660 µL") {
 		t.Fatalf("expected Plate B 6-well volumes (66.0 uL / 660.0 uL), got %v", ttBind.Texts())
 	}
 
@@ -337,7 +337,7 @@ func TestWave1Step21_SharedPrimitives_Binding_Density_And_StrictValidation(t *te
 	ratioSt.Density = "micro"
 	bumpRev(ratioSt.Rev)
 	ttBind.Frame()
-	if !ttBind.HasText("33.0 µL + 297.0 µL = 330.0 µL") {
+	if !ttBind.HasText("33 µL + 297 µL = 330 µL") {
 		t.Fatalf("expected micro density 1-line equation for plate-a (3 wells), got %v", ttBind.Texts())
 	}
 
@@ -454,9 +454,9 @@ func TestWave1Step21_InputsRetainFocusAcrossClearAndType(t *testing.T) {
 	}, 900, 460, ui.TesterOptions{})
 	ttSeed.Frame()
 
-	dilLbl, ok := ttSeed.Find("稀释倍数")
+	dilLbl, ok := ttSeed.Find("稀释倍数 ×")
 	if !ok {
-		t.Fatalf("missing 稀释倍数 label")
+		t.Fatalf("missing 稀释倍数 × label")
 	}
 	var dilBox ui.Rect
 	for _, info := range ttSeed.AccessAll() {
@@ -486,7 +486,7 @@ func TestWave1Step21_InputsRetainFocusAcrossClearAndType(t *testing.T) {
 		t.Fatalf("expected DilutionFactor=2 after typing with preserved focus, got %v (texts=%v)",
 			seedSt.CountInput.DilutionFactor, ttSeed.Texts())
 	}
-	if !ttSeed.HasText("66.0 µL 细胞悬液") {
+	if !ttSeed.HasText("66 µL 细胞悬液") {
 		t.Fatalf("expected live seeding output 66.0 uL after typing 2, got %v", ttSeed.Texts())
 	}
 
@@ -531,7 +531,7 @@ func TestWave1Step21_InputsRetainFocusAcrossClearAndType(t *testing.T) {
 	if ratioSt.Input.RatioDenom != 50 {
 		t.Fatalf("expected RatioDenom=50 after clearing and typing, got %v", ratioSt.Input.RatioDenom)
 	}
-	if !ttRatio.HasText("46.2 µL") || !ttRatio.HasText("2.264 mL") {
+	if !ttRatio.HasText("46.2 µL") || !ttRatio.HasText("2.26 mL") {
 		t.Fatalf("expected 46.2 uL / 2.264 mL for 1:50, got %v", ttRatio.Texts())
 	}
 
@@ -603,7 +603,7 @@ func TestWave1Step21_InputsRetainFocusAcrossClearAndType(t *testing.T) {
 	if len(lastExplicit) != 3 || lastExplicit[0] != "B2" || lastExplicit[1] != "B3" || lastExplicit[2] != "C4" || expCalls == 0 {
 		t.Fatalf("expected ExplicitWells=[B2 B3 C4] via OnChange, got %v (calls=%d)", lastExplicit, expCalls)
 	}
-	if !ttExp.HasText("33.0 µL") || !ttExp.HasText("330.0 µL") {
+	if !ttExp.HasText("33 µL") || !ttExp.HasText("330 µL") {
 		t.Fatalf("expected 3-well explicit calculation 33.0 uL / 330.0 uL, got %v", ttExp.Texts())
 	}
 }

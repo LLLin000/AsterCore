@@ -97,7 +97,10 @@ func predict4PL(bottom, top, ec50, hill, x float64) float64 {
 		if hill > 0 {
 			return top
 		}
-		return math.NaN()
+		if hill < 0 {
+			return bottom
+		}
+		return (bottom + top) * 0.5
 	}
 	return bottom + (top-bottom)/(1+math.Pow(x/ec50, hill))
 }
@@ -150,10 +153,10 @@ func fit4PLInternal(xs, ys []float64) (plParams, bool, string) {
 		}
 	}
 	p := []float64{minY, maxY, math.Log(med), 1}
-	if hiY < loY { // decreasing: Top=maxY asymptote at low x
-		p[0], p[1] = minY, maxY
-	} else { // increasing: low-x asymptote (Top param) is minY, Bottom is maxY
-		p[0], p[1] = maxY, minY
+	if hiY < loY { // decreasing: Top=maxY asymptote at low x (hill > 0)
+		p[0], p[1], p[3] = minY, maxY, 1
+	} else { // increasing: Bottom=minY asymptote at low x, Top=maxY at high x (hill < 0)
+		p[0], p[1], p[3] = minY, maxY, -1
 	}
 	p, ok := lm4PL(p, xs, ys)
 	if !ok {

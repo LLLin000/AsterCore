@@ -111,9 +111,6 @@ func ShiftEventDay(m *ScheduleCalendarModel, eventID string, deltaDays int) ([]s
 		cur := queue[0]
 		queue = queue[1:]
 		m.Events[cur].DayOffset += deltaDays
-		if m.Events[cur].DayOffset < 0 {
-			m.Events[cur].DayOffset = 0
-		}
 		if m.Events[cur].Status == "" || m.Events[cur].Status == "planned" {
 			m.Events[cur].Status = "shifted"
 		}

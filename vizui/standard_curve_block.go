@@ -477,7 +477,7 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 				if st.ConvergenceErr != "" {
 					msg += " · " + st.ConvergenceErr
 				}
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.DangerBg), s.BorderWidth(0)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.RecessedWell), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle)).Children(func() {
 					ui.Text(msg).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.DangerText))
 				})
 			}
@@ -600,7 +600,21 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 						}
 					}
 					var lloqLabelEnd float32 = -1
-					if st.LLOQ > minX && st.LLOQ < maxX {
+					lloqPlotX := st.LLOQ
+					uloqPlotX := st.ULOQ
+					if useLogX {
+						if lloqPlotX > 0 {
+							lloqPlotX = math.Log10(lloqPlotX)
+						} else {
+							lloqPlotX = math.NaN()
+						}
+						if uloqPlotX > 0 {
+							uloqPlotX = math.Log10(uloqPlotX)
+						} else {
+							uloqPlotX = math.NaN()
+						}
+					}
+					if !math.IsNaN(lloqPlotX) && lloqPlotX > minX && lloqPlotX < maxX {
 						xx := toX(st.LLOQ)
 						drawDashedSegment(p, xx, r.Y+padT, xx, r.Y+padT+ph, tok.Warning, 1.2)
 						ts := p.ShapeText("LLOQ", s.FontSize(float32(tok.TextMeta)), 0)
@@ -611,7 +625,7 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 						p.Text(ts, lblX, r.Y+padT+float32(tok.Spacing4)*0.5, tok.WarningText)
 						lloqLabelEnd = lblX + float32(ts.Width) + float32(tok.Spacing4)
 					}
-					if st.ULOQ > minX && st.ULOQ < maxX {
+					if !math.IsNaN(uloqPlotX) && uloqPlotX > minX && uloqPlotX < maxX {
 						xx := toX(st.ULOQ)
 						drawDashedSegment(p, xx, r.Y+padT, xx, r.Y+padT+ph, tok.Danger, 1.2)
 						ts := p.ShapeText("ULOQ", s.FontSize(float32(tok.TextMeta)), 0)
@@ -988,7 +1002,7 @@ func renderStandardCurveCompact(tok tokens.Tokens, st *StandardCurveBlockState, 
 					if st.ConvergenceErr != "" {
 						msg += " · " + st.ConvergenceErr
 					}
-					ui.Row().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.DangerBg), s.BorderWidth(0)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.RecessedWell), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle)).Children(func() {
 						ui.Text(msg).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.DangerText))
 					})
 				}

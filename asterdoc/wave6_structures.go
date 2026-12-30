@@ -58,6 +58,14 @@ func BlankMultilayerStackModel() MultilayerStackModel {
 func EvaluateMultilayerStack(m MultilayerStackModel) MultilayerStackEval {
 	ev := MultilayerStackEval{}
 	for _, l := range m.Layers {
+		if l.PlannedThicknessUM <= 0 {
+			ev.ExceedsConstraint = true
+			ev.WarningMessage = fmt.Sprintf("层 %q 计划厚度须大于 0 µm", l.Name)
+		}
+		if l.ActualThicknessUM < 0 {
+			ev.ExceedsConstraint = true
+			ev.WarningMessage = fmt.Sprintf("层 %q 实测厚度不能为负", l.Name)
+		}
 		ev.TotalThicknessUM += l.PlannedThicknessUM
 		if !l.IsSubstrate {
 			ev.FunctionalThicknessUM += l.PlannedThicknessUM
@@ -117,7 +125,7 @@ func ParseMultilayerStack(data map[string]any) (MultilayerStackModel, bool) {
 	for _, rm := range mapSlice(data["rows"]) {
 		if textValue(rm, "_meta") == "stack_config" {
 			out.StackMode = firstNonEmpty(textValue(rm, "stack_mode"), "coating")
-			if v, ok := numericValue(rm["max_functional_sum_um"]); ok && v > 0 {
+			if v, ok := numericValue(rm["max_functional_sum_um"]); ok && v >= 0 {
 				out.MaxFunctionalSumUM = v
 			}
 			continue
@@ -191,17 +199,21 @@ func BlankQuantCanvasModel() QuantCanvasModel {
 
 func EvaluateQuantCanvas(m QuantCanvasModel) QuantCanvasEval {
 	ev := QuantCanvasEval{}
+	var issues []string
 	for _, sh := range m.Shapes {
 		if sh.Confirmed {
 			ev.ConfirmedShapes++
 		}
 		if sh.XMM+sh.DiameterMM > m.CanvasWidthMM+1e-6 || sh.YMM+sh.DiameterMM > m.CanvasHeightMM+1e-6 || sh.XMM < 0 || sh.YMM < 0 {
 			ev.OutOfBounds = true
-			ev.BlockingIssue = fmt.Sprintf("几何对象 %s 超出 %.0f×%.0f %s 物理边界", sh.Label, m.CanvasWidthMM, m.CanvasHeightMM, m.Unit)
+			issues = append(issues, fmt.Sprintf("几何对象 %s 超出 %.0f×%.0f %s 物理边界", sh.Label, m.CanvasWidthMM, m.CanvasHeightMM, m.Unit))
 		}
 		if sh.MeasuredMM > 0 && (!m.PixelCalibrated || m.PxPerMM <= 0) {
-			ev.BlockingIssue = "未完成像素比例尺校定 (PxPerMM <= 0)，严禁输出虚假物理尺寸实测值"
+			issues = append(issues, "未完成像素比例尺校定，请先标定比例尺后再输出物理尺寸")
 		}
+	}
+	if len(issues) > 0 {
+		ev.BlockingIssue = strings.Join(issues, "；")
 	}
 	return ev
 }
@@ -291,6 +303,16 @@ func IsSchematicFigure(data map[string]any) bool {
 		return false
 	}
 	if textValue(data, "kind") != "" && textValue(data, "kind") != "figure" {
+		return false
+	}
+	if strings.EqualFold(textValue(data, "role"), "conceptual_schematic") {
+		return true
+	}
+	if nq, ok := data["non_quantitative"].(bool); ok && nq {
+		return true
+	}
+	// Never hijack a real photographic figure (with src/path) merely because its caption contains "Schematic".
+	if strings.TrimSpace(textValue(data, "src")) != "" || strings.TrimSpace(textValue(data, "path")) != "" {
 		return false
 	}
 	return strings.Contains(textValue(data, "caption"), "概念示意") || strings.Contains(textValue(data, "caption"), "Schematic")

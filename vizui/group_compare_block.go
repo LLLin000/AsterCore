@@ -244,8 +244,6 @@ func RenderGroupCompareContent(tok tokens.Tokens, st *GroupCompareState, mobile 
 					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing4), float32(tok.Spacing4))).Children(func() {
 						if st.Model.Blinded {
 							geo.StatusGlyph(tok, geo.StatusLocked, geo.WithStatusSize(12), geo.WithStatusLabel("盲态遮罩"))
-						} else {
-							geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(12), geo.WithStatusLabel("已解盲"))
 						}
 						ui.Text(g.DisplayGroup).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 						if g.UnitN > 0 {
@@ -255,7 +253,7 @@ func RenderGroupCompareContent(tok tokens.Tokens, st *GroupCompareState, mobile 
 							}
 							geo.DotMatrix(tok, g.UnitN, perUnit, geo.WithMaxClusters(6), geo.WithMaxPerCluster(4), geo.WithDotLabel(fmt.Sprintf("%d×%d", g.UnitN, perUnit)))
 						}
-						wave1StatusBadge(tok, fmt.Sprintf("Unit n=%d (复孔 %d)", g.UnitN, g.TechMeasureN), "neutral")
+						wave1StatusBadge(tok, fmt.Sprintf("独立 n=%d (复孔 %d)", g.UnitN, g.TechMeasureN), "neutral")
 						ui.Text(fmt.Sprintf("ΔCt %.2f · Fold %.2f× ± %.2f", g.MeanDeltaCt, g.MeanFoldChange, g.FoldChangeSD)).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.Accent))
 					})
 				}
@@ -267,8 +265,6 @@ func RenderGroupCompareContent(tok tokens.Tokens, st *GroupCompareState, mobile 
 					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing4), float32(tok.Spacing4))).Children(func() {
 						if st.Model.Blinded {
 							geo.StatusGlyph(tok, geo.StatusLocked, geo.WithStatusSize(12), geo.WithStatusLabel("盲态遮罩"))
-						} else {
-							geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(12), geo.WithStatusLabel("已解盲"))
 						}
 						ui.Text(g.DisplayGroup).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 						if g.UnitN > 0 {
@@ -278,8 +274,12 @@ func RenderGroupCompareContent(tok tokens.Tokens, st *GroupCompareState, mobile 
 							}
 							geo.DotMatrix(tok, g.UnitN, perUnit, geo.WithMaxClusters(6), geo.WithMaxPerCluster(4), geo.WithDotLabel(fmt.Sprintf("%d×%d", g.UnitN, perUnit)))
 						}
-						wave1StatusBadge(tok, fmt.Sprintf("Unit n=%d (原始 %d)", g.UnitN, g.MeasurementN), "neutral")
-						ui.Text(fmt.Sprintf("均值 %.3f ± %.3f (中位 %.3f)", g.Mean, g.SD, g.Median)).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.Accent))
+						wave1StatusBadge(tok, fmt.Sprintf("独立 n=%d (原始 %d)", g.UnitN, g.MeasurementN), "neutral")
+						unitSuf := ""
+						if u := strings.TrimSpace(st.Model.MetricUnit); u != "" {
+							unitSuf = " " + u
+						}
+						ui.Text(fmt.Sprintf("均值 %.3f ± %.3f%s (中位 %.3f%s)", g.Mean, g.SD, unitSuf, g.Median, unitSuf)).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.Text))
 					})
 				}
 			}

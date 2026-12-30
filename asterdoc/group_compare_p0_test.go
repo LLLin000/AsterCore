@@ -8,8 +8,8 @@ import (
 
 func TestGroupCompare_PairIDForwardedInDeltaDeltaCt(t *testing.T) {
 	rows := []GroupCompareInputRow{}
-	ctrlT := []float64{24.6, 25.0, 25.4, 24.8}
-	trtT := []float64{22.5, 22.9, 23.4, 22.8}
+	ctrlT := []float64{24.6, 25.0, 25.4, 24.8, 25.2}
+	trtT := []float64{22.5, 22.9, 23.4, 22.8, 23.4}
 	for i := range ctrlT {
 		pid := "PAIR-" + string(rune('1'+i))
 		rows = append(rows,
@@ -45,7 +45,7 @@ func TestGroupCompare_PairIDForwardedInDeltaDeltaCt(t *testing.T) {
 	if !ev.Valid || ev.Comparison == nil || !ev.Comparison.Estimable {
 		t.Fatalf("expected valid paired_t ddct_qpcr eval after PairID forwarding, got %+v", ev)
 	}
-	if ev.Comparison.TestKind != "paired_t" || ev.Comparison.DF1 != 3 || !ev.Comparison.Significant05 {
+	if ev.Comparison.TestKind != "paired_t" || ev.Comparison.DF1 != 4 || !ev.Comparison.Significant05 {
 		t.Fatalf("unexpected paired_t stats: %+v", ev.Comparison)
 	}
 

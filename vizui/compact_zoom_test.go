@@ -54,14 +54,14 @@ func TestSemanticZoom_AllFiveBlocks_CompactExpandFooterAndDebug(t *testing.T) {
 	// State B1: Hemocytometer reading -> 血球计数测算 + executable volumes
 	seedSt.SetSquareCounts([]int{75, 76, 74, 75}, nil, 2)
 	ttSeed.Frame()
-	assertHas(t, ttSeed, "血球计数测算", "可执行", "原细胞悬液", "培养基", "44.0 µL", "1.276 mL")
+	assertHas(t, ttSeed, "血球计数测算", "可执行", "原细胞悬液", "培养基", "44 µL", "1.28 mL")
 
 	// State B2: Direct concentration -> 直接录入 + executable volumes
 	directConc := 1e6
 	seedSt.SeedingInput.ActualStockCellsPerML = &directConc
 	bumpRev(seedSt.Rev)
 	ttSeed.Frame()
-	assertHas(t, ttSeed, "直接录入", "可执行", "66.0 µL", "1.254 mL")
+	assertHas(t, ttSeed, "直接录入", "可执行", "66 µL", "1.25 mL")
 
 	// DebugMode=true reveals SC-14 / blk-*
 	seedSt.DebugMode = true
@@ -81,7 +81,7 @@ func TestSemanticZoom_AllFiveBlocks_CompactExpandFooterAndDebug(t *testing.T) {
 	}
 	ttRatio := ui.NewTesterWith(func() { RenderRatioPrepBlock(tok, ratioSt, false) }, 900, 600, ui.TesterOptions{})
 	ttRatio.Frame()
-	assertHas(t, ttRatio, "工作液配制", "1:10", "132.0 µL", "1.188 mL", "1.320 mL", "确认配液方案")
+	assertHas(t, ttRatio, "工作液配制", "1:10", "132 µL", "1.19 mL", "1.32 mL", "确认配液方案")
 	if strings.Contains(strings.Join(ttRatio.Texts(), "\n"), "SC-11") {
 		t.Fatalf("RatioPrep DebugMode=false leaked SC-11")
 	}

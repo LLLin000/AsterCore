@@ -156,14 +156,14 @@ func TestMolarityForm_FourModesPurityDensityAndDraftGuard(t *testing.T) {
 	if st.Model.Mode != "molarity_from_mass" {
 		t.Fatalf("expected mode=molarity_from_mass, got %q", st.Model.Mode)
 	}
-	if err := tt.Click("体积"); err != nil {
+	if err := tt.Click("% w/v"); err != nil {
 		t.Fatalf("click percent_wv: %v", err)
 	}
 	tt.Frame()
 	if st.Model.Mode != "percent_wv" {
 		t.Fatalf("expected mode=percent_wv, got %q", st.Model.Mode)
 	}
-	if err := tt.Click("mg/mL"); err != nil {
+	if err := tt.Click("mg/mL→mM"); err != nil {
 		t.Fatalf("click mgml_to_mm: %v", err)
 	}
 	tt.Frame()
@@ -185,7 +185,7 @@ func TestMolarityForm_FourModesPurityDensityAndDraftGuard(t *testing.T) {
 	}
 
 	// Invalid MW keeps user draft without zeroing
-	_, mwField := findPairedTextField(t, tt, "MW", 1180)
+	_, mwField := findPairedTextField(t, tt, "MW g/mol", 1180)
 	prevMW := st.Model.MWGPerMol
 	clickFieldAndTypeChars(t, tt, mwField, "0")
 	if st.Model.MWGPerMol != prevMW || math.IsNaN(st.Model.MWGPerMol) {
@@ -207,7 +207,7 @@ func TestCentrifugeForm_ModePresetsOverLimitAndDraftGuard(t *testing.T) {
 	}
 	tt := ui.NewTesterWith(func() { RenderCentrifugeBlock(tok, st, false) }, 1180, 900, ui.TesterOptions{})
 	tt.Frame()
-	assertHas(t, tt, "×g→RPM", "RPM→×g", "半径mm", "上限RPM", "上限×g", "时长min", "温度°C", "安全")
+	assertHas(t, tt, "×g→RPM", "RPM→×g", "r_max mm", "上限RPM", "上限×g", "时长min", "温度°C", "安全")
 
 	// Switch to A-4-62 rotor (max 4000 RPM / 3220 ×g) while RCF=12000 -> exceeds ceiling!
 	if err := tt.Click("A-4-62 · 180mm"); err != nil {
@@ -229,7 +229,7 @@ func TestCentrifugeForm_ModePresetsOverLimitAndDraftGuard(t *testing.T) {
 	}
 
 	// Invalid radius preserves model value without zeroing
-	_, rField := findPairedTextField(t, tt, "半径mm", 1180)
+	_, rField := findPairedTextField(t, tt, "r_max mm", 1180)
 	prevR := st.Model.RadiusMM
 	clickFieldAndTypeChars(t, tt, rField, "-10")
 	if st.Model.RadiusMM != prevR {

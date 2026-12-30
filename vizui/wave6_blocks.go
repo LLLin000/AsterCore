@@ -9,6 +9,7 @@ import (
 
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterCore/scimath"
+	"github.com/LLLin000/AsterUI/components"
 	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -191,7 +192,13 @@ func RenderCultureDishContent(tok tokens.Tokens, st *CultureDishState, mobile bo
 						ui.Text(sl.Group).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Medium), s.TextColor(tok.Text))
 						wave1StatusBadge(tok, fmt.Sprintf("%.2f cm²", sl.GrowthAreaCM2), "neutral")
 						if sl.InsertID != "" {
-							ui.Text(fmt.Sprintf("%s · TEER %.0f Ω·cm²", sl.InsertID, sl.TEEROhmsCM2)).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+							teerTxt := "TEER —"
+							if sl.TEEROhmsCM2 > 0 {
+								teerTxt = fmt.Sprintf("TEER %.0f Ω·cm²", sl.TEEROhmsCM2)
+							}
+							ui.Text(fmt.Sprintf("%s · %s", sl.InsertID, teerTxt)).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+						} else if sl.TEEROhmsCM2 > 0 {
+							ui.Text(fmt.Sprintf("TEER %.0f Ω·cm²", sl.TEEROhmsCM2)).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 						}
 					})
 				}
@@ -274,7 +281,7 @@ func RenderAnimalCageContent(tok tokens.Tokens, st *AnimalCageState, mobile bool
 			})
 		}
 		if len(st.Model.Animals) == 0 {
-			ui.Text("空笼位映射 — 支持导入随机编号与独立 AnimalID").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+			ui.Text("空笼位映射 — 支持导入随机编号与独立动物编号").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 		} else {
 			wave6ListBox(tok, func() {
 				for idx, a := range st.Model.Animals {
@@ -285,6 +292,16 @@ func RenderAnimalCageContent(tok tokens.Tokens, st *AnimalCageState, mobile bool
 						wave1StatusBadge(tok, a.CageID+"/"+a.Slot, "accent")
 						ui.Text(a.AnimalID).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 						wave1StatusBadge(tok, a.Group, "neutral")
+						if sx := strings.ToUpper(strings.TrimSpace(a.Sex)); sx == "M" || sx == "F" {
+							sxLbl := "雄"
+							if sx == "F" {
+								sxLbl = "雌"
+							}
+							wave1StatusBadge(tok, sxLbl, "neutral")
+						}
+						if a.WeightG > 0 {
+							wave1StatusBadge(tok, fmt.Sprintf("%.1f g", a.WeightG), "neutral")
+						}
 					})
 				}
 			})
@@ -456,6 +473,7 @@ var defaultRotorPresets = []rotorPreset{
 	{Key: "f45", Label: "F45 · 85mm", Name: "F45-24-11 (24孔微量转子)", Radius: 85, MaxRPM: 15000, MaxRCF: 21300},
 	{Key: "a462", Label: "A-4-62 · 180mm", Name: "A-4-62 (水平吊篮转子)", Radius: 180, MaxRPM: 4000, MaxRCF: 3220},
 	{Key: "fa45", Label: "FA-45 · 95mm", Name: "FA-45-30-11 (高速角转子)", Radius: 95, MaxRPM: 14000, MaxRCF: 20800},
+	{Key: "a2mtp", Label: "A-2-MTP · 146mm", Name: "A-2-MTP (96孔板水平转子)", Radius: 146, MaxRPM: 4000, MaxRCF: 2250},
 }
 
 func w6FmtFloat(v float64) string {
@@ -518,7 +536,7 @@ func (st *CentrifugeState) ensureDrafts() {
 		st.durDraft = ui.NewSignal(w6FmtFloat(st.Model.DurationMin))
 	}
 	if st.tempDraft == nil {
-		st.tempDraft = ui.NewSignal(w6FmtFloat(st.Model.TempC))
+		st.tempDraft = ui.NewSignal(w6FmtOptFloat(st.Model.TempC))
 	}
 	if st.parseErrSig == nil {
 		st.parseErrSig = ui.NewSignal(st.parseErr)
@@ -672,7 +690,7 @@ func RenderCentrifugeContent(tok tokens.Tokens, st *CentrifugeState, mobile bool
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			ui.Text(firstNonEmptyViz(st.Model.Title, "离心转速与离心力换算")).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			if res.Valid {
-				wave1StatusBadge(tok, fmt.Sprintf("r=%.0f mm → %.0f RPM ≈ %.0f ×g", res.RadiusMM, res.RPM, res.RCF), "accent")
+				wave1StatusBadge(tok, fmt.Sprintf("r=%.0f mm → %s RPM ≈ %s ×g", res.RadiusMM, formatIntCommas(int64(math.Round(res.RPM))), formatIntCommas(int64(math.Round(res.RCF)))), "accent")
 			} else {
 				wave1StatusBadge(tok, res.Error, "danger")
 			}
@@ -697,7 +715,7 @@ func RenderCentrifugeContent(tok tokens.Tokens, st *CentrifugeState, mobile bool
 						st.rcfDraft.Set(w6FmtFloat(math.Round(res.RCF)))
 					}
 					st.Model.Mode = next
-					st.parseErr = ""
+					st.setParseErr("")
 					st.touch(true)
 				})
 				for _, rp := range defaultRotorPresets {
@@ -712,7 +730,7 @@ func RenderCentrifugeContent(tok tokens.Tokens, st *CentrifugeState, mobile bool
 						st.rDraft.Set(w6FmtFloat(preset.Radius))
 						st.maxRPMDraft.Set(w6FmtFloat(preset.MaxRPM))
 						st.maxRCFDraft.Set(w6FmtFloat(preset.MaxRCF))
-						st.parseErr = ""
+						st.setParseErr("")
 						st.touch(true)
 					})
 				}
@@ -721,7 +739,7 @@ func RenderCentrifugeContent(tok tokens.Tokens, st *CentrifugeState, mobile bool
 			// Atomic FieldPair inputs
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 				rKey := "cent-r:" + st.ID
-				wave1FieldPair(tok, "半径mm", func() {
+				wave1FieldPair(tok, "r_max mm", func() {
 					wave1CompactInputWith(rKey, st.rDraft, "85", 58, tok, wave1InputOpts{
 						OnChange: func(v string) { st.applyField("r_mm", v, false) },
 						OnCommit: func(v string) { st.applyField("r_mm", v, true) },
@@ -833,8 +851,17 @@ func RenderCentrifugeContent(tok tokens.Tokens, st *CentrifugeState, mobile bool
 					txtCol = tok.DangerText
 				}
 				ui.Text(loadLabel).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(txtCol))
+				var metaParts []string
 				if st.Model.DurationMin > 0 {
-					ui.Text(fmt.Sprintf("%.0f min · %.0f°C", st.Model.DurationMin, st.Model.TempC)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
+					metaParts = append(metaParts, fmt.Sprintf("%.0f min", st.Model.DurationMin))
+				}
+				if st.Model.TempC != 0 {
+					metaParts = append(metaParts, fmt.Sprintf("%.0f°C", st.Model.TempC))
+				} else {
+					metaParts = append(metaParts, "室温")
+				}
+				if len(metaParts) > 0 {
+					ui.Text(strings.Join(metaParts, " · ")).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
 				}
 			})
 		}
@@ -1115,8 +1142,8 @@ func RenderMolarityContent(tok tokens.Tokens, st *MolarityState, mobile bool) {
 				wave1SegmentedSwitcher(tok, "mol-mode:"+st.ID, "mol-mode-pill:"+st.ID, mode, []wave1SegmentOption{
 					{Key: "mass_from_molarity", Label: "质量"},
 					{Key: "molarity_from_mass", Label: "浓度"},
-					{Key: "percent_wv", Label: "体积"},
-					{Key: "mgml_to_mm", Label: "mg/mL"},
+					{Key: "percent_wv", Label: "% w/v"},
+					{Key: "mgml_to_mm", Label: "mg/mL→mM"},
 				}, func(next string) {
 					st.Model.Mode = next
 					if res.Valid {
@@ -1137,7 +1164,7 @@ func RenderMolarityContent(tok tokens.Tokens, st *MolarityState, mobile bool) {
 							st.mgmlDraft.Set(w6FmtFloat(math.Round(res.ConcMGPerML*100) / 100))
 						}
 					}
-					st.parseErr = ""
+					st.setParseErr("")
 					st.touch(true)
 				})
 				for _, sp := range defaultSolutePresets {
@@ -1150,7 +1177,7 @@ func RenderMolarityContent(tok tokens.Tokens, st *MolarityState, mobile bool) {
 						st.nameDraft.Set(preset.Name)
 						st.mwDraft.Set(w6FmtFloat(preset.MW))
 						st.densityDraft.Set(w6FmtOptFloat(preset.Density))
-						st.parseErr = ""
+						st.setParseErr("")
 						st.touch(true)
 					})
 				}
@@ -1173,7 +1200,7 @@ func RenderMolarityContent(tok tokens.Tokens, st *MolarityState, mobile bool) {
 					})
 				})
 				mwKey := "mol-mw:" + st.ID
-				wave1FieldPair(tok, "MW", func() {
+				wave1FieldPair(tok, "MW g/mol", func() {
 					wave1CompactInputWith(mwKey, st.mwDraft, "58.44", 66, tok, wave1InputOpts{
 						OnChange: func(v string) { st.applyField("mw", v, false) },
 						OnCommit: func(v string) { st.applyField("mw", v, true) },
@@ -1288,11 +1315,18 @@ func RenderMolarityContent(tok tokens.Tokens, st *MolarityState, mobile bool) {
 			if res.Valid {
 				if res.MassMG > 0 {
 					effMass := res.MassMG * (purityPct / 100.0)
-					wave1StatusBadge(tok, fmt.Sprintf("实称 %.2f mg · 有效 %.2f mg", res.MassMG, effMass), "neutral")
+					wave1StatusBadge(tok, fmt.Sprintf("实称 %s · 有效 %s", formatMassBenchMG(res.MassMG), formatMassBenchMG(effMass)), "neutral")
+					if res.MassMG < 1.0 {
+						wave1StatusBadge(tok, "低于 1 mg 称量下限，建议先配母液", "warning")
+					}
 				}
-				wave1StatusBadge(tok, fmt.Sprintf("%.2f mM · %.2f mg/mL · %.3f%% w/v", res.MolarityMM, res.ConcMGPerML, res.PercentWV), "neutral")
+				if mode == "percent_wv" && st.Model.MWGPerMol <= 0 {
+					wave1StatusBadge(tok, fmt.Sprintf("未填 MW · %.2f mg/mL · %.3f%% w/v", res.ConcMGPerML, res.PercentWV), "neutral")
+				} else {
+					wave1StatusBadge(tok, fmt.Sprintf("%.2f mM · %.2f mg/mL · %.3f%% w/v", res.MolarityMM, res.ConcMGPerML, res.PercentWV), "neutral")
+				}
 				if res.LiquidVolumeUL > 0 {
-					wave1StatusBadge(tok, fmt.Sprintf("液体移取 %.1f µL", res.LiquidVolumeUL), "info")
+					wave1StatusBadge(tok, fmt.Sprintf("液体移取 %s", formatVolumeSmart(res.LiquidVolumeUL)), "info")
 				}
 			}
 		})
@@ -1670,31 +1704,53 @@ func RenderReagentBudgetContent(tok tokens.Tokens, st *ReagentBudgetState, mobil
 								})
 							})
 							uKey := fmt.Sprintf("bud-unit:%s:%s", st.ID, itemID)
+							budUnits := []components.SelectOption[string]{
+								{Value: "µL", Label: "µL"},
+								{Value: "mL", Label: "mL"},
+								{Value: "L", Label: "L"},
+								{Value: "µg", Label: "µg"},
+								{Value: "mg", Label: "mg"},
+								{Value: "g", Label: "g"},
+								{Value: "支", Label: "支"},
+								{Value: "盒", Label: "盒"},
+								{Value: "块", Label: "块"},
+							}
+							if cu := strings.TrimSpace(it.Unit); cu != "" {
+								found := false
+								for _, opt := range budUnits {
+									if opt.Value == cu {
+										found = true
+										break
+									}
+								}
+								if !found {
+									budUnits = append([]components.SelectOption[string]{{Value: cu, Label: cu}}, budUnits...)
+								}
+							}
+							if draft.unit.Peek() != it.Unit && it.Unit != "" {
+								draft.unit.Set(it.Unit)
+							}
+							ui.Watch(draft.unit.Get, func(next, _ string) {
+								if i := st.findItemIdx(itemID); i >= 0 && next != "" && next != st.Model.Items[i].Unit {
+									st.Model.Items[i].Unit = next
+									st.touch(true)
+								}
+							})
 							wave1FieldPair(tok, "单位", func() {
-								wave1CompactInputWith(uKey, draft.unit, "µL", 52, tok, wave1InputOpts{
-									OnChange: func(v string) {
-										if i := st.findItemIdx(itemID); i >= 0 {
-											st.Model.Items[i].Unit = strings.TrimSpace(v)
-											st.touch(true)
-										}
-									},
-									OnCommit: func(v string) {
-										if i := st.findItemIdx(itemID); i >= 0 {
-											st.Model.Items[i].Unit = strings.TrimSpace(v)
-											st.touch(true)
-										}
-									},
-									OnFocus: func(f bool) { st.setFocus(uKey, f) },
-								})
+								components.SelectQuiet(draft.unit, budUnits, "物料单位").Key(uKey)
 							})
 							aKey := fmt.Sprintf("bud-avail:%s:%s", st.ID, itemID)
-							wave1FieldPair(tok, "库存", func() {
-								wave1CompactInputWith(aKey, draft.avail, "20", 60, tok, wave1InputOpts{
-									OnChange: func(v string) { st.applyItemNum(itemID, "avail", v, false) },
-									OnCommit: func(v string) { st.applyItemNum(itemID, "avail", v, true) },
-									OnFocus:  func(f bool) { st.setFocus(aKey, f) },
+							if strings.TrimSpace(it.PantryURI) != "" {
+								wave1StatusBadge(tok, fmt.Sprintf("实时库存 %s %s（只读）", formatPipetteUL(it.AvailableStock), firstNonEmptyViz(it.StockUnit, it.Unit)), "neutral")
+							} else {
+								wave1FieldPair(tok, "库存", func() {
+									wave1CompactInputWith(aKey, draft.avail, "20", 60, tok, wave1InputOpts{
+										OnChange: func(v string) { st.applyItemNum(itemID, "avail", v, false) },
+										OnCommit: func(v string) { st.applyItemNum(itemID, "avail", v, true) },
+										OnFocus:  func(f bool) { st.setFocus(aKey, f) },
+									})
 								})
-							})
+							}
 						})
 					}
 				})
@@ -1734,7 +1790,7 @@ func RenderMultilayerStackContent(tok tokens.Tokens, st *MultilayerStackState, m
 			if ev.ExceedsConstraint {
 				tone = "danger"
 			}
-			wave1StatusBadge(tok, fmt.Sprintf("功能层 %.0f / 上限 %.0f µm", ev.FunctionalThicknessUM, st.Model.MaxFunctionalSumUM), tone)
+			wave1StatusBadge(tok, fmt.Sprintf("功能层 %s / 上限 %s µm", formatPipetteUL(ev.FunctionalThicknessUM), formatPipetteUL(st.Model.MaxFunctionalSumUM)), tone)
 		})
 		if ev.WarningMessage != "" {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center)).Children(func() {
@@ -1777,7 +1833,7 @@ func RenderMultilayerStackContent(tok tokens.Tokens, st *MultilayerStackState, m
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 					geo.StatusGlyph(tok, geo.StatusActive, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusProgress(1), geo.WithStatusColor(col), geo.WithStatusLabel(l.Name))
 					ui.Text(l.Name).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-					wave1StatusBadge(tok, fmt.Sprintf("%.0f µm", l.PlannedThicknessUM), "neutral")
+					wave1StatusBadge(tok, fmt.Sprintf("%s µm", formatPipetteUL(l.PlannedThicknessUM)), "neutral")
 					if l.IsSubstrate {
 						wave1StatusBadge(tok, "基底", "neutral")
 					}
@@ -1814,8 +1870,8 @@ func RenderQuantCanvasContent(tok tokens.Tokens, st *QuantCanvasState, mobile bo
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			ui.Text(firstNonEmptyViz(st.Model.Title, "定量二维物理标尺画布")).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			wave1StatusBadge(tok, fmt.Sprintf("1:1 %s · %.0f×%.0f", st.Model.Unit, st.Model.CanvasWidthMM, st.Model.CanvasHeightMM), "accent")
-			if st.Model.PixelCalibrated {
-				wave1StatusBadge(tok, fmt.Sprintf("已校定 %.1f px/%s ✓", st.Model.PxPerMM, st.Model.Unit), "success")
+			if st.Model.PixelCalibrated && st.Model.PxPerMM > 0 {
+				wave1StatusBadge(tok, fmt.Sprintf("已校定 %.1f px/%s", st.Model.PxPerMM, firstNonEmptyViz(st.Model.Unit, "mm")), "success")
 			} else {
 				wave1StatusBadge(tok, "未校定像素比例尺", "warning")
 			}

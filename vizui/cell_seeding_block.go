@@ -251,8 +251,11 @@ func formatIntSlice(xs []int) string {
 }
 
 func formatFloatClean(v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return ""
+	}
 	if v == 0 {
-		return "1"
+		return "0"
 	}
 	return strconv.FormatFloat(v, 'f', -1, 64)
 }
@@ -528,9 +531,8 @@ func (st *CellSeedingBlockState) applyOverage(raw string, commit bool) {
 func (st *CellSeedingBlockState) applyManualCount(raw string, commit bool) {
 	n, ok := parseStrictPositiveInt(raw)
 	if !ok {
-		changed := st.manualParseErr != "目标孔数必须为大于 0 的整数" || st.SeedingInput.TargetWellCount != 0
+		changed := st.manualParseErr != "目标孔数必须为大于 0 的整数"
 		st.manualParseErr = "目标孔数必须为大于 0 的整数"
-		st.SeedingInput.TargetWellCount = 0
 		if changed {
 			bumpRev(st.Rev)
 		}
@@ -918,7 +920,7 @@ func renderCellSeedingCompact(tok tokens.Tokens, st *CellSeedingBlockState, mobi
 						s.Width(s.Fill),
 						s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 						s.Radius(float32(tok.ControlRadius)),
-						s.Background(tok.DangerBg),
+						s.Background(tok.RecessedWell),
 						s.BorderWidth(0),
 					).Children(func() {
 						ui.Text(errNow).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.DangerText))
@@ -968,7 +970,7 @@ func renderCellSeedingCompact(tok tokens.Tokens, st *CellSeedingBlockState, mobi
 						s.Width(s.Fill),
 						s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 						s.Radius(float32(tok.ControlRadius)),
-						s.Background(tok.DangerBg),
+						s.Background(tok.RecessedWell),
 						s.BorderWidth(0),
 					).Children(func() {
 						ui.Text(sRes.ErrorMsg).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.DangerText))
@@ -1253,7 +1255,7 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 				s.Width(s.Fill),
 				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 				s.Radius(float32(tok.ControlRadius)),
-				s.Background(tok.DangerBg),
+				s.Background(tok.RecessedWell),
 				s.BorderWidth(0),
 			).Children(func() {
 				ui.Text("参数或目标孔位异常：" + errNow).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.DangerText))
@@ -1298,8 +1300,13 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 					wave1GrowFieldPair(tok, "死细胞(可选)", 160, func() {
 						fieldInput("seed-dead:"+st.ID, st.deadDraft, "留空为未测", 0, st.applyDeadCounts)
 					})
-					wave1FieldPair(tok, "稀释倍数", func() {
-						fieldInput("seed-dil:"+st.ID, st.dilutDraft, "1", 52, st.applyDilution)
+					wave1FieldPair(tok, "稀释倍数 ×", func() {
+						fieldInput("seed-dil:"+st.ID, st.dilutDraft, "2 (1:1)", 64, st.applyDilution)
+					})
+				})
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+					wave1GrowFieldPair(tok, "直录浓度 cells/mL", 180, func() {
+						fieldInput("seed-direct:"+st.ID, st.stockConcDraft, "如 2e6（可选，覆盖血球计数）", 0, st.applyStockConc)
 					})
 				})
 			}
@@ -1443,7 +1450,7 @@ func renderCellSeedingInner(tok tokens.Tokens, st *CellSeedingBlockState, mobile
 							s.Width(s.Fill),
 							s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 							s.Radius(float32(tok.ControlRadius)),
-							s.Background(tok.DangerBg),
+							s.Background(tok.RecessedWell),
 							s.BorderWidth(0),
 						).Children(func() {
 							ui.Text(sRes.ErrorMsg).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.DangerText))

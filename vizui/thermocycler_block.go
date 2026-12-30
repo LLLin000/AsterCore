@@ -3,6 +3,7 @@ package vizui
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
@@ -224,7 +225,9 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 				s.Width(s.Fill),
 				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 				s.Radius(float32(tok.ControlRadius)),
-				s.Background(tok.Danger.Alpha(0.10)),
+				s.Background(tok.RecessedWell),
+				s.BorderWidth(1),
+				s.BorderColor(tok.BorderSubtle),
 				s.BorderWidth(0),
 			).Children(func() {
 				ui.Text("阻断校验：" + blkIssue.Message).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.DangerText))
@@ -409,8 +412,8 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 					return
 				}
 				tempY := func(tempC float64) float32 {
-					clamped := math.Max(0, math.Min(100, tempC))
-					return plotY + plotH - float32(clamped/100.0)*plotH
+					clamped := math.Max(0, math.Min(105, tempC))
+					return plotY + plotH - float32(clamped/105.0)*plotH
 				}
 
 				// Faint 50/60/72/95°C horizontal reference gridlines + right-aligned tnum ticks
@@ -656,13 +659,21 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 						for _, sp := range sg.Steps {
 							d := "∞"
 							if !sp.InfiniteHold {
-								d = fmt.Sprintf("%ds", sp.DurationSec)
+								if sp.DurationSec >= 60 {
+									if sp.DurationSec%60 == 0 {
+										d = fmt.Sprintf("%d min", sp.DurationSec/60)
+									} else {
+										d = fmt.Sprintf("%dm %ds", sp.DurationSec/60, sp.DurationSec%60)
+									}
+								} else {
+									d = fmt.Sprintf("%ds", sp.DurationSec)
+								}
 							}
 							readTag := ""
 							if sp.PlateRead {
 								readTag = " · 光学读数"
 							}
-							parts = append(parts, fmt.Sprintf("%s %.0f°C/%s%s", sp.Name, sp.TempC, d, readTag))
+							parts = append(parts, fmt.Sprintf("%s %s°C/%s%s", sp.Name, strconv.FormatFloat(sp.TempC, 'f', -1, 64), d, readTag))
 						}
 						ui.Text(strings.Join(parts, "  →  ")).Style(
 							s.FontSize(float32(tok.TextMeta)),

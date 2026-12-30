@@ -2,6 +2,7 @@ package asterdoc
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/LLLin000/AsterCore/scimath"
@@ -37,7 +38,7 @@ func BlankCentrifugeModel() CentrifugeModel {
 	return CentrifugeModel{
 		ID: "calc-centrifuge", Title: "离心转速与离心力换算",
 		Mode: "rcf_to_rpm", RotorName: "F45-24-11 (24孔微量转子)",
-		RadiusMM: 85, RCF: 12000, MaxRotorRPM: 15000, DurationMin: 15, TempC: 4,
+		RadiusMM: 85, RCF: 12000, MaxRotorRPM: 15000, MaxRotorRCF: 21300, DurationMin: 15, TempC: 4,
 	}
 }
 
@@ -223,6 +224,7 @@ type ReagentBudgetItem struct {
 	RequiredQty    float64 `json:"requiredQty"`
 	AvailableStock float64 `json:"availableStock"`
 	Unit           string  `json:"unit"`
+	StockUnit      string  `json:"stockUnit,omitempty"`
 	Critical       bool    `json:"critical,omitempty"`
 	VerifiedLot    string  `json:"verifiedLot,omitempty"`
 	Confirmed      bool    `json:"confirmed,omitempty"`
@@ -264,9 +266,25 @@ func EvaluateReagentBudget(m ReagentBudgetModel) ReagentBudgetEval {
 		if it.Confirmed {
 			ev.VerifiedCount++
 		}
-		if it.RequiredQty > it.AvailableStock+1e-6 {
+		if math.IsNaN(it.RequiredQty) || math.IsInf(it.RequiredQty, 0) || it.RequiredQty < 0 ||
+			math.IsNaN(it.AvailableStock) || math.IsInf(it.AvailableStock, 0) || it.AvailableStock < 0 {
+			ev.Blocks = append(ev.Blocks, fmt.Sprintf("数量无效：%s 需求与库存必须为非负有效数值", it.Name))
+			continue
+		}
+		avail := it.AvailableStock
+		stockUnit := strings.TrimSpace(it.StockUnit)
+		reqUnit := strings.TrimSpace(it.Unit)
+		if stockUnit != "" && reqUnit != "" && !strings.EqualFold(scimath.NormalizeUnit(stockUnit), scimath.NormalizeUnit(reqUnit)) {
+			conv, ok, same := scimath.Convert(it.AvailableStock, stockUnit, reqUnit)
+			if !ok || !same {
+				ev.Blocks = append(ev.Blocks, fmt.Sprintf("量纲不兼容：%s 需求单位（%s）与库存单位（%s）无法换算", it.Name, reqUnit, stockUnit))
+				continue
+			}
+			avail = conv
+		}
+		if it.RequiredQty > avail+1e-6 {
 			ev.ShortageCount++
-			msg := fmt.Sprintf("库存不足：%s (%s) 需 %.1f %s，pantry 余量仅 %.1f %s", it.Name, it.PantryURI, it.RequiredQty, it.Unit, it.AvailableStock, it.Unit)
+			msg := fmt.Sprintf("库存不足：%s 需 %.1f %s，库存余量仅 %.1f %s", it.Name, it.RequiredQty, reqUnit, avail, reqUnit)
 			if it.Critical {
 				ev.Blocks = append(ev.Blocks, msg)
 			} else {

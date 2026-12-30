@@ -735,15 +735,85 @@ func parseStrictPositiveInt(raw string) (int, bool) {
 	return v, true
 }
 
-// formatVolumeSmart formats µL cleanly into µL or mL with fixed precision suitable for bench pipetting.
+// formatPipetteUL rounds pipette volumes to realistic bench instrument divisions:
+// < 10 uL -> at most 2 decimals; >= 10 uL -> at most 1 decimal (SCI-001).
+func formatPipetteUL(v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return "—"
+	}
+	if math.Abs(v) < 1e-12 {
+		return "0"
+	}
+	prec := 1
+	if math.Abs(v) < 10 {
+		prec = 2
+	}
+	out := strconv.FormatFloat(v, 'f', prec, 64)
+	out = strings.TrimRight(out, "0")
+	return strings.TrimRight(out, ".")
+}
+
+// formatMassBenchMG rounds masses for analytical balances (SCI-001):
+// < 10 mg -> 2 decimals; 10-999.9 mg -> 1 decimal; >= 1000 mg -> g with 3 decimals.
+func formatMassBenchMG(mg float64) string {
+	if math.IsNaN(mg) || math.IsInf(mg, 0) {
+		return "—"
+	}
+	if math.Abs(mg) < 1e-12 {
+		return "0 mg"
+	}
+	if math.Abs(mg) >= 1000 {
+		return fmt.Sprintf("%.3f g", mg/1000.0)
+	}
+	prec := 1
+	if math.Abs(mg) < 10 {
+		prec = 2
+	}
+	out := strconv.FormatFloat(mg, 'f', prec, 64)
+	out = strings.TrimRight(strings.TrimRight(out, "0"), ".")
+	return out + " mg"
+}
+
+// formatIntCommas formats an integer with thousands separators (e.g., 12000 -> "12,000").
+func formatIntCommas(n int64) string {
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	raw := strconv.FormatInt(n, 10)
+	if len(raw) <= 3 {
+		if neg {
+			return "-" + raw
+		}
+		return raw
+	}
+	var b strings.Builder
+	if neg {
+		b.WriteByte('-')
+	}
+	rem := len(raw) % 3
+	if rem > 0 {
+		b.WriteString(raw[:rem])
+		b.WriteByte(',')
+	}
+	for i := rem; i < len(raw); i += 3 {
+		if i > rem {
+			b.WriteByte(',')
+		}
+		b.WriteString(raw[i : i+3])
+	}
+	return b.String()
+}
+
+// formatVolumeSmart formats µL cleanly into µL or mL with bench-appropriate divisions (SCI-001).
 func formatVolumeSmart(volUL float64) string {
 	if math.IsNaN(volUL) || math.IsInf(volUL, 0) {
 		return "—"
 	}
 	if math.Abs(volUL) >= 1000 {
-		return fmt.Sprintf("%.3f mL", volUL/1000.0)
+		return fmt.Sprintf("%.2f mL", volUL/1000.0)
 	}
-	return fmt.Sprintf("%.1f µL", volUL)
+	return formatPipetteUL(volUL) + " µL"
 }
 
 func formatConcScientific(cellsPerML float64) string {

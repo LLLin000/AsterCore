@@ -228,7 +228,10 @@ func RenderProportionalTimelineContent(tok tokens.Tokens, st *ProportionalTimeli
 				ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Bold), s.TextColor(tok.Text))
 			}
 			wave1StatusBadge(tok, "计划 "+asterdoc.FormatCompactMin(m.TotalSpanMin), "accent")
-			wave1StatusBadge(tok, fmt.Sprintf("手操作 %s · 等待 %s", asterdoc.FormatCompactMin(m.HandsOnMin), asterdoc.FormatCompactMin(m.WaitMin)), "neutral")
+			wave1StatusBadge(tok, fmt.Sprintf("人工操作 %s · 等待 %s", asterdoc.FormatCompactMin(m.HandsOnMin), asterdoc.FormatCompactMin(m.WaitMin)), "neutral")
+			if m.NightWarningCount > 0 {
+				wave1StatusBadge(tok, fmt.Sprintf("夜间提醒 %d 项", m.NightWarningCount), "neutral")
+			}
 			if len(m.CrossDayMarks) > 0 {
 				wave1StatusBadge(tok, fmt.Sprintf("跨天 +%d 日", len(m.CrossDayMarks)), "warning")
 			}
@@ -255,9 +258,9 @@ func RenderProportionalTimelineContent(tok tokens.Tokens, st *ProportionalTimeli
 				waitCol = tok.BorderStrong
 			}
 			geo.RatioBar(tok, []geo.RatioSegment{
-				{Fraction: float32(m.HandsOnMin / totalHW), Color: mid, Label: "手操作"},
+				{Fraction: float32(m.HandsOnMin / totalHW), Color: mid, Label: "人工操作"},
 				{Fraction: float32(m.WaitMin / totalHW), Color: waitCol, Label: "等待"},
-			}, geo.WithRatioHeight(float32(tok.Spacing8)*0.75), geo.WithRatioLabel("手操作与等待占比"))
+			}, geo.WithRatioHeight(float32(tok.Spacing8)*0.75), geo.WithRatioLabel("人工操作与等待占比"))
 		}
 		renderProportionalTimelineCanvas(tok, st, mobile)
 
@@ -270,7 +273,7 @@ func RenderProportionalTimelineContent(tok tokens.Tokens, st *ProportionalTimeli
 			for idx, iv := range m.Intervals {
 				i := idx
 				interval := iv
-				akText := "手操作"
+				akText := "人工操作"
 				akTone := "accent"
 				if interval.ActionKind == "wait" {
 					akText = "等待"
@@ -291,7 +294,7 @@ func RenderProportionalTimelineContent(tok tokens.Tokens, st *ProportionalTimeli
 				rowBg := tok.Canvas
 				if interval.WindowStatus == "overtime" {
 					rowBd = tok.Danger.Alpha(0.4)
-					rowBg = tok.DangerBg
+					rowBg = tok.RecessedWell
 				} else if interval.Status == "running" {
 					rowBd = tok.Accent
 					rowBg = tok.AccentSoftBg
@@ -368,7 +371,7 @@ func RenderProportionalTimelineContent(tok tokens.Tokens, st *ProportionalTimeli
 		for _, d := range m.Diagnostics {
 			bg, fg, bd := tok.WarningBg, tok.WarningText, tok.Warning.Alpha(0.35)
 			if d.Severity == "error" {
-				bg, fg, bd = tok.DangerBg, tok.DangerText, tok.Danger.Alpha(0.35)
+				bg, fg, bd = tok.RecessedWell, tok.Text, tok.BorderSubtle
 			}
 			ui.Row().Style(
 				s.Width(s.Fill),

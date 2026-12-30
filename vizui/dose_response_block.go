@@ -598,7 +598,11 @@ func RenderDoseResponseBlock(tok tokens.Tokens, st *DoseResponseBlockState, mobi
 										}
 									})
 									ui.Row().Style(s.Width(96), s.Justify(s.End), s.NoShrink(true)).Children(func() {
-										ui.Text(fmt.Sprintf("%.4f", arm.R2)).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+										r2Text := fmt.Sprintf("%.4f", arm.R2)
+										if isDose && !arm.Converged {
+											r2Text = "—"
+										}
+										ui.Text(r2Text).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
 									})
 									ui.Row().Style(s.Width(80), s.Justify(s.End), s.NoShrink(true)).Children(func() {
 										if isDose && !arm.Converged {
@@ -746,7 +750,11 @@ func renderDoseResponseCompact(tok tokens.Tokens, st *DoseResponseBlockState, mo
 									ui.Text(ic50).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(tok.Text))
 								}
 								ui.Spacer()
-								ui.Text(fmt.Sprintf("R² = %.3f", arm.R2)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
+								r2Label := fmt.Sprintf("R² = %.3f", arm.R2)
+								if isDose && !arm.Converged {
+									r2Label = "R² = —"
+								}
+								ui.Text(r2Label).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
 							})
 							r2Frac := arm.R2
 							if r2Frac < 0 {

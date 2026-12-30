@@ -2,6 +2,7 @@ package vizui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
@@ -103,6 +104,13 @@ func (st *GroupsEditorState) AddGroup() {
 		return
 	}
 	idx := len(st.Groups) + 1
+	for _, g := range st.Groups {
+		if pos := strings.LastIndex(g.ID, "-"); pos >= 0 && pos+1 < len(g.ID) {
+			if n, err := strconv.Atoi(g.ID[pos+1:]); err == nil && n >= idx {
+				idx = n + 1
+			}
+		}
+	}
 	st.Groups = append(st.Groups, ExperimentalGroupSpec{
 		ID:             fmt.Sprintf("group-%d", idx),
 		Name:           fmt.Sprintf("Treatment %d", idx),

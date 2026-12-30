@@ -191,20 +191,32 @@ func TestGroupCompare_WilcoxonAndPairingWarnUI(t *testing.T) {
 			TargetGene:    "COL1A1",
 			Blinded:       false,
 			Rows: []asterdoc.GroupCompareInputRow{
-				{Group: "Control", SampleID: "C1", PairID: "P1", Gene: "COL1A1", Value: 25},
+				{Group: "Control", SampleID: "C1", PairID: "P1", Gene: "COL1A1", Value: 25.0},
 				{Group: "Control", SampleID: "C1", PairID: "P1", Gene: "GAPDH", IsReference: true, Value: 20},
-				{Group: "Drug", SampleID: "D1", PairID: "P1", Gene: "COL1A1", Value: 22},
+				{Group: "Drug", SampleID: "D1", PairID: "P1", Gene: "COL1A1", Value: 22.0},
 				{Group: "Drug", SampleID: "D1", PairID: "P1", Gene: "GAPDH", IsReference: true, Value: 20},
-				{Group: "Control", SampleID: "C2", PairID: "P2", Gene: "COL1A1", Value: 26},
+				{Group: "Control", SampleID: "C2", PairID: "P2", Gene: "COL1A1", Value: 26.0},
 				{Group: "Control", SampleID: "C2", PairID: "P2", Gene: "GAPDH", IsReference: true, Value: 20},
-				{Group: "Drug", SampleID: "D2", PairID: "P2", Gene: "COL1A1", Value: 23},
+				{Group: "Drug", SampleID: "D2", PairID: "P2", Gene: "COL1A1", Value: 23.0},
 				{Group: "Drug", SampleID: "D2", PairID: "P2", Gene: "GAPDH", IsReference: true, Value: 20},
-				{Group: "Drug", SampleID: "D3", PairID: "P3", Gene: "COL1A1", Value: 24},
+				{Group: "Control", SampleID: "C3", PairID: "P3", Gene: "COL1A1", Value: 25.4},
+				{Group: "Control", SampleID: "C3", PairID: "P3", Gene: "GAPDH", IsReference: true, Value: 20},
+				{Group: "Drug", SampleID: "D3", PairID: "P3", Gene: "COL1A1", Value: 22.3},
 				{Group: "Drug", SampleID: "D3", PairID: "P3", Gene: "GAPDH", IsReference: true, Value: 20},
+				{Group: "Control", SampleID: "C4", PairID: "P4", Gene: "COL1A1", Value: 24.8},
+				{Group: "Control", SampleID: "C4", PairID: "P4", Gene: "GAPDH", IsReference: true, Value: 20},
+				{Group: "Drug", SampleID: "D4", PairID: "P4", Gene: "COL1A1", Value: 21.9},
+				{Group: "Drug", SampleID: "D4", PairID: "P4", Gene: "GAPDH", IsReference: true, Value: 20},
+				{Group: "Control", SampleID: "C5", PairID: "P5", Gene: "COL1A1", Value: 25.2},
+				{Group: "Control", SampleID: "C5", PairID: "P5", Gene: "GAPDH", IsReference: true, Value: 20},
+				{Group: "Drug", SampleID: "D5", PairID: "P5", Gene: "COL1A1", Value: 22.1},
+				{Group: "Drug", SampleID: "D5", PairID: "P5", Gene: "GAPDH", IsReference: true, Value: 20},
+				{Group: "Drug", SampleID: "D6", PairID: "P6", Gene: "COL1A1", Value: 24.0},
+				{Group: "Drug", SampleID: "D6", PairID: "P6", Gene: "GAPDH", IsReference: true, Value: 20},
 			},
 		},
 	}
 	tt := ui.NewTesterWith(func() { RenderGroupCompareBlock(tok, st, false) }, 1180, 900, ui.TesterOptions{})
 	tt.Frame()
-	assertHas(t, tt, "Wilcoxon 配对", "Wilcoxon signed-rank", "W=0.00", "P3")
+	assertHas(t, tt, "Wilcoxon 配对", "Wilcoxon signed-rank", "W=0.00", "P6")
 }

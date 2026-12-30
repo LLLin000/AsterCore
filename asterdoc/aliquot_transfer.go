@@ -158,7 +158,7 @@ func EvaluateAliquotTransfer(m AliquotTransferModel) AliquotTransferEval {
 				}
 				eval.Issues = append(eval.Issues, AliquotTransferIssue{
 					Code: "source_stock_conflict", Severity: "error", Blocking: true, RowID: r.ID,
-					Message: fmt.Sprintf("来源管 %s 母液体积冲突：行 %s 声明 %.1f µL，与先前声明 %.1f µL 不一致。", r.SourceID, r.ID, r.StockVolUL, sourceStockSeen[srcKey]),
+					Message: fmt.Sprintf("来源管 %s 母液体积冲突：当前声明 %.1f µL，与先前声明 %.1f µL 不一致。", r.SourceID, r.StockVolUL, sourceStockSeen[srcKey]),
 				})
 			}
 			sourceCount[srcKey]++
@@ -180,14 +180,14 @@ func EvaluateAliquotTransfer(m AliquotTransferModel) AliquotTransferEval {
 		if srcKey == "" || nDest == 0 {
 			eval.Issues = append(eval.Issues, AliquotTransferIssue{
 				Code: "invalid_transfer_endpoints", Severity: "error", Blocking: true, RowID: r.ID,
-				Message: fmt.Sprintf("分装记录 %s 必须声明来源管与至少 1 个目标分装管。", r.ID),
+				Message: "每条分装记录必须填写来源管与至少 1 个目标分装管。",
 			})
 			continue
 		}
 		if !validNums || r.AliquotVolUL <= 0 || r.DeadVolUL < 0 || r.StockVolUL <= 0 || r.ActualDrawnUL < 0 {
 			eval.Issues = append(eval.Issues, AliquotTransferIssue{
 				Code: "invalid_transfer_volume", Severity: "error", Blocking: true, RowID: r.ID,
-				Message: fmt.Sprintf("分装记录 %s (%s) 体积参数无效（Stock=%.1f, Aliquot=%.1f, Dead=%.1f, Actual=%.1f µL）。", r.ID, r.SourceID, r.StockVolUL, r.AliquotVolUL, r.DeadVolUL, r.ActualDrawnUL),
+				Message: fmt.Sprintf("来源管 %s 的体积参数无效（母液 %.1f / 单管 %.1f / 死容 %.1f / 实吸 %.1f µL）。", r.SourceID, r.StockVolUL, r.AliquotVolUL, r.DeadVolUL, r.ActualDrawnUL),
 			})
 			continue
 		}
@@ -196,10 +196,10 @@ func EvaluateAliquotTransfer(m AliquotTransferModel) AliquotTransferEval {
 			if nd == "" {
 				continue
 			}
-			if prevRow, dup := seenDestIDs[nd]; dup {
+			if _, dup := seenDestIDs[nd]; dup {
 				eval.Issues = append(eval.Issues, AliquotTransferIssue{
 					Code: "duplicate_dest_tube_id", Severity: "error", Blocking: true, RowID: r.ID,
-					Message: fmt.Sprintf("目标分装管 ID 冲突：%q 在行 %s 与行 %s 重复出现。", nd, prevRow, r.ID),
+					Message: fmt.Sprintf("目标分装管编号 %q 重复，请修改为唯一编号。", nd),
 				})
 			} else {
 				seenDestIDs[nd] = r.ID

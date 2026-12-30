@@ -531,7 +531,7 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 			gState := geo.StatusBlocked
 			sevLabel := "提醒"
 			if d.Severity == "error" {
-				bg, fg = tok.DangerBg, tok.DangerText
+				bg, fg = tok.RecessedWell, tok.Text
 				gState = geo.StatusDanger
 				sevLabel = "严重冲突"
 			}

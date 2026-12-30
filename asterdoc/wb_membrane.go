@@ -172,6 +172,14 @@ func AssignTargetsToStrips(m *WBMembraneModel) {
 			boundsLo = math.Floor(b.KDa * 0.7)
 		}
 	}
+	for _, tgt := range m.Targets {
+		if tgt.ExpectedKDa*1.15 > boundsHi {
+			boundsHi = math.Ceil(tgt.ExpectedKDa * 1.15)
+		}
+		if tgt.ExpectedKDa > 0 && tgt.ExpectedKDa*0.7 < boundsLo {
+			boundsLo = math.Floor(tgt.ExpectedKDa * 0.7)
+		}
+	}
 	m.CalibratedMinKDa = minCal
 	m.CalibratedMaxKDa = maxCal
 

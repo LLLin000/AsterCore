@@ -209,9 +209,9 @@ func (st *RatioPrepBlockState) validationError() string {
 
 func (st *RatioPrepBlockState) applyRatioDenom(raw string, commit bool) {
 	val, ok := parseFiniteFloat(raw)
-	if !ok || val <= 1 {
-		changed := st.ratioParseErr != "稀释分母必须大于 1"
-		st.ratioParseErr = "稀释分母必须大于 1"
+	if !ok || val < 1 {
+		changed := st.ratioParseErr != "稀释分母须大于等于 1（1:1 表示原液）"
+		st.ratioParseErr = "稀释分母须大于等于 1（1:1 表示原液）"
 		if changed {
 			bumpRev(st.Rev)
 		}
@@ -283,9 +283,8 @@ func (st *RatioPrepBlockState) applyOverage(raw string, commit bool) {
 func (st *RatioPrepBlockState) applyManualCount(raw string, commit bool) {
 	n, ok := parseStrictPositiveInt(raw)
 	if !ok {
-		changed := st.manualParseErr != "目标孔数必须为大于 0 的整数" || st.Input.TargetCount != 0
+		changed := st.manualParseErr != "目标孔数必须为大于 0 的整数"
 		st.manualParseErr = "目标孔数必须为大于 0 的整数"
-		st.Input.TargetCount = 0
 		if changed {
 			bumpRev(st.Rev)
 		}
@@ -544,7 +543,7 @@ func renderRatioPrepCompact(tok tokens.Tokens, st *RatioPrepBlockState, mobile b
 						s.Width(s.Fill),
 						s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 						s.Radius(float32(tok.ControlRadius)),
-						s.Background(tok.DangerBg),
+						s.Background(tok.RecessedWell),
 						s.BorderWidth(0),
 					).Children(func() {
 						ui.Text("无效配液比例：" + rNow.ErrorMsg).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.DangerText))
@@ -850,7 +849,7 @@ func renderRatioPrepInner(tok tokens.Tokens, st *RatioPrepBlockState, mobile boo
 					s.Width(s.Fill),
 					s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 					s.Radius(float32(tok.ControlRadius)),
-					s.Background(tok.DangerBg),
+					s.Background(tok.RecessedWell),
 					s.BorderWidth(0),
 				).Children(func() {
 					ui.Text("无效配液比例：" + rNow.ErrorMsg).Style(

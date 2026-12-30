@@ -245,16 +245,17 @@ func ParseCultureDishFromPlate(p *Plate) (CultureDishModel, bool) {
 	}
 	for grp, slots := range p.Groups {
 		for _, sl := range slots {
+			vKind := firstNonEmpty(p.Layers["vessel_kind"][sl], "transwell_12mm")
 			area, _ := strconv.ParseFloat(p.Layers["area_cm2"][sl], 64)
 			if area <= 0 {
-				area = 9.6
+				area = defaultVesselGrowthAreaCM2(vKind)
 			}
 			teer, _ := strconv.ParseFloat(p.Layers["teer_ohms_cm2"][sl], 64)
 			out.Slots = append(out.Slots, CultureVesselSlot{
 				Slot:          sl,
 				Group:         grp,
 				SampleID:      p.Samples[sl],
-				VesselKind:    firstNonEmpty(p.Layers["vessel_kind"][sl], "transwell_12mm"),
+				VesselKind:    vKind,
 				GrowthAreaCM2: area,
 				InsertID:      p.Layers["insert_id"][sl],
 				TEEROhmsCM2:   teer,
@@ -303,10 +304,42 @@ func BlankAnimalCageModel() AnimalCageModel {
 	return AnimalCageModel{ID: "plate-cages", Title: "动物笼位与个体采样分配", MaxPerCage: 5, Rows: 3, Cols: 4}
 }
 
-// EvaluateAnimalCage checks cage capacity overflow and duplicate AnimalIDs.
+func defaultVesselGrowthAreaCM2(kind string) float64 {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "transwell_12mm", "transwell_12":
+		return 1.12
+	case "transwell_24well":
+		return 0.33
+	case "transwell_6well":
+		return 4.67
+	case "35mm", "dish_35mm":
+		return 9.0
+	case "60mm", "dish_60mm":
+		return 21.5
+	case "100mm", "dish_100mm":
+		return 55.0
+	case "150mm", "dish_150mm":
+		return 152.0
+	case "6well":
+		return 9.6
+	case "12well":
+		return 3.8
+	case "24well":
+		return 1.9
+	case "48well":
+		return 0.95
+	case "96well":
+		return 0.32
+	default:
+		return 0
+	}
+}
+
+// EvaluateAnimalCage checks cage capacity overflow, duplicate AnimalIDs, mixed sex, and negative weight.
 func EvaluateAnimalCage(m AnimalCageModel) (distinctAnimals int, issues []string) {
 	seenID := map[string]bool{}
 	cageCount := map[string]int{}
+	cageSex := map[string]map[string]bool{}
 	maxPer := m.MaxPerCage
 	if maxPer <= 0 {
 		maxPer = 5
@@ -314,21 +347,33 @@ func EvaluateAnimalCage(m AnimalCageModel) (distinctAnimals int, issues []string
 	for _, a := range m.Animals {
 		aid := strings.TrimSpace(a.AnimalID)
 		if aid == "" {
-			issues = append(issues, fmt.Sprintf("槽位 %s 缺少独立 AnimalID", a.Slot))
+			issues = append(issues, fmt.Sprintf("槽位 %s 缺少独立动物编号", a.Slot))
 			continue
 		}
 		if seenID[aid] {
-			issues = append(issues, fmt.Sprintf("AnimalID 重复：%q", aid))
+			issues = append(issues, fmt.Sprintf("动物编号重复：%q", aid))
 		} else {
 			seenID[aid] = true
 			distinctAnimals++
 		}
+		if a.WeightG < 0 {
+			issues = append(issues, fmt.Sprintf("动物 %s 体重不能为负数（%.1f g）", aid, a.WeightG))
+		}
 		cid := firstNonEmpty(a.CageID, "Cage-1")
 		cageCount[cid]++
+		if sx := strings.ToUpper(strings.TrimSpace(a.Sex)); sx == "M" || sx == "F" {
+			if cageSex[cid] == nil {
+				cageSex[cid] = map[string]bool{}
+			}
+			cageSex[cid][sx] = true
+		}
 	}
 	for cid, cnt := range cageCount {
 		if cnt > maxPer {
 			issues = append(issues, fmt.Sprintf("笼位 %s 饲养 %d 只，超过伦理上限 %d 只/笼", cid, cnt, maxPer))
+		}
+		if cageSex[cid]["M"] && cageSex[cid]["F"] {
+			issues = append(issues, fmt.Sprintf("笼位 %s 存在雌雄混养，非繁育笼请核实分笼", cid))
 		}
 	}
 	return distinctAnimals, issues

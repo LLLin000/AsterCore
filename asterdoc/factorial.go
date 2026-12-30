@@ -226,16 +226,20 @@ func EvaluateFactorialMatrix(m FactorialMatrixModel) FactorialSummary {
 				Message: fmt.Sprintf("条件格 %q 独立生物学样本 n=%d 必须 >= 1。", c.GroupLabel, c.IndependentN),
 			})
 		}
-		if firstN == -1 {
-			firstN = c.IndependentN
-		} else if c.IndependentN != firstN {
-			sum.Balanced = false
+		if c.Role != "blank" {
+			if firstN == -1 {
+				firstN = c.IndependentN
+			} else if c.IndependentN != firstN {
+				sum.Balanced = false
+			}
 		}
 		rep := c.TechReplicates
 		if rep < 1 {
 			rep = 1
 		}
-		sum.TotalBiologicalUnits += c.IndependentN
+		if c.Role != "blank" {
+			sum.TotalBiologicalUnits += c.IndependentN
+		}
 		sum.TotalTechnicalWells += c.IndependentN * rep
 	}
 	if sum.ExpectedCombinations > 0 && len(m.Cells) != sum.ExpectedCombinations {

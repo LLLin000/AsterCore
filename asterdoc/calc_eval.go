@@ -1581,7 +1581,7 @@ func buildWave1RatioInput(doc *Document, data map[string]any) (scimath.RatioDilu
 
 func BuildWave1RatioInputForContext(doc *Document, opCtx PlateOperationContext, data map[string]any) (scimath.RatioDilutionInput, []string, error) {
 	inMap := calcInputsMap(data)
-	ratioDenom, err := optionalStrictFloat(inMap, "ratio_denom", 10, true, 1, "稀释比例分母必须大于 1")
+	ratioDenom, err := optionalStrictFloat(inMap, "ratio_denom", 10, false, 1, "稀释比例分母须大于等于 1")
 	if err != nil {
 		return scimath.RatioDilutionInput{}, nil, err
 	}

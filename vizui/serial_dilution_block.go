@@ -94,24 +94,6 @@ type SerialDilutionBlockState struct {
 
 var serialConcUnits = []string{"µM", "mM", "nM", "mg/mL", "µg/mL", "ng/mL", "U/mL", "X", "%"}
 
-// formatPipetteUL rounds pipette volumes to realistic bench instrument divisions:
-// < 10 uL -> at most 2 decimals; >= 10 uL -> at most 1 decimal (SCI-001).
-func formatPipetteUL(v float64) string {
-	if math.IsNaN(v) || math.IsInf(v, 0) {
-		return "—"
-	}
-	if math.Abs(v) < 1e-12 {
-		return "0"
-	}
-	prec := 1
-	if math.Abs(v) < 10 {
-		prec = 2
-	}
-	out := strconv.FormatFloat(v, 'f', prec, 64)
-	out = strings.TrimRight(out, "0")
-	return strings.TrimRight(out, ".")
-}
-
 func serialConcUnitOptions(current string) []components.SelectOption[string] {
 	opts := make([]components.SelectOption[string], 0, len(serialConcUnits)+1)
 	seen := false

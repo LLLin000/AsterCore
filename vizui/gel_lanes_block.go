@@ -220,7 +220,9 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 				s.Width(s.Fill),
 				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
 				s.Radius(float32(tok.ControlRadius)),
-				s.Background(tok.Danger.Alpha(0.10)),
+				s.Background(tok.RecessedWell),
+				s.BorderWidth(1),
+				s.BorderColor(tok.BorderSubtle),
 				s.BorderWidth(0),
 			).Children(func() {
 				ui.Text("阻断校验：" + blkIssue.Message).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.DangerText))

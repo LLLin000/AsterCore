@@ -252,7 +252,7 @@ func RenderAliquotTransferContent(tok tokens.Tokens, st *AliquotTransferState, m
 			title := firstNonEmptyViz(st.Model.Title, "1→N 样本分装与液体转移映射")
 			ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			wave1StatusBadge(tok, fmt.Sprintf("%d 来源 → %d 分装管", len(summarizeAliqSources(st.Model.Rows)), eval.TotalAliquots), "accent")
-			wave1StatusBadge(tok, fmt.Sprintf("分装 %.0f + 死容 %.0f / 母液 %.0f µL (余 %.0f µL)", eval.TotalDispensedUL, eval.TotalDeadUL, eval.TotalStockUL, eval.TotalRemainingUL), "neutral")
+			wave1StatusBadge(tok, fmt.Sprintf("分装 %s + 死容 %s / 母液 %s µL (余 %s µL)", formatPipetteUL(eval.TotalDispensedUL), formatPipetteUL(eval.TotalDeadUL), formatPipetteUL(eval.TotalStockUL), formatPipetteUL(eval.TotalRemainingUL)), "neutral")
 			blocked := false
 			for _, iss := range eval.Issues {
 				if iss.Blocking {
@@ -263,7 +263,7 @@ func RenderAliquotTransferContent(tok tokens.Tokens, st *AliquotTransferState, m
 			if blocked {
 				wave1StatusBadge(tok, "体积超支阻断", "danger")
 			} else {
-				wave1StatusBadge(tok, "体积守恒 ✓", "success")
+				wave1StatusBadge(tok, "体积守恒", "success")
 			}
 			ui.Spacer()
 			if !st.ReadOnly {
@@ -325,13 +325,13 @@ func RenderAliquotTransferContent(tok tokens.Tokens, st *AliquotTransferState, m
 							if src.conflict {
 								wave1StatusBadge(tok, "母液量冲突", "danger")
 							}
-							ui.Text(fmt.Sprintf("分装 %.0f · 管底 %.0f · 损耗 %.0f / 母液 %.0f µL", src.dispensed, src.holdupMax, src.lossSum, src.stockUL)).
+							ui.Text(fmt.Sprintf("分装 %s · 管底 %s · 损耗 %s / 母液 %s µL", formatPipetteUL(src.dispensed), formatPipetteUL(src.holdupMax), formatPipetteUL(src.lossSum), formatPipetteUL(src.stockUL))).
 								Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
 							ui.Spacer()
 							if rem < 0 {
-								wave1StatusBadge(tok, fmt.Sprintf("超支 %.0f µL", -rem), "danger")
+								wave1StatusBadge(tok, fmt.Sprintf("超支 %s µL", formatPipetteUL(-rem)), "danger")
 							} else {
-								wave1StatusBadge(tok, fmt.Sprintf("余 %.0f µL", rem), remTone)
+								wave1StatusBadge(tok, fmt.Sprintf("余 %s µL", formatPipetteUL(rem)), remTone)
 							}
 						})
 						if src.stockUL > 0 {
@@ -363,9 +363,6 @@ func RenderAliquotTransferContent(tok tokens.Tokens, st *AliquotTransferState, m
 							}
 							var opts []geo.RatioOption
 							opts = append(opts, geo.WithRatioHeight(float32(tok.Spacing8)), geo.WithRatioLabel(src.sourceID+" 分装比例"))
-							if !over && src.holdupMax > 0 {
-								opts = append(opts, geo.WithOverfill(float32(src.holdupMax/src.stockUL)))
-							}
 							geo.RatioBar(tok, segs, opts...)
 						}
 					})
@@ -373,6 +370,10 @@ func RenderAliquotTransferContent(tok tokens.Tokens, st *AliquotTransferState, m
 			})
 		}
 
+		srcRemByKey := map[string]float64{}
+		for _, src := range sources {
+			srcRemByKey[strings.ToLower(strings.TrimSpace(src.sourceID))] = src.stockUL - src.dispensed - src.holdupMax - src.lossSum
+		}
 		// Editable transfer rows
 		ui.Column().Style(
 			s.Width(s.Fill),
@@ -394,6 +395,9 @@ func RenderAliquotTransferContent(tok tokens.Tokens, st *AliquotTransferState, m
 					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
 				}
 				rem := r.StockVolUL - float64(len(r.DestIDs))*r.AliquotVolUL - r.DeadVolUL
+				if cumRem, ok := srcRemByKey[strings.ToLower(strings.TrimSpace(r.SourceID))]; ok {
+					rem = cumRem
+				}
 				remTone := "success"
 				if rem < 0 {
 					remTone = "danger"
@@ -409,8 +413,8 @@ func RenderAliquotTransferContent(tok tokens.Tokens, st *AliquotTransferState, m
 					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 						ui.Text(fmt.Sprintf("%d. %s", idx+1, firstNonEmptyViz(r.SourceID, "未命名源管"))).
 							Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-						wave1StatusBadge(tok, fmt.Sprintf("%.0f µL → %d×%.0f µL (+%.0f死)", r.StockVolUL, len(r.DestIDs), r.AliquotVolUL, r.DeadVolUL), "neutral")
-						wave1StatusBadge(tok, fmt.Sprintf("余 %.0f µL", rem), remTone)
+						wave1StatusBadge(tok, fmt.Sprintf("%s µL → %d×%s µL (+%s死)", formatPipetteUL(r.StockVolUL), len(r.DestIDs), formatPipetteUL(r.AliquotVolUL), formatPipetteUL(r.DeadVolUL)), "neutral")
+						wave1StatusBadge(tok, fmt.Sprintf("余 %s µL", formatPipetteUL(rem)), remTone)
 						ui.Text("→ " + strings.Join(r.DestIDs, ", ")).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 						ui.Spacer()
 						if !st.ReadOnly {
@@ -503,8 +507,19 @@ func RenderAliquotTransferContent(tok tokens.Tokens, st *AliquotTransferState, m
 							}
 							wave1PillKey(tok, fmt.Sprintf("aliq-dst-add:%s:%s", st.ID, rowID), "+1管", false, func() {
 								if ri := st.findRowIdx(rowID); ri >= 0 {
+									used := map[string]bool{}
+									for _, ar := range st.Model.Rows {
+										for _, d := range ar.DestIDs {
+											used[strings.TrimSpace(d)] = true
+										}
+									}
 									nextIdx := len(st.Model.Rows[ri].DestIDs) + 1
-									st.Model.Rows[ri].DestIDs = append(st.Model.Rows[ri].DestIDs, fmt.Sprintf("分装-%d", nextIdx))
+									cand := fmt.Sprintf("分装-%d", nextIdx)
+									for used[cand] {
+										nextIdx++
+										cand = fmt.Sprintf("分装-%d", nextIdx)
+									}
+									st.Model.Rows[ri].DestIDs = append(st.Model.Rows[ri].DestIDs, cand)
 									draft.destIDs.Set(strings.Join(st.Model.Rows[ri].DestIDs, ", "))
 									st.touch(true)
 								}

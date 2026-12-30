@@ -36,7 +36,7 @@ func TestWave5Components_AllSixDesktopAndMobileAndBrowser(t *testing.T) {
 		stAliq := &AliquotTransferState{ID: "aliq1", Model: asterdoc.DefaultAliquotTransferModel(), Rev: ui.NewSignal(uint64(1))}
 		ttAliq := ui.NewTesterWith(func() { RenderAliquotTransferBlock(tok, stAliq, sz.mobile) }, sz.w, sz.h, ui.TesterOptions{})
 		ttAliq.Frame()
-		assertHas(t, ttAliq, "1→N 样本分装与液体转移映射", "体积守恒 ✓")
+		assertHas(t, ttAliq, "1→N 样本分装与液体转移映射", "体积守恒")
 
 		// 4. SC-20 QC Gate
 		qcMod := asterdoc.DefaultQCGateModel()

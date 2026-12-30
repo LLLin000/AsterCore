@@ -203,10 +203,14 @@ func ParseAllocationMatrix(data map[string]any) (AllocationMatrixModel, error) {
 			}
 			sort.Strings(assignedKeys)
 			if len(assignedKeys) == 0 {
-				// Keep unmapped explicit control row anchored to first assay if available
-				if len(m.Assays) > 0 {
-					assignedKeys = []string{m.Assays[0].Key}
-				}
+				// Do NOT silently bind an unmapped control row to Assays[0] (SCI-002/SCI-003).
+				m.Controls = append(m.Controls, AllocationControlRow{
+					ControlID:   sid,
+					Label:       sid,
+					ControlKind: ctrlKind,
+					AssayKey:    "",
+				})
+				continue
 			}
 			for _, ak := range assignedKeys {
 				cKey := sid + "::" + ak

@@ -201,9 +201,18 @@ func EvaluateThermocycler(m ThermocyclerModel) ThermocyclerEval {
 			if rate <= 0 {
 				rate = 0.5
 			}
-			span := math.Abs(st.MeltEnd - st.MeltStart)
+			mStart := st.MeltStart
+			mEnd := st.MeltEnd
+			span := math.Abs(mEnd - mStart)
 			if span == 0 {
 				span = 30
+			}
+			if st.Kind == "melt_curve" {
+				// Ramp from previous block temp to MeltStart, then run the melt ramp once (no double-counting).
+				eval.RampSec += math.Abs(mStart-prevTemp) / ramp
+				eval.MeltSec += span / rate
+				prevTemp = mEnd
+				continue
 			}
 			eval.MeltSec += span / rate
 		}

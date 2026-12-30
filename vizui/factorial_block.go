@@ -96,12 +96,18 @@ func RenderFactorialMatrixContent(tok tokens.Tokens, st *FactorialMatrixState, m
 				})
 				wave1PillKey(tok, "fac-all-n-up:"+st.ID, "全组 n+1", false, func() {
 					for i := range st.Model.Cells {
+						if st.Model.Cells[i].Role == "blank" {
+							continue
+						}
 						st.Model.Cells[i].IndependentN++
 					}
 					st.touch(true)
 				})
 				wave1PillKey(tok, "fac-all-n-down:"+st.ID, "全组 n-1", false, func() {
 					for i := range st.Model.Cells {
+						if st.Model.Cells[i].Role == "blank" {
+							continue
+						}
 						if st.Model.Cells[i].IndependentN > 1 {
 							st.Model.Cells[i].IndependentN--
 						}

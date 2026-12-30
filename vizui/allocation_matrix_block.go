@@ -326,7 +326,7 @@ func RenderAllocationMatrixContent(tok tokens.Tokens, st *AllocationMatrixBlockS
 			bg, fg := tok.WarningBg, tok.WarningText
 			gState := geo.StatusBlocked
 			if d.Severity == "error" {
-				bg, fg = tok.DangerBg, tok.DangerText
+				bg, fg = tok.RecessedWell, tok.Text
 				gState = geo.StatusDanger
 			}
 			ui.Row().Style(

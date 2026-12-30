@@ -337,7 +337,7 @@ func RenderImageCompareContent(tok tokens.Tokens, st *ImageCompareBlockState, mo
 			bg, fg, bd := tok.WarningBg, tok.WarningText, tok.Warning.Alpha(0.35)
 			gState := geo.StatusBlocked
 			if d.Severity == "error" {
-				bg, fg, bd = tok.DangerBg, tok.DangerText, tok.Danger.Alpha(0.35)
+				bg, fg, bd = tok.RecessedWell, tok.Text, tok.BorderSubtle
 				gState = geo.StatusDanger
 			}
 			ui.Row().Style(
@@ -474,12 +474,24 @@ func renderImageSlotPanel(tok tokens.Tokens, st *ImageCompareBlockState, sl aste
 					ts := p.ShapeText(firstNonEmptyStr(sl.OrigName, sl.SlotID), s.FontSize(float32(tok.TextMeta)), 0)
 					p.Text(ts, r.X+12, r.Y+12, darkTok.TextMuted)
 				}
-				// Non-destructive ROI boxes
+				imgRect := r
+				if sl.WidthPx > 0 && sl.HeightPx > 0 && r.W > 0 && r.H > 0 {
+					natRatio := float32(sl.WidthPx) / float32(sl.HeightPx)
+					boxRatio := r.W / r.H
+					if natRatio > boxRatio {
+						h := r.W / natRatio
+						imgRect = ui.Rect{X: r.X, Y: r.Y + (r.H-h)*0.5, W: r.W, H: h}
+					} else {
+						w := r.H * natRatio
+						imgRect = ui.Rect{X: r.X + (r.W-w)*0.5, Y: r.Y, W: w, H: r.H}
+					}
+				}
+				// Non-destructive ROI boxes aligned to true ui.Contain image bounds
 				for rIdx, roi := range sl.ROIs {
-					rx := r.X + float32(roi.X)*r.W
-					ry := r.Y + float32(roi.Y)*r.H
-					rw := float32(roi.W) * r.W
-					rh := float32(roi.H) * r.H
+					rx := imgRect.X + float32(roi.X)*imgRect.W
+					ry := imgRect.Y + float32(roi.Y)*imgRect.H
+					rw := float32(roi.W) * imgRect.W
+					rh := float32(roi.H) * imgRect.H
 					if rw < 8 {
 						rw = 8
 					}
@@ -492,19 +504,19 @@ func renderImageSlotPanel(tok tokens.Tokens, st *ImageCompareBlockState, sl aste
 					}
 					p.Border(ui.Rect{X: rx, Y: ry, W: rw, H: rh}, roiCol, 1.5, 2)
 					rts := p.ShapeText(roi.Label, s.FontSize(float32(tok.TextMeta)), 0)
-					p.Text(rts, rx+2, max(r.Y+2, ry-float32(rts.Height)-1), roiCol)
+					p.Text(rts, rx+2, max(imgRect.Y+2, ry-float32(rts.Height)-1), roiCol)
 				}
-				// Calibrated physical scale bar (bottom-right)
+				// Calibrated physical scale bar (bottom-right of true image rect)
 				if sb.Valid {
-					barW := float32(sb.BarFraction) * r.W
+					barW := float32(sb.BarFraction) * imgRect.W
 					if barW < 10 {
 						barW = 10
 					}
-					if barW > r.W*0.6 {
-						barW = r.W * 0.6
+					if barW > imgRect.W*0.6 {
+						barW = imgRect.W * 0.6
 					}
-					bx := r.X + r.W - barW - 10
-					by := r.Y + r.H - 12
+					bx := imgRect.X + imgRect.W - barW - 10
+					by := imgRect.Y + imgRect.H - 12
 					p.Fill(ui.Rect{X: bx, Y: by, W: barW, H: 3}, darkTok.Text, 1)
 					sts := p.ShapeText(sb.Label, s.FontSize(float32(tok.TextMeta)), 0)
 					p.Text(sts, bx+(barW-float32(sts.Width))*0.5, by-float32(sts.Height)-2, darkTok.Text)

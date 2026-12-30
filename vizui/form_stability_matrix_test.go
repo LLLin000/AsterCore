@@ -129,7 +129,7 @@ func TestSciBlock_AtomicLabelInputGeometry_4Viewports(t *testing.T) {
 				ttSeedFull := ui.NewTesterWith(func() { RenderCellSeedingBlock(tok, seedFull, false) }, w, 900, ui.TesterOptions{})
 				ttSeedFull.Frame()
 				assertSameRowControl(t, ttSeedFull, "计算来源", "独立手动", w)
-				for _, lbl := range []string{"目标孔数", "各大格活细胞", "死细胞(可选)", "稀释倍数", "每孔细胞", "单孔体积(µL)", "余量(%)"} {
+				for _, lbl := range []string{"目标孔数", "各大格活细胞", "死细胞(可选)", "稀释倍数 ×", "每孔细胞", "单孔体积(µL)", "余量(%)"} {
 					findPairedTextField(t, ttSeedFull, lbl, w)
 				}
 
@@ -267,7 +267,7 @@ func TestSciBlock_CellSeeding_RealFormInteractionMatrix(t *testing.T) {
 	tt.Frame()
 
 	// 2. Type decimal intermediate "0." -> "0.5" in dilution factor without losing focus or clearing draft.
-	_, dilBox := findPairedTextField(t, tt, "稀释倍数", 960)
+	_, dilBox := findPairedTextField(t, tt, "稀释倍数 ×", 960)
 	clickFieldAndTypeChars(t, tt, dilBox, "0.")
 	if !tt.HasText("稀释倍数必须大于 0") {
 		t.Fatalf("expected gentle validation for intermediate '0.', got %v", tt.Texts())
@@ -358,7 +358,7 @@ func TestSciBlock_CellSeeding_RealFormInteractionMatrix(t *testing.T) {
 	if cmp.SeedingInput.ActualStockCellsPerML == nil || *cmp.SeedingInput.ActualStockCellsPerML != 1e6 {
 		t.Fatalf("expected ActualStockCellsPerML=1e6, got %v", cmp.SeedingInput.ActualStockCellsPerML)
 	}
-	assertHas(t, ttCmp, "可执行", "66.0 µL")
+	assertHas(t, ttCmp, "可执行", "66 µL")
 }
 
 func TestSciBlock_RatioPrep_RealFormInteractionMatrix(t *testing.T) {
@@ -387,7 +387,7 @@ func TestSciBlock_RatioPrep_RealFormInteractionMatrix(t *testing.T) {
 	// 2. Invalid <= 1 and Inf values rejected gently without clearing draft or panicking.
 	before := changes
 	clickFieldAndTypeChars(t, tt, denomBox, "Inf")
-	if !tt.HasText("稀释分母必须大于 1") {
+	if !tt.HasText("稀释分母须大于等于 1") {
 		t.Fatalf("expected gentle validation for Inf, got %v", tt.Texts())
 	}
 	if changes != before {

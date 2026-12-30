@@ -675,8 +675,8 @@ func pairedValues(g1, g2 string, lookup map[string]map[string][]float64) ([]floa
 // wilcoxonSignedRankTest performs a two-sided Wilcoxon signed-rank test on paired differences
 // using average ranks for ties, dropping zero differences, with continuity-corrected normal approximation.
 func wilcoxonSignedRankTest(a, b []float64) (wStat, p float64, estimable bool, reason string) {
-	if len(a) != len(b) || len(a) < 2 {
-		return math.NaN(), math.NaN(), false, fmt.Sprintf("Wilcoxon signed-rank requires equal paired lengths >= 2 (got %d vs %d)", len(a), len(b))
+	if len(a) != len(b) || len(a) < 5 {
+		return math.NaN(), math.NaN(), false, fmt.Sprintf("Wilcoxon 符号秩检验需至少 5 对样本（当前 %d 对）；小样本正态近似不可靠", len(a))
 	}
 	type diffObs struct {
 		abs  float64

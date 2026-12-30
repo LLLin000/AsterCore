@@ -411,6 +411,9 @@ func ComputeProtectedPlateLayout(spec ProtectedPlateSpec) (PlateLayoutPlateResul
 		Groups:     map[string][]string{},
 		Roles:      map[string]string{},
 	}
+	for w := range edgeSet {
+		res.Roles[w] = "edge_pbs"
+	}
 	pinned := map[string]bool{}
 	pinnedByGroup := map[string]int{}
 	finalWells := map[string]PlateWellState{}
@@ -538,7 +541,10 @@ func ComputeProtectedPlateLayout(spec ProtectedPlateSpec) (PlateLayoutPlateResul
 		assigned[w] = true
 	}
 	for w := range assigned {
-		if res.Roles[w] == "blank" || res.Roles[w] == "edge_pbs" {
+		if res.Roles[w] == "edge_pbs" {
+			continue
+		}
+		if res.Roles[w] == "blank" {
 			res.BlankWells++
 		} else {
 			res.SampleWells++

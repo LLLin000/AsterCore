@@ -16,6 +16,7 @@ type PlateHeatmapWell struct {
 	GroupID       string
 	GroupName     string
 	SampleID      string
+	Role          string
 	Value         *float64
 	RawValue      string
 	Status        string
@@ -47,6 +48,8 @@ func plateHeatmapDims(format int) (int, int) {
 		return 16, 24
 	case 12:
 		return 3, 4
+	case 6:
+		return 2, 3
 	default:
 		return 8, 12
 	}
@@ -112,6 +115,9 @@ func (st *PlateHeatmapState) valueRange() (float64, float64, bool) {
 	var lo, hi float64
 	found := false
 	for _, w := range st.Wells {
+		if strings.EqualFold(strings.TrimSpace(w.Role), "edge_pbs") {
+			continue
+		}
 		if w.Status == "ok" && w.Value != nil {
 			v := *w.Value
 			if !found || v < lo {

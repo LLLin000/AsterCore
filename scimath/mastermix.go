@@ -102,7 +102,8 @@ func EvalMasterMix(in MasterMixInput) MasterMixPlan {
 		return plan
 	}
 	if plan.OveragePct < 0 || math.IsNaN(plan.OveragePct) || math.IsInf(plan.OveragePct, 0) {
-		plan.OveragePct = 0
+		plan.BlockingErr = "配制余量百分比必须为非负有限数值"
+		return plan
 	}
 	plan.Multiplier = float64(plan.ReactionCount) * (1.0 + plan.OveragePct/100.0)
 
@@ -141,8 +142,8 @@ func EvalMasterMix(in MasterMixInput) MasterMixPlan {
 		}
 		switch mode {
 		case MasterMixModeFixedVol:
-			if c.PerRxnUL < 0 || math.IsNaN(c.PerRxnUL) {
-				plan.BlockingErr = fmt.Sprintf("组分 %q 单反应体积不能为负", c.Name)
+			if c.PerRxnUL < 0 || math.IsNaN(c.PerRxnUL) || math.IsInf(c.PerRxnUL, 0) {
+				plan.BlockingErr = fmt.Sprintf("组分 %q 单反应体积必须为非负有限数值", c.Name)
 				return plan
 			}
 			perRxnByID[i] = c.PerRxnUL
@@ -218,7 +219,7 @@ func EvalMasterMix(in MasterMixInput) MasterMixPlan {
 	}
 
 	if balanceCount > 1 {
-		plan.BlockingErr = "最多允许一个“补足体系 (balance_water)”水相行"
+		plan.BlockingErr = "最多允许一个“补足体系（自动补水）”水相行"
 		return plan
 	}
 

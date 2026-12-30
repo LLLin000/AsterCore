@@ -49,6 +49,10 @@ func ComputeCentrifuge(in CentrifugeInput) CentrifugeResult {
 	if !w6Finite(in.TempC) {
 		return CentrifugeResult{Valid: false, Error: "离心温度必须为有效有限数值"}
 	}
+	if in.TempC < -20 || in.TempC > 45 {
+		// Soft bench warning for implausible benchtop centrifuge temperatures.
+		return CentrifugeResult{Valid: true, RadiusMM: in.RadiusMM, RadiusCM: in.RadiusMM / 10.0, DurationMin: in.DurationMin, RPM: in.RPM, RCF: in.RCF, SafetyWarn: fmt.Sprintf("离心温度 %.1f °C 超出常见台式离心机范围（-20～45 °C），请复核", in.TempC)}
+	}
 	rCM := in.RadiusMM / 10.0
 	const k = 1.118e-5
 	mode := strings.ToLower(strings.TrimSpace(in.Mode))

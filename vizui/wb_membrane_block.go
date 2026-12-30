@@ -191,7 +191,7 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 			gState := geo.StatusBlocked
 			prefix := "提醒："
 			if iss.Severity == "error" || iss.Blocking {
-				bg, fg = tok.Danger.Alpha(0.10), tok.DangerText
+				bg, fg = tok.RecessedWell, tok.Text
 				gState = geo.StatusDanger
 				prefix = "阻断警告："
 			}

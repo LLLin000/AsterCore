@@ -494,7 +494,7 @@ func ComputePlateShrinkImpactInDoc(doc *Document, p *Plate, targetRows, targetCo
 		if !ok {
 			return "", false
 		}
-		if r >= 0 && r < targetRows && c >= 0 && c < targetCols {
+		if r >= 0 && r < targetRows && c >= 1 && c <= targetCols {
 			return uw, false
 		}
 		return uw, true
