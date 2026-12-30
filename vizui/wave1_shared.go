@@ -45,6 +45,37 @@ func bumpRev(rev *ui.Signal[uint64]) {
 	}
 }
 
+func safeCurrentContext() *ui.Context {
+	defer func() { _ = recover() }()
+	return ui.Current()
+}
+
+// wave1RunUnowned runs signal writes outside an active MyGo owned scope
+// (component body, memo, or effect) while staying synchronous so host view
+// builders observe up-to-date drafts on the very first frame. Outside a UI
+// context it calls fn directly with zero reactive overhead.
+func wave1RunUnowned(fn func()) {
+	if fn == nil {
+		return
+	}
+	if safeCurrentContext() == nil {
+		fn()
+		return
+	}
+	// Watch's apply callback runs untracked and outside the owned scope in MyGo;
+	// reading a local signal keeps Watch.Static() false.
+	gate := ui.NewSignal(false)
+	ui.Watch(gate.Get, func(_, _ bool) {
+		fn()
+	})
+}
+
+func setSignalIfChanged[T comparable](sig *ui.Signal[T], next T) {
+	if sig != nil && sig.Peek() != next {
+		sig.Set(next)
+	}
+}
+
 func wave1Pill(tok tokens.Tokens, label string, active bool, onClick func()) {
 	wave1PillKey(tok, "", label, active, onClick)
 }

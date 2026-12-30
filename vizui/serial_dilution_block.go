@@ -91,6 +91,7 @@ type SerialDilutionBlockState struct {
 
 	interactCtrl *interact.SessionController
 	overfillSig  *ui.Signal[float64]
+	inEvent      int
 }
 
 var serialConcUnits = []string{"µM", "mM", "nM", "mg/mL", "µg/mL", "ng/mL", "U/mL", "X", "%"}
@@ -293,6 +294,37 @@ func (st *SerialDilutionBlockState) isFieldFocused(label string) bool {
 	return st.focusedKey == st.keyPrefix(false)+":"+label || st.focusedKey == st.keyPrefix(true)+":"+label
 }
 
+func (st *SerialDilutionBlockState) runSignalWrite(fn func()) {
+	if fn == nil {
+		return
+	}
+	if st != nil && st.inEvent > 0 {
+		fn()
+		return
+	}
+	wave1RunUnowned(fn)
+}
+
+func (st *SerialDilutionBlockState) watchUnitDraft() {
+	// Keep unitDraft aligned with direct model mutations inside ui.Watch's apply
+	// callback (non-owned scope) so initial mount never emits OwnedWrites, triggers
+	// a spurious OnChange commit, or reverts ConcUnit.
+	initialized := false
+	ui.Watch(st.unitDraft.Get, func(next, _ string) {
+		if !initialized {
+			initialized = true
+			if st.ConcUnit != "" && next != st.ConcUnit {
+				st.unitDraft.Set(st.ConcUnit)
+			}
+			return
+		}
+		if next != "" && next != st.ConcUnit {
+			st.ConcUnit = next
+			st.notify()
+		}
+	})
+}
+
 // SyncFromExternal refreshes drafts when external edits (Undo/Redo, YAML sync) update inputs,
 // without clobbering the actively focused input draft or unresolved parse errors on unchanged fields.
 func (st *SerialDilutionBlockState) SyncFromExternal(topConc, factor float64, stepCount int, stepVolUL, deadVolUL float64, includeZero bool) {
@@ -310,35 +342,20 @@ func (st *SerialDilutionBlockState) SyncFromExternal(topConc, factor float64, st
 	st.ensureDrafts()
 	if prevTop != topConc || st.topParseErr == "" {
 		st.topParseErr = ""
-		if !st.isFieldFocused("起始浓度") {
-			st.topDraft.Set(formatFloatCleanZero(topConc))
-		}
 	}
 	if prevFactor != factor || st.factorParseErr == "" {
 		st.factorParseErr = ""
-		if !st.isFieldFocused("稀释倍数") {
-			st.factorDraft.Set(formatFloatCleanZero(factor))
-		}
 	}
 	if prevSteps != stepCount || st.stepsParseErr == "" {
 		st.stepsParseErr = ""
-		if !st.isFieldFocused("步数") {
-			st.stepsDraft.Set(strconv.Itoa(stepCount))
-		}
 	}
 	if prevVol != stepVolUL || st.volParseErr == "" {
 		st.volParseErr = ""
-		if !st.isFieldFocused("每步 µL") {
-			st.volDraft.Set(formatFloatCleanZero(stepVolUL))
-		}
 	}
 	if prevDead != deadVolUL || st.deadParseErr == "" {
 		st.deadParseErr = ""
-		if !st.isFieldFocused("死体积 µL") {
-			st.deadDraft.Set(formatFloatCleanZero(deadVolUL))
-		}
 	}
-	st.SyncDraftsFromModel()
+	st.runSignalWrite(st.syncDraftsSignals)
 }
 
 // SyncDraftsFromModel synchronizes all unfocused input drafts, unit selector, stock draft,
@@ -348,30 +365,34 @@ func (st *SerialDilutionBlockState) SyncDraftsFromModel() {
 		return
 	}
 	st.ensureDrafts()
+	st.runSignalWrite(st.syncDraftsSignals)
+}
+
+func (st *SerialDilutionBlockState) syncDraftsSignals() {
 	if !st.isFieldFocused("起始浓度") {
-		st.topDraft.Set(formatFloatCleanZero(st.TopConc))
+		setSignalIfChanged(st.topDraft, formatFloatCleanZero(st.TopConc))
 	}
 	if !st.isFieldFocused("稀释倍数") {
-		st.factorDraft.Set(formatFloatCleanZero(st.DilutionFactor))
+		setSignalIfChanged(st.factorDraft, formatFloatCleanZero(st.DilutionFactor))
 	}
 	if !st.isFieldFocused("步数") {
-		st.stepsDraft.Set(strconv.Itoa(st.StepCount))
+		setSignalIfChanged(st.stepsDraft, strconv.Itoa(st.StepCount))
 	}
 	if !st.isFieldFocused("每步 µL") {
-		st.volDraft.Set(formatFloatCleanZero(st.StepVolumeUL))
+		setSignalIfChanged(st.volDraft, formatFloatCleanZero(st.StepVolumeUL))
 	}
 	if !st.isFieldFocused("死体积 µL") {
-		st.deadDraft.Set(formatFloatCleanZero(st.DeadVolumeUL))
+		setSignalIfChanged(st.deadDraft, formatFloatCleanZero(st.DeadVolumeUL))
 	}
-	if st.ConcUnit != "" && st.unitDraft.Peek() != st.ConcUnit {
-		st.unitDraft.Set(st.ConcUnit)
+	if st.ConcUnit != "" {
+		setSignalIfChanged(st.unitDraft, st.ConcUnit)
 	}
 	if !st.isFieldFocused("母液浓度") {
 		stockTxt := ""
 		if st.StockConc > 0 {
 			stockTxt = formatFloatCleanZero(st.StockConc)
 		}
-		st.stockConcDraft.Set(stockTxt)
+		setSignalIfChanged(st.stockConcDraft, stockTxt)
 	}
 	st.syncOverfillSig()
 	st.Recompute()
@@ -548,9 +569,7 @@ func (st *SerialDilutionBlockState) derivedOverfillPct() float64 {
 }
 
 func (st *SerialDilutionBlockState) syncOverfillSig() {
-	if st.overfillSig != nil {
-		st.overfillSig.Set(st.derivedOverfillPct())
-	}
+	setSignalIfChanged(st.overfillSig, st.derivedOverfillPct())
 }
 
 func (st *SerialDilutionBlockState) Recompute() {
@@ -599,6 +618,8 @@ func (st *SerialDilutionBlockState) notify() {
 	st.Recompute()
 	bumpRev(st.Rev)
 	if st.OnChange != nil && st.ValidationErr == "" {
+		st.inEvent++
+		defer func() { st.inEvent-- }()
 		st.OnChange()
 	}
 }
@@ -676,17 +697,7 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 
 		// Inputs sit OUTSIDE wave1Show(st.Rev) so live recomputation never unmounts focused TextInputs.
 		if !st.ReadOnly {
-			// Keep unitDraft aligned with direct model mutations before ui.Watch attaches
-			// so initial mount never triggers a spurious OnChange commit or reverts ConcUnit.
-			if st.ConcUnit != "" && st.unitDraft.Peek() != st.ConcUnit {
-				st.unitDraft.Set(st.ConcUnit)
-			}
-			ui.Watch(st.unitDraft.Get, func(next, _ string) {
-				if next != "" && next != st.ConcUnit {
-					st.ConcUnit = next
-					st.notify()
-				}
-			})
+			st.watchUnitDraft()
 			pfx := st.keyPrefix(false)
 			field := func(label string, sig *ui.Signal[string], placeholder string, apply func(string, bool)) {
 				key := pfx + ":" + label
@@ -1200,15 +1211,7 @@ func renderSerialDilutionCompact(tok tokens.Tokens, st *SerialDilutionBlockState
 			})
 		},
 		func() {
-			if st.ConcUnit != "" && st.unitDraft.Peek() != st.ConcUnit {
-				st.unitDraft.Set(st.ConcUnit)
-			}
-			ui.Watch(st.unitDraft.Get, func(next, _ string) {
-				if next != "" && next != st.ConcUnit {
-					st.ConcUnit = next
-					st.notify()
-				}
-			})
+			st.watchUnitDraft()
 			pfx := st.keyPrefix(true)
 			field := func(label string, sig *ui.Signal[string], placeholder string, apply func(string, bool)) {
 				key := pfx + ":" + label
