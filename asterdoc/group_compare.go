@@ -50,6 +50,7 @@ type GroupCompareEval struct {
 	DeltaDeltaCt          *analysis.DeltaDeltaCtResult `json:"deltaDeltaCt,omitempty"`
 	Comparison            *analysis.GroupCompareResult `json:"comparison,omitempty"`
 	PseudoReplicationWarn string                       `json:"pseudoReplicationWarn,omitempty"`
+	PairingWarn           string                       `json:"pairingWarn,omitempty"`
 }
 
 // IsGroupCompareModule reports whether a data_table@1 payload encodes SC-27.
@@ -184,6 +185,7 @@ func EvaluateGroupCompare(m GroupCompareModel) GroupCompareEval {
 			in = append(in, analysis.DeltaCtInput{
 				Group:          r.Group,
 				SampleID:       r.SampleID,
+				PairID:         r.PairID,
 				Gene:           firstNonEmpty(r.Gene, m.TargetGene),
 				Ct:             r.Value,
 				IsReference:    r.IsReference || (m.ReferenceGene != "" && strings.EqualFold(r.Gene, m.ReferenceGene)),
@@ -202,11 +204,16 @@ func EvaluateGroupCompare(m GroupCompareModel) GroupCompareEval {
 		if err != nil {
 			return GroupCompareEval{Valid: false, Error: err.Error()}
 		}
+		var pairWarn string
+		if dd.StatsComparison != nil {
+			pairWarn = dd.StatsComparison.PairingWarn
+		}
 		return GroupCompareEval{
 			Valid:                 true,
 			DeltaDeltaCt:          &dd,
 			Comparison:            dd.StatsComparison,
 			PseudoReplicationWarn: dd.PseudoReplicationWarn,
+			PairingWarn:           pairWarn,
 		}
 	}
 	meas := make([]analysis.GroupMeasurement, 0, len(m.Rows))
@@ -230,6 +237,7 @@ func EvaluateGroupCompare(m GroupCompareModel) GroupCompareEval {
 		Valid:                 true,
 		Comparison:            &cmp,
 		PseudoReplicationWarn: cmp.PseudoReplicationWarn,
+		PairingWarn:           cmp.PairingWarn,
 	}
 }
 
@@ -240,6 +248,7 @@ func (m GroupCompareModel) ToBlockMap(blockID string) map[string]any {
 	cols := []map[string]any{
 		{"key": "group", "label": "组别", "value_kind": "text"},
 		{"key": "sample_id", "label": "独立样本 ID", "value_kind": "text"},
+		{"key": "pair_id", "label": "配对 ID", "value_kind": "text"},
 		{"key": "gene", "label": "基因/指标", "value_kind": "text"},
 		{"key": "tech_rep", "label": "技术复孔", "value_kind": "text"},
 		{"key": "value", "label": "实测值", "value_kind": "number"},

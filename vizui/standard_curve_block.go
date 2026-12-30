@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterUI/geo"
-	"github.com/LLLin000/AsterUI/geo/interact"
 	"github.com/LLLin000/AsterUI/motion"
 	"github.com/LLLin000/AsterUI/tokens"
 	s "github.com/egoist/mygo/style"
@@ -49,6 +48,7 @@ type StandardCurveBlockState struct {
 	Metric              string
 	Unit                string
 	Model               string
+	XScale              string // "" (auto: log10 for 4PL, linear otherwise) | "linear" | "log10"
 	Converged           bool
 	ConvergenceErr      string
 	R2                  float64
@@ -82,9 +82,6 @@ type StandardCurveBlockState struct {
 	OnModelChange       func(string)
 	OnTogglePoint       func(idx int)
 	OnChange            func()
-
-	interactCtrl *interact.SessionController
-	pointSigs    []*ui.Signal[interact.CurvePoint]
 }
 
 func (st *StandardCurveBlockState) ensure() {
@@ -97,23 +94,189 @@ func (st *StandardCurveBlockState) ensure() {
 	if st.Model == "" {
 		st.Model = "ols"
 	}
-	ensureInteractCtrl(&st.interactCtrl)
-	if len(st.pointSigs) != len(st.Points) {
-		next := make([]*ui.Signal[interact.CurvePoint], len(st.Points))
-		for i, pt := range st.Points {
-			lbl := pt.Label
-			if lbl == "" {
-				lbl = formatFloatCleanZero(pt.X)
-			}
-			next[i] = ui.NewSignal(interact.CurvePoint{
-				X:        pt.X,
-				Y:        pt.Y,
-				Excluded: !pt.isIncluded(),
-				Label:    lbl,
-			})
-		}
-		st.pointSigs = next
+}
+
+func (st *StandardCurveBlockState) useLog10X() bool {
+	if st == nil {
+		return false
 	}
+	switch strings.ToLower(strings.TrimSpace(st.XScale)) {
+	case "log10", "log":
+		return true
+	case "linear", "lin":
+		return false
+	default:
+		if !strings.EqualFold(st.Model, "4pl") {
+			return false
+		}
+		for _, p := range st.Points {
+			if p.X > 0 {
+				return true
+			}
+		}
+		for _, cp := range st.CurveSamples {
+			if cp.X > 0 {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+func localizeStandardCurveWarning(w string) string {
+	trimmed := strings.TrimSpace(w)
+	low := strings.ToLower(trimmed)
+	switch {
+	case strings.Contains(low, "top/bottom span is degenerate") || strings.Contains(low, "nearly flat"):
+		return "4PL 上下渐近线跨度接近平坦，拟合可能存在歧义"
+	case strings.Contains(low, "greatly exceeds observed signal range"):
+		return "4PL 拟合跨度显著超出实测信号范围，渐近线约束不足"
+	case strings.Contains(low, "ec50") && strings.Contains(low, "outside calibration range"):
+		return "4PL EC50 落在校准范围之外，拟合可能存在歧义"
+	case strings.Contains(low, "hillslope") && strings.Contains(low, "> 5"):
+		return "4PL |HillSlope| > 5，过渡区过于陡峭"
+	default:
+		return trimmed
+	}
+}
+
+func evalCurvePrediction(st *StandardCurveBlockState, x float64, isLinear bool, slope, intercept float64, linearCount int) (float64, bool) {
+	if st == nil || math.IsNaN(x) || math.IsInf(x, 0) {
+		return 0, false
+	}
+	if strings.EqualFold(st.Model, "4pl") && st.EC50 > 0 && st.HillSlope != 0 && st.Top != st.Bottom {
+		if x == 0 {
+			if st.HillSlope > 0 {
+				return st.Top, true
+			}
+			return 0, false
+		}
+		if x > 0 {
+			y := st.Bottom + (st.Top-st.Bottom)/(1+math.Pow(x/st.EC50, st.HillSlope))
+			if !math.IsNaN(y) && !math.IsInf(y, 0) {
+				return y, true
+			}
+		}
+	}
+	if len(st.CurveSamples) >= 2 {
+		type xy struct{ x, y float64 }
+		samples := make([]xy, 0, len(st.CurveSamples))
+		for _, cp := range st.CurveSamples {
+			if !math.IsNaN(cp.X) && !math.IsInf(cp.X, 0) && !math.IsNaN(cp.Y) && !math.IsInf(cp.Y, 0) {
+				samples = append(samples, xy{cp.X, cp.Y})
+			}
+		}
+		if len(samples) >= 2 {
+			sort.Slice(samples, func(i, j int) bool { return samples[i].x < samples[j].x })
+			if x >= samples[0].x && x <= samples[len(samples)-1].x {
+				for i := 0; i < len(samples)-1; i++ {
+					a, b := samples[i], samples[i+1]
+					if x >= a.x && x <= b.x {
+						if b.x == a.x {
+							return a.y, true
+						}
+						t := (x - a.x) / (b.x - a.x)
+						return a.y + t*(b.y-a.y), true
+					}
+				}
+			}
+		}
+	}
+	if isLinear && linearCount >= 2 {
+		return slope*x + intercept, true
+	}
+	return 0, false
+}
+
+// ResolveStandardResiduals aligns residuals with ALL st.Points (including excluded outliers)
+// so excluding a calibration point never hides the residual audit plot.
+// It returns ok=false when a non-OLS model has neither supplied residuals nor a fitted curve/params.
+func ResolveStandardResiduals(st *StandardCurveBlockState) (res map[int]float64, ok bool) {
+	if st == nil || len(st.Points) == 0 {
+		return nil, false
+	}
+	isLinear := st.Model == "" || strings.EqualFold(st.Model, "ols") || strings.EqualFold(st.Model, "linear")
+	var sx, sy float64
+	n := 0
+	includedIdxs := make([]int, 0, len(st.Points))
+	for i, p := range st.Points {
+		if p.isIncluded() && !math.IsNaN(p.X) && !math.IsInf(p.X, 0) && !math.IsNaN(p.Y) && !math.IsInf(p.Y, 0) {
+			includedIdxs = append(includedIdxs, i)
+			sx += p.X
+			sy += p.Y
+			n++
+		}
+	}
+	slope, intercept := 0.0, 0.0
+	if isLinear && n >= 2 {
+		mx, my := sx/float64(n), sy/float64(n)
+		var num, den float64
+		for _, i := range includedIdxs {
+			p := st.Points[i]
+			num += (p.X - mx) * (p.Y - my)
+			den += (p.X - mx) * (p.X - mx)
+		}
+		if den != 0 {
+			slope = num / den
+		}
+		intercept = my - slope*mx
+	}
+
+	out := make(map[int]float64, len(st.Points))
+	// Case 1: full 1:1 aligned residuals supplied for every point.
+	if len(st.Residuals) == len(st.Points) {
+		for i, rv := range st.Residuals {
+			if !math.IsNaN(rv) && !math.IsInf(rv, 0) {
+				out[i] = rv
+			}
+		}
+		return out, len(out) > 0
+	}
+	// Case 2: included-only residuals supplied (e.g. direct fit.Residuals from analysis.FitStandardCurve).
+	if len(st.Residuals) > 0 && len(st.Residuals) == len(includedIdxs) {
+		for k, idx := range includedIdxs {
+			rv := st.Residuals[k]
+			if !math.IsNaN(rv) && !math.IsInf(rv, 0) {
+				out[idx] = rv
+			}
+		}
+		// Compute true y_obs - y_hat audit residuals for excluded points whenever a curve model exists.
+		for i, pt := range st.Points {
+			if pt.isIncluded() {
+				continue
+			}
+			if yHat, hasPred := evalCurvePrediction(st, pt.X, isLinear, slope, intercept, n); hasPred {
+				rv := pt.Y - yHat
+				if !math.IsNaN(rv) && !math.IsInf(rv, 0) {
+					out[i] = rv
+				}
+			}
+		}
+		return out, len(out) > 0
+	}
+	// Case 3: linear OLS model computes exact residuals for all points.
+	if isLinear && n >= 2 {
+		for i, pt := range st.Points {
+			rv := pt.Y - (slope*pt.X + intercept)
+			if !math.IsNaN(rv) && !math.IsInf(rv, 0) {
+				out[i] = rv
+			}
+		}
+		return out, len(out) > 0
+	}
+	// Case 4: non-OLS with explicit curve samples or 4PL params computes true y_obs - y_hat.
+	if len(st.CurveSamples) >= 2 || (strings.EqualFold(st.Model, "4pl") && st.EC50 > 0 && st.HillSlope != 0 && st.Top != st.Bottom) {
+		for i, pt := range st.Points {
+			if yHat, hasPred := evalCurvePrediction(st, pt.X, false, 0, 0, 0); hasPred {
+				rv := pt.Y - yHat
+				if !math.IsNaN(rv) && !math.IsInf(rv, 0) {
+					out[i] = rv
+				}
+			}
+		}
+		return out, len(out) > 0
+	}
+	return nil, false
 }
 
 func (pt StandardPointSpec) isIncluded() bool { return pt.Included && !pt.Excluded }
@@ -167,33 +330,62 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 	}
 	mid, deep, _ := editorialSteelColors(tok)
 
-	// bounds from included/all points + unknowns conc
+	useLogX := st.useLog10X()
+	hasNonPositiveX := false
+	mapDomainX := func(x float64) (float64, bool) {
+		if !useLogX {
+			if math.IsNaN(x) || math.IsInf(x, 0) {
+				return 0, false
+			}
+			return x, true
+		}
+		if x <= 0 || math.IsNaN(x) || math.IsInf(x, 0) {
+			return 0, false
+		}
+		return math.Log10(x), true
+	}
+
+	// bounds from included/all points + curve samples + unknowns
 	minX, maxX, minY, maxY := math.Inf(1), math.Inf(-1), math.Inf(1), math.Inf(-1)
 	for _, p := range st.Points {
-		minX = math.Min(minX, p.X)
-		maxX = math.Max(maxX, p.X)
+		if mx, ok := mapDomainX(p.X); ok {
+			minX = math.Min(minX, mx)
+			maxX = math.Max(maxX, mx)
+		} else if useLogX && p.X <= 0 {
+			hasNonPositiveX = true
+		}
 		minY = math.Min(minY, p.Y)
 		maxY = math.Max(maxY, p.Y)
 	}
 	for _, cp := range st.CurveSamples {
-		if math.IsNaN(cp.X) || math.IsInf(cp.X, 0) || math.IsNaN(cp.Y) || math.IsInf(cp.Y, 0) {
-			continue
+		if mx, ok := mapDomainX(cp.X); ok {
+			minX = math.Min(minX, mx)
+			maxX = math.Max(maxX, mx)
 		}
-		minX = math.Min(minX, cp.X)
-		maxX = math.Max(maxX, cp.X)
-		minY = math.Min(minY, cp.Y)
-		maxY = math.Max(maxY, cp.Y)
+		if !math.IsNaN(cp.Y) && !math.IsInf(cp.Y, 0) {
+			minY = math.Min(minY, cp.Y)
+			maxY = math.Max(maxY, cp.Y)
+		}
 	}
 	for _, u := range st.Unknowns {
 		if u.Conc != nil {
-			minX = math.Min(minX, *u.Conc)
-			maxX = math.Max(maxX, *u.Conc)
+			if mx, ok := mapDomainX(*u.Conc); ok {
+				minX = math.Min(minX, mx)
+				maxX = math.Max(maxX, mx)
+			}
 		}
 		minY = math.Min(minY, u.Signal)
 		maxY = math.Max(maxY, u.Signal)
 	}
 	if math.IsInf(minX, 1) {
-		minX, maxX, minY, maxY = 0, 1, 0, 1
+		if useLogX {
+			minX, maxX = -1, 1
+		} else {
+			minX, maxX = 0, 1
+		}
+	}
+	if math.IsInf(minY, 1) {
+		minY, maxY = 0, 1
 	}
 	if maxX <= minX {
 		maxX = minX + 1
@@ -201,13 +393,25 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 	if maxY <= minY {
 		maxY = minY + 1
 	}
-	padX := (maxX - minX) * 0.08
+	spanX := maxX - minX
+	zeroAnchorX := minX - spanX*0.18
+	if useLogX && hasNonPositiveX {
+		minX = zeroAnchorX - spanX*0.04
+	} else {
+		minX -= spanX * 0.08
+	}
+	maxX += spanX * 0.08
 	padY := (maxY - minY) * 0.12
-	minX -= padX
-	maxX += padX
 	minY -= padY
 	maxY += padY
-	if minY < 0 && minY > -padY { /* keep */
+	resolvePlotX := func(x float64) (float64, bool) {
+		if mx, ok := mapDomainX(x); ok {
+			return mx, true
+		}
+		if useLogX && x <= 0 && hasNonPositiveX {
+			return zeroAnchorX, true
+		}
+		return 0, false
 	}
 
 	// OLS fit for linear curve/residuals ONLY when model is linear/OLS.
@@ -330,13 +534,13 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 					wave1StatusBadge(tok, "拟合存在歧义", "warning")
 				}
 				for _, fw := range st.FitWarnings {
-					if trimmed := strings.TrimSpace(fw); trimmed != "" {
+					if trimmed := localizeStandardCurveWarning(fw); trimmed != "" {
 						wave1StatusBadge(tok, trimmed, "warning")
 					}
 				}
 			})
 			hasSamples := len(st.CurveSamples) >= 2
-			hasProvidedRes := len(st.Residuals) == len(st.Points) && len(st.Points) > 0
+			resolvedRes, hasProvidedRes := ResolveStandardResiduals(st)
 			ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing4)*0.25), s.Background(tok.HairlineDivider))
 
 			// Combined Scatter + Residual instrument well (single borderless RecessedWell separated by HairlineDivider)
@@ -362,7 +566,14 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 					if pw <= 20 || ph <= 20 {
 						return
 					}
-					toX := func(x float64) float32 { return r.X + padL + float32((x-minX)/(maxX-minX))*pw }
+					toX := func(x float64) float32 {
+						mx, ok := resolvePlotX(x)
+						if !ok {
+							return r.X + padL
+						}
+						return r.X + padL + float32((mx-minX)/(maxX-minX))*pw
+					}
+					toPlotX := func(mx float64) float32 { return r.X + padL + float32((mx-minX)/(maxX-minX))*pw }
 					toY := func(y float64) float32 { return r.Y + padT + ph - float32((y-minY)/(maxY-minY))*ph }
 					// gridlines
 					for k := 0; k <= 4; k++ {
@@ -371,6 +582,10 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 						p.StrokePath((&ui.Path{}).MoveTo(r.X+padL, yy).LineTo(r.X+padL+pw, yy), 1, tok.BorderSubtle.Alpha(0.6))
 						ts := p.ShapeText(formatAxisTick(yt), s.FontSize(float32(tok.TextMeta)), 0)
 						p.Text(ts, r.X+padL-float32(ts.Width)-float32(tok.Spacing4), yy-float32(ts.Height)*0.5, tok.TextMuted)
+					}
+					if useLogX && hasNonPositiveX {
+						divX := toPlotX(zeroAnchorX + spanX*0.09)
+						drawDashedSegment(p, divX, r.Y+padT, divX, r.Y+padT+ph, tok.BorderSubtle, 1)
 					}
 					// LLOQ-ULOQ shaded acceptance corridor + dashed limits + tucked edge labels
 					if st.LLOQ > 0 && st.ULOQ > st.LLOQ {
@@ -422,6 +637,10 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 								started = false
 								continue
 							}
+							if _, ok := resolvePlotX(cp.X); !ok {
+								started = false
+								continue
+							}
 							px, py := toX(cp.X), toY(cp.Y)
 							if !started {
 								curvePath.MoveTo(px, py)
@@ -433,12 +652,15 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 						if started {
 							p.StrokePath(curvePath, 1.8, mid)
 						}
-					} else if isLinearModel && n >= 2 {
-						p.StrokePath((&ui.Path{}).MoveTo(toX(minX), toY(slope*minX+intercept)).LineTo(toX(maxX), toY(slope*maxX+intercept)), 1.8, mid)
+					} else if isLinearModel && n >= 2 && !useLogX {
+						p.StrokePath((&ui.Path{}).MoveTo(toPlotX(minX), toY(slope*minX+intercept)).LineTo(toPlotX(maxX), toY(slope*maxX+intercept)), 1.8, mid)
 					}
 					// points
 					for _, pt := range st.Points {
 						pp := pt
+						if _, ok := resolvePlotX(pp.X); !ok {
+							continue
+						}
 						cx, cy := toX(pp.X), toY(pp.Y)
 						rad := float32(tok.Spacing4)
 						if pp.isIncluded() {
@@ -451,6 +673,9 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 					// unknowns
 					for _, u := range st.Unknowns {
 						if u.Conc == nil {
+							continue
+						}
+						if _, ok := resolvePlotX(*u.Conc); !ok {
 							continue
 						}
 						ux, uy := toX(*u.Conc), toY(u.Signal)
@@ -469,8 +694,16 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 					// x tick labels
 					for k := 0; k <= 4; k++ {
 						xt := minX + (maxX-minX)*float64(k)/4
-						xx := toX(xt)
-						ts := p.ShapeText(formatAxisTick(xt), s.FontSize(float32(tok.TextMeta)), 0)
+						xx := toPlotX(xt)
+						tickLbl := formatAxisTick(xt)
+						if useLogX {
+							if hasNonPositiveX && k == 0 {
+								tickLbl = "0"
+							} else {
+								tickLbl = formatAxisTick(math.Pow(10, xt))
+							}
+						}
+						ts := p.ShapeText(tickLbl, s.FontSize(float32(tok.TextMeta)), 0)
 						p.Text(ts, xx-float32(ts.Width)*0.5, r.Y+padT+ph+float32(tok.Spacing4), tok.TextMuted)
 					}
 				})
@@ -482,7 +715,8 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 					)
 				}
 
-				// Inline calibration chips integrated directly beneath the curve axis inside the same well.
+				// Read-only measured calibration points: allow ONLY include/exclude QC toggling,
+				// NEVER drag-editing or mutating measured concentration/signal values (D-005D-2).
 				if len(st.Points) > 0 {
 					idxs := make([]int, len(st.Points))
 					for i := range idxs {
@@ -498,73 +732,16 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 							if shortLbl == "" {
 								shortLbl = formatFloatCleanZero(pt.X)
 							}
+							lbl := shortLbl + fmt.Sprintf(" (%s,%s)", formatFloatCleanZero(pt.X), formatFloatCleanZero(pt.Y))
+							if !pt.isIncluded() {
+								lbl = shortLbl + " ×（已剔除）"
+							}
 							if st.ReadOnly {
-								lbl := shortLbl + fmt.Sprintf(" (%s,%s)", formatFloatCleanZero(pt.X), formatFloatCleanZero(pt.Y))
-								if pt.isIncluded() {
-									wave1PillKey(tok, fmt.Sprintf("w2-std:point:%d", i), lbl, true, nil)
-								} else {
-									wave1PillKey(tok, fmt.Sprintf("w2-std:point:%d", i), lbl+"（已剔除）", false, nil)
-								}
+								wave1PillKey(tok, fmt.Sprintf("w2-std:point:%d", i), lbl, pt.isIncluded(), nil)
 								continue
 							}
-							ptSig := st.pointSigs[i]
-							wantPt := interact.CurvePoint{
-								X:        pt.X,
-								Y:        pt.Y,
-								Excluded: !pt.isIncluded(),
-								Label:    shortLbl,
-							}
-							if ptSig.Peek() != wantPt {
-								ptSig.Set(wantPt)
-							}
-							ui.Row().Style(s.Align(s.Center), s.Gap(float32(tok.Spacing4)), s.NoShrink(true)).Children(func() {
-								interact.CurveNode(
-									tok,
-									ptSig,
-									interact.WithCurveNodeLabel("标准点 "+shortLbl),
-									interact.WithCurveNodeCanvas(40, 32),
-									interact.WithCurveNodeDomain(minX, maxX, minY, maxY),
-									interact.WithCurveNodeUnits(st.Unit, ""),
-									interact.WithCurveNodeLocked(st.ReadOnly),
-									interact.WithCurveNodeController(ensureInteractCtrl(&st.interactCtrl)),
-									interact.WithCurveNodeHooks(interact.DragHooks[interact.CurvePoint]{
-										OnCommit: func(start, final interact.CurvePoint) {
-											if i < 0 || i >= len(st.Points) {
-												return
-											}
-											if start.Excluded != final.Excluded {
-												toggleStdPoint(st, i)
-												ptSig.Set(interact.CurvePoint{
-													X:        st.Points[i].X,
-													Y:        st.Points[i].Y,
-													Excluded: !st.Points[i].isIncluded(),
-													Label:    shortLbl,
-												})
-												return
-											}
-											if start.X != final.X || start.Y != final.Y {
-												st.Points[i].X = final.X
-												st.Points[i].Y = final.Y
-												if st.OnChange != nil {
-													st.OnChange()
-												}
-												bumpRev(st.Rev)
-											}
-										},
-									}),
-								)
-								nodeTxt := shortLbl
-								nodeCol := tok.Text
-								if !pt.isIncluded() {
-									nodeTxt = shortLbl + " ×"
-									nodeCol = tok.TextMuted
-								}
-								ui.Text(nodeTxt).Style(
-									s.FontSize(float32(tok.TextMeta)),
-									s.FontFeatures("tnum"),
-									s.TextColor(nodeCol),
-									s.SingleLine(true),
-								)
+							wave1PillKey(tok, fmt.Sprintf("w2-std:point:%d", i), lbl, pt.isIncluded(), func() {
+								toggleStdPoint(st, i)
 							})
 						}
 					})
@@ -572,42 +749,35 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 
 				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
 
-				// Residual strip inside the same instrument well (supports real non-OLS Residuals and keeps excluded points visible)
-				if isLinearModel || hasProvidedRes {
-					resTitle := "残差"
-					if len(st.RelativeErrorsPct) == len(st.Points) && len(st.Points) > 0 {
+				// Residual strip inside the same instrument well (supports real non-OLS & included-only Residuals, keeps excluded points visible)
+				if hasProvidedRes {
+					resTitle := "残差（实测 − 拟合）"
+					if len(st.RelativeErrorsPct) > 0 && (len(st.RelativeErrorsPct) == len(st.Points) || len(st.RelativeErrorsPct) == n) {
 						resTitle = "残差（含 %RE 校准审计）"
 					}
 					ui.Text(resTitle).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
-					ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing24)+float32(tok.Spacing8))).Draw(func(p *ui.Painter, r ui.Rect) {
+					ui.Box().Style(s.Width(s.Fill), s.Height(float32(tok.Spacing24)+float32(tok.Spacing12))).Draw(func(p *ui.Painter, r ui.Rect) {
 						padL := float32(tok.Spacing48)
 						padR := float32(tok.Spacing16)
 						pw := r.W - padL - padR
 						midY := r.Y + r.H*0.5
-						if pw <= 20 || (!hasProvidedRes && n < 2) {
+						if pw <= 20 {
 							p.StrokePath((&ui.Path{}).MoveTo(r.X+padL, midY).LineTo(r.X+padL+pw, midY), 1, tok.BorderStrong)
 							return
 						}
 						var maxRes float64
-						res := make(map[int]float64, len(st.Points))
 						for i, pt := range st.Points {
-							var rv float64
-							if hasProvidedRes {
-								rv = st.Residuals[i]
-							} else {
-								rv = pt.Y - (slope*pt.X + intercept)
-							}
-							if math.IsNaN(rv) || math.IsInf(rv, 0) {
+							rv, ok := resolvedRes[i]
+							if !ok {
 								continue
 							}
-							res[i] = rv
 							// Scale exclusively by included points so huge excluded outliers never crush valid residuals.
 							if pt.isIncluded() && math.Abs(rv) > maxRes {
 								maxRes = math.Abs(rv)
 							}
 						}
 						if maxRes == 0 {
-							for _, rv := range res {
+							for _, rv := range resolvedRes {
 								if math.Abs(rv) > maxRes {
 									maxRes = math.Abs(rv)
 								}
@@ -616,13 +786,39 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 						if maxRes == 0 {
 							maxRes = 1
 						}
-						p.StrokePath((&ui.Path{}).MoveTo(r.X+padL, midY).LineTo(r.X+padL+pw, midY), 1, tok.BorderStrong)
-						toX := func(x float64) float32 { return r.X + padL + float32((x-minX)/(maxX-minX))*pw }
 						amp := r.H*0.5 - float32(tok.Spacing4)
+						// Y-axis ticks (+maxRes, 0, -maxRes) for quantitative residual scaling audit
+						for _, tk := range []struct {
+							lbl string
+							y   float32
+						}{
+							{"+" + formatAxisTick(maxRes), midY - amp},
+							{"0", midY},
+							{"-" + formatAxisTick(maxRes), midY + amp},
+						} {
+							ts := p.ShapeText(tk.lbl, s.FontSize(float32(tok.TextMeta)), 0)
+							p.Text(ts, r.X+padL-float32(ts.Width)-float32(tok.Spacing4), tk.y-float32(ts.Height)*0.5, tok.TextMuted)
+						}
+						if useLogX && hasNonPositiveX {
+							divX := r.X + padL + float32((zeroAnchorX+spanX*0.09-minX)/(maxX-minX))*pw
+							drawDashedSegment(p, divX, r.Y, divX, r.Y+r.H, tok.BorderSubtle, 1)
+						}
+						p.StrokePath((&ui.Path{}).MoveTo(r.X+padL, midY).LineTo(r.X+padL+pw, midY), 1, tok.BorderStrong)
+						toX := func(x float64) (float32, bool) {
+							mx, ok := resolvePlotX(x)
+							if !ok {
+								return 0, false
+							}
+							return r.X + padL + float32((mx-minX)/(maxX-minX))*pw, true
+						}
 						rad := float32(tok.Spacing4) * 0.75
 						for i, pt := range st.Points {
-							rv, ok := res[i]
+							rv, ok := resolvedRes[i]
 							if !ok {
+								continue
+							}
+							cx, okX := toX(pt.X)
+							if !okX {
 								continue
 							}
 							clamped := false
@@ -634,7 +830,6 @@ func RenderStandardCurveBlock(tok tokens.Tokens, st *StandardCurveBlockState, mo
 								scaled = -1
 								clamped = true
 							}
-							cx := toX(pt.X)
 							cy := midY - float32(scaled)*amp
 							if pt.isIncluded() {
 								p.StrokePath((&ui.Path{}).MoveTo(cx, midY).LineTo(cx, cy), 1.2, mid)

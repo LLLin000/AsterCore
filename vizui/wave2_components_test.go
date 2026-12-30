@@ -227,7 +227,7 @@ func TestDoseResponseLog10AndPrismMetrics(t *testing.T) {
 
 	tt := ui.NewTesterWith(func() { RenderDoseResponseBlock(tok, st, false) }, 1120, 900, ui.TesterOptions{})
 	tt.Frame()
-	assertHas(t, tt, "log₁₀(浓度 µM) →", "HillSlope = -1.25", "Top–Bottom = 90", "Absolute IC50", "Z' = 0.720 · Excellent", "外推 IC50", "平台未完全收敛", "拟合存在歧义")
+	assertHas(t, tt, "log₁₀(浓度 µM) →", "HillSlope = -1.25", "Top–Bottom = 90", "Absolute IC50", "Z' = 0.720 · 优秀", "外推 IC50", "平台未完全收敛", "拟合存在歧义")
 }
 
 func TestSerialDilutionBlankLabelAndDiscard(t *testing.T) {

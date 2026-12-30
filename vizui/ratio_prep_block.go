@@ -212,12 +212,6 @@ func (st *RatioPrepBlockState) applyRatioDenom(raw string, commit bool) {
 	if !ok || val <= 1 {
 		changed := st.ratioParseErr != "稀释分母必须大于 1"
 		st.ratioParseErr = "稀释分母必须大于 1"
-		if ok {
-			if st.Input.RatioDenom != val {
-				changed = true
-			}
-			st.Input.RatioDenom = val
-		}
 		if changed {
 			bumpRev(st.Rev)
 		}
@@ -410,6 +404,8 @@ func localizeRatioErrorZH(msg string) string {
 		return "目标孔数须大于 0"
 	case strings.Contains(lower, "overage"):
 		return "余量百分比不能为负"
+	case strings.Contains(lower, "finite"):
+		return "请输入有效有限数值"
 	default:
 		return msg
 	}

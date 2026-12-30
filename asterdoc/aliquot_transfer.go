@@ -106,35 +106,77 @@ func DefaultAliquotTransferModel() AliquotTransferModel {
 }
 
 // EvaluateAliquotTransfer enforces strict mass/volume conservation (per-row, cumulative per SourceID,
-// duplicate destination tube ID protection, and actual drawn volume guards).
+// semantic DeadVolumeKind accounting, source stock conflict detection, duplicate destination tube ID
+// protection, and single/cumulative actual drawn volume guards).
 func EvaluateAliquotTransfer(m AliquotTransferModel) AliquotTransferEval {
 	eval := AliquotTransferEval{}
 	sourceStockSeen := map[string]float64{}
-	sourceConsumed := map[string]float64{}
+	sourceOrder := []string{}
+	sourceDispensed := map[string]float64{}
+	sourceHoldupMax := map[string]float64{}
+	sourcePipettingLoss := map[string]float64{}
+	sourceActualDrawn := map[string]float64{}
 	sourceCount := map[string]int{}
+	sourceFirstRowID := map[string]string{}
+	sourceStockConflict := map[string]bool{}
 	seenDestIDs := map[string]string{} // normalized dest ID -> first rowID
 
 	for _, r := range m.Rows {
 		nDest := len(r.DestIDs)
-		dispensed := float64(nDest) * r.AliquotVolUL
-		required := dispensed + r.DeadVolUL
-		rem := r.StockVolUL - required
 		srcKey := strings.TrimSpace(r.SourceID)
-		if _, exists := sourceStockSeen[srcKey]; !exists && srcKey != "" {
-			eval.TotalStockUL += r.StockVolUL
-			sourceStockSeen[srcKey] = r.StockVolUL
+		deadKind := strings.ToLower(strings.TrimSpace(r.DeadVolumeKind))
+		if deadKind == "" {
+			deadKind = "unrecoverable_holdup"
 		}
-		if srcKey != "" {
-			sourceCount[srcKey]++
-			sourceConsumed[srcKey] += required
-			eval.TotalRemainingUL = 0 // recomputed across unique sources below
-		}
-		eval.TotalDispensedUL += dispensed
-		eval.TotalDeadUL += r.DeadVolUL
-		eval.TotalAliquots += nDest
 		if r.Confirmed {
 			eval.ConfirmedRows++
 		}
+		eval.TotalAliquots += nDest
+
+		validNums := isFiniteNum(r.StockVolUL) && isFiniteNum(r.DeadVolUL) && isFiniteNum(r.AliquotVolUL) && isFiniteNum(r.ActualDrawnUL)
+		dispensed := float64(nDest) * r.AliquotVolUL
+		if isFiniteNum(dispensed) {
+			eval.TotalDispensedUL += dispensed
+		}
+		if srcKey == "" {
+			if isFiniteNum(r.DeadVolUL) {
+				eval.TotalDeadUL += r.DeadVolUL
+			}
+		} else {
+			if _, exists := sourceStockSeen[srcKey]; !exists {
+				sourceOrder = append(sourceOrder, srcKey)
+				sourceFirstRowID[srcKey] = r.ID
+				if isFiniteNum(r.StockVolUL) {
+					sourceStockSeen[srcKey] = r.StockVolUL
+					eval.TotalStockUL += r.StockVolUL
+				} else {
+					sourceStockSeen[srcKey] = 0
+				}
+			} else if isFiniteNum(r.StockVolUL) && math.Abs(sourceStockSeen[srcKey]-r.StockVolUL) > 1e-6 {
+				if !sourceStockConflict[srcKey] {
+					sourceStockConflict[srcKey] = true
+				}
+				eval.Issues = append(eval.Issues, AliquotTransferIssue{
+					Code: "source_stock_conflict", Severity: "error", Blocking: true, RowID: r.ID,
+					Message: fmt.Sprintf("来源管 %s 母液体积冲突：行 %s 声明 %.1f µL，与先前声明 %.1f µL 不一致。", r.SourceID, r.ID, r.StockVolUL, sourceStockSeen[srcKey]),
+				})
+			}
+			sourceCount[srcKey]++
+			if isFiniteNum(dispensed) {
+				sourceDispensed[srcKey] += dispensed
+			}
+			if isFiniteNum(r.DeadVolUL) && r.DeadVolUL >= 0 {
+				if deadKind == "pipetting_loss" {
+					sourcePipettingLoss[srcKey] += r.DeadVolUL
+				} else if r.DeadVolUL > sourceHoldupMax[srcKey] {
+					sourceHoldupMax[srcKey] = r.DeadVolUL
+				}
+			}
+			if isFiniteNum(r.ActualDrawnUL) && r.ActualDrawnUL > 0 {
+				sourceActualDrawn[srcKey] += r.ActualDrawnUL
+			}
+		}
+
 		if srcKey == "" || nDest == 0 {
 			eval.Issues = append(eval.Issues, AliquotTransferIssue{
 				Code: "invalid_transfer_endpoints", Severity: "error", Blocking: true, RowID: r.ID,
@@ -142,10 +184,10 @@ func EvaluateAliquotTransfer(m AliquotTransferModel) AliquotTransferEval {
 			})
 			continue
 		}
-		if r.AliquotVolUL <= 0 || r.DeadVolUL < 0 || r.StockVolUL <= 0 {
+		if !validNums || r.AliquotVolUL <= 0 || r.DeadVolUL < 0 || r.StockVolUL <= 0 || r.ActualDrawnUL < 0 {
 			eval.Issues = append(eval.Issues, AliquotTransferIssue{
 				Code: "invalid_transfer_volume", Severity: "error", Blocking: true, RowID: r.ID,
-				Message: fmt.Sprintf("分装记录 %s (%s) 体积参数无效（Stock=%.1f, Aliquot=%.1f, Dead=%.1f µL）。", r.ID, r.SourceID, r.StockVolUL, r.AliquotVolUL, r.DeadVolUL),
+				Message: fmt.Sprintf("分装记录 %s (%s) 体积参数无效（Stock=%.1f, Aliquot=%.1f, Dead=%.1f, Actual=%.1f µL）。", r.ID, r.SourceID, r.StockVolUL, r.AliquotVolUL, r.DeadVolUL, r.ActualDrawnUL),
 			})
 			continue
 		}
@@ -163,6 +205,7 @@ func EvaluateAliquotTransfer(m AliquotTransferModel) AliquotTransferEval {
 				seenDestIDs[nd] = r.ID
 			}
 		}
+		required := dispensed + r.DeadVolUL
 		if r.ActualDrawnUL > r.StockVolUL+1e-6 {
 			eval.Issues = append(eval.Issues, AliquotTransferIssue{
 				Code: "actual_drawn_overflow", Severity: "error", Blocking: true, RowID: r.ID,
@@ -175,20 +218,41 @@ func EvaluateAliquotTransfer(m AliquotTransferModel) AliquotTransferEval {
 				Message: fmt.Sprintf("体积守恒硬阻断：%s 分装需求 %.1f µL (%d×%.1f + 死体积 %.1f µL) 超出母液 %.1f µL，缺口 %.1f µL。",
 					r.SourceID, required, nDest, r.AliquotVolUL, r.DeadVolUL, r.StockVolUL, deficit),
 			})
-		} else if rem < 10 && !math.IsNaN(rem) && sourceCount[srcKey] == 1 {
-			eval.Issues = append(eval.Issues, AliquotTransferIssue{
-				Code: "low_residual_volume", Severity: "warning", RowID: r.ID,
-				Message: fmt.Sprintf("%s 余量仅 %.1f µL (<10 µL)，移液误差风险较高。", r.SourceID, rem),
-			})
 		}
 	}
-	for srcKey, stock := range sourceStockSeen {
-		used := sourceConsumed[srcKey]
-		eval.TotalRemainingUL += stock - used
-		if sourceCount[srcKey] > 1 && used > stock+1e-6 {
+
+	for _, srcKey := range sourceOrder {
+		stock := sourceStockSeen[srcKey]
+		dead := sourceHoldupMax[srcKey] + sourcePipettingLoss[srcKey]
+		used := sourceDispensed[srcKey] + dead
+		rem := stock - used
+		eval.TotalDeadUL += dead
+		eval.TotalRemainingUL += rem
+
+		if sourceCount[srcKey] > 1 && sourceActualDrawn[srcKey] > stock+1e-6 && stock > 0 {
 			eval.Issues = append(eval.Issues, AliquotTransferIssue{
-				Code: "cumulative_volume_overflow", Severity: "error", Blocking: true,
-				Message: fmt.Sprintf("同源多行累计超支硬阻断：来源管 %s 共 %d 条分装累计需求 %.1f µL 超出总母液 %.1f µL。", srcKey, sourceCount[srcKey], used, stock),
+				Code: "actual_drawn_overflow", Severity: "error", Blocking: true,
+				Message: fmt.Sprintf("同源多行累计实测吸取量 %.1f µL 超出来源管 %s 总储量 %.1f µL。", sourceActualDrawn[srcKey], srcKey, stock),
+			})
+		}
+		if stock <= 0 || !isFiniteNum(rem) {
+			continue
+		}
+		if used > stock+1e-6 {
+			if sourceCount[srcKey] > 1 {
+				eval.Issues = append(eval.Issues, AliquotTransferIssue{
+					Code: "cumulative_volume_overflow", Severity: "error", Blocking: true,
+					Message: fmt.Sprintf("同源多行累计超支硬阻断：来源管 %s 共 %d 条分装累计需求 %.1f µL（含死体积 %.1f µL）超出总母液 %.1f µL。", srcKey, sourceCount[srcKey], used, dead, stock),
+				})
+			}
+		} else if rem < 10 {
+			rowID := ""
+			if sourceCount[srcKey] == 1 {
+				rowID = sourceFirstRowID[srcKey]
+			}
+			eval.Issues = append(eval.Issues, AliquotTransferIssue{
+				Code: "low_residual_volume", Severity: "warning", RowID: rowID,
+				Message: fmt.Sprintf("%s 余量仅 %.1f µL (<10 µL)，移液误差风险较高。", srcKey, rem),
 			})
 		}
 	}

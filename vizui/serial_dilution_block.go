@@ -20,11 +20,13 @@ type SerialDilutionStepSpec struct {
 	Label            string
 	Concentration    float64
 	TransferUL       float64
+	TransferOutUL    float64
 	DiluentUL        float64
 	RetainedUL       float64
 	DiscardUL        float64
 	MicroPipetteWarn bool
 	MappedWells      []string
+	FinalSolventPct  float64
 }
 
 func isBlankStepLabel(label string) bool {
@@ -44,6 +46,15 @@ type SerialDilutionBlockState struct {
 	StepVolumeUL        float64
 	DeadVolumeUL        float64
 	Replicates          int
+	Mode                string
+	TargetWells         []string
+	StockConc           float64
+	StockSolvent        string
+	StockSolventPct     float64
+	DiluentSolventPct   float64
+	MaxSolventPct       float64
+	SolventDriftWarn    bool
+	Warnings            []string
 	TotalDiscardUL      float64
 	IncludeZero         bool
 	Density             string
@@ -83,6 +94,11 @@ const serialMicroWarnUL = 2.0
 func localizeSerialErrorZH(msg string) string {
 	lower := strings.ToLower(strings.TrimSpace(msg))
 	switch {
+	case strings.Contains(lower, "stockconc"):
+		if strings.Contains(lower, ">=") && strings.Contains(lower, "topconc") {
+			return "母液原浓度不能低于起始浓度"
+		}
+		return "母液原浓度必须大于等于 0"
 	case strings.Contains(lower, "topconc"):
 		return "起始浓度必须大于 0"
 	case strings.Contains(lower, "dilutionfactor"):
@@ -95,10 +111,25 @@ func localizeSerialErrorZH(msg string) string {
 		return "死体积不能为负"
 	case strings.Contains(lower, "replicates"):
 		return "复孔数必须至少为 1"
+	case strings.Contains(lower, "unsupported serial dilution mode"):
+		return "不支持的系列稀释模式"
 	case strings.Contains(lower, "must be finite"):
 		return "请输入有效有限数值"
 	default:
 		return msg
+	}
+}
+
+func localizeSerialWarningZH(msg string) string {
+	trimmed := strings.TrimSpace(msg)
+	lower := strings.ToLower(trimmed)
+	switch {
+	case strings.Contains(lower, "micro-pipette precision warning"):
+		return "存在低于 2 µL 的微体积移液步骤，建议先做中间稀释或增大每步体积"
+	case strings.Contains(lower, "targetwells unused"):
+		return "部分目标孔位未被分配（供给孔位数多于梯度级数 × 复孔数）"
+	default:
+		return trimmed
 	}
 }
 
@@ -110,13 +141,7 @@ func ComputeSerialDilutionSteps(topConc, factor float64, stepCount int, stepVolU
 }
 
 func computeSerialDilutionStepsWithReplicates(topConc, factor float64, stepCount int, stepVolUL, deadVolUL float64, includeZero bool, replicates int) ([]SerialDilutionStepSpec, float64, string) {
-	if stepCount < 2 || stepCount > 12 {
-		return nil, 0, "步数须为 2–12"
-	}
-	if replicates < 1 {
-		replicates = 1
-	}
-	res := scimath.ComputeSerialDilution(scimath.SerialDilutionInput{
+	steps, totalDiscard, _, _, errStr := computeSerialDilutionStepsFull(scimath.SerialDilutionInput{
 		TopConc:            topConc,
 		DilutionFactor:     factor,
 		Steps:              stepCount,
@@ -125,8 +150,19 @@ func computeSerialDilutionStepsWithReplicates(topConc, factor float64, stepCount
 		DeadVolumeUL:       deadVolUL,
 		Replicates:         replicates,
 	})
+	return steps, totalDiscard, errStr
+}
+
+func computeSerialDilutionStepsFull(in scimath.SerialDilutionInput) ([]SerialDilutionStepSpec, float64, bool, []string, string) {
+	if in.Steps < 2 || in.Steps > 12 {
+		return nil, 0, false, nil, "步数须为 2–12"
+	}
+	if in.Replicates < 1 {
+		in.Replicates = 1
+	}
+	res := scimath.ComputeSerialDilution(in)
 	if !res.Valid {
-		return nil, 0, localizeSerialErrorZH(res.ErrorMsg)
+		return nil, 0, false, nil, localizeSerialErrorZH(res.ErrorMsg)
 	}
 	steps := make([]SerialDilutionStepSpec, 0, len(res.Steps))
 	for _, st := range res.Steps {
@@ -135,14 +171,22 @@ func computeSerialDilutionStepsWithReplicates(topConc, factor float64, stepCount
 			Label:            st.Label,
 			Concentration:    st.Concentration,
 			TransferUL:       st.TransferInUL,
+			TransferOutUL:    st.TransferOutUL,
 			DiluentUL:        st.DiluentUL,
 			RetainedUL:       st.RetainedUL,
 			DiscardUL:        st.DiscardUL,
 			MicroPipetteWarn: st.MicroPipetteWarn,
 			MappedWells:      append([]string(nil), st.MappedWells...),
+			FinalSolventPct:  st.FinalSolventPct,
 		})
 	}
-	return steps, res.TotalDiscardUL, ""
+	var warns []string
+	for _, w := range res.Warnings {
+		if loc := localizeSerialWarningZH(w); loc != "" {
+			warns = append(warns, loc)
+		}
+	}
+	return steps, res.TotalDiscardUL, res.SolventDriftWarn, warns, ""
 }
 
 func NewSerialDilutionBlockState(title string, topConc, factor float64, stepCount int, stepVolUL float64) *SerialDilutionBlockState {
@@ -414,9 +458,27 @@ func (st *SerialDilutionBlockState) Recompute() {
 	if reps < 1 {
 		reps = 1
 	}
-	steps, totalDiscard, errStr := computeSerialDilutionStepsWithReplicates(st.TopConc, st.DilutionFactor, st.StepCount, st.StepVolumeUL, st.DeadVolumeUL, st.IncludeZero, reps)
+	steps, totalDiscard, driftWarn, warns, errStr := computeSerialDilutionStepsFull(scimath.SerialDilutionInput{
+		TopConc:            st.TopConc,
+		ConcUnit:           st.ConcUnit,
+		DilutionFactor:     st.DilutionFactor,
+		Steps:              st.StepCount,
+		IncludeZero:        st.IncludeZero,
+		TargetStepVolumeUL: st.StepVolumeUL,
+		DeadVolumeUL:       st.DeadVolumeUL,
+		Replicates:         reps,
+		Mode:               st.Mode,
+		TargetWells:        st.TargetWells,
+		StockConc:          st.StockConc,
+		StockSolvent:       st.StockSolvent,
+		StockSolventPct:    st.StockSolventPct,
+		DiluentSolventPct:  st.DiluentSolventPct,
+		MaxSolventPct:      st.MaxSolventPct,
+	})
 	st.Steps = steps
 	st.TotalDiscardUL = totalDiscard
+	st.SolventDriftWarn = driftWarn
+	st.Warnings = warns
 	st.ValidationErr = errStr
 }
 
@@ -480,6 +542,20 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 					ui.Text("微体积警报 (< 2 µL)").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.WarningText))
 					ui.Text("移液体积过小，误差显著放大，请改用中间稀释。").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.WarningText))
 				})
+			}
+			if st.ValidationErr == "" && len(st.Warnings) > 0 {
+				var extra []string
+				for _, w := range st.Warnings {
+					if strings.Contains(w, "低于 2 µL") {
+						continue
+					}
+					extra = append(extra, w)
+				}
+				if len(extra) > 0 {
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Warning.Alpha(0.08)), s.BorderWidth(0)).Children(func() {
+						ui.Text(strings.Join(extra, "；")).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.WarningText))
+					})
+				}
 			}
 		})
 
@@ -699,6 +775,17 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 							if stp.DiscardUL > 0 {
 								ui.Text(fmt.Sprintf("弃液 %s µL", formatFloatCleanZero(stp.DiscardUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
 							}
+							if stp.FinalSolventPct > 0 {
+								solvCol := tok.TextMuted
+								if st.MaxSolventPct > 0 && stp.FinalSolventPct > st.MaxSolventPct {
+									solvCol = tok.WarningText
+								}
+								solvLabel := strings.TrimSpace(st.StockSolvent)
+								if solvLabel != "" {
+									solvLabel = " " + solvLabel
+								}
+								ui.Text(fmt.Sprintf("溶剂 %s%%%s", formatFloatCleanZero(stp.FinalSolventPct), solvLabel)).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(solvCol), s.SingleLine(true))
+							}
 						}
 						if len(stp.MappedWells) > 0 {
 							ui.Text(strings.Join(stp.MappedWells, ",")).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
@@ -719,8 +806,8 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 						geo.WithDensityColor(meterCol),
 						geo.WithDensityLabel(stp.Label+" 浓度比例"),
 					)
-					if idx < len(st.Steps)-1 {
-						ui.Text(fmt.Sprintf("↓ 转入 %s µL 至下一梯度", formatFloatCleanZero(stp.TransferUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+					if idx < len(st.Steps)-1 && stp.TransferOutUL > 0 {
+						ui.Text(fmt.Sprintf("↓ 移出 %s µL 至下一梯度", formatFloatCleanZero(stp.TransferOutUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
 					}
 				})
 				if idx < len(st.Steps)-1 {
@@ -765,7 +852,7 @@ func renderSerialDilutionCompact(tok tokens.Tokens, st *SerialDilutionBlockState
 
 	return renderCompactZoomCard(
 		tok,
-		"w2-serial-compact",
+		st.keyPrefix(true),
 		st.Rev,
 		headerFn,
 		st.Expanded,

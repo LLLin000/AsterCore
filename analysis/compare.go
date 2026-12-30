@@ -110,22 +110,24 @@ type GroupSummaryStat struct {
 
 // GroupCompareResult holds biological-unit statistics, hypothesis test results, and guards.
 type GroupCompareResult struct {
-	TestKind               string
-	TestLabel              string
-	Blinded                bool
-	DisplayMap             map[string]string // real group -> masked label (empty unless Blinded)
-	Groups                 []GroupSummaryStat
-	StatisticName          string  // "t" | "U" | "F"
-	Statistic              float64
-	DF1                    float64
-	DF2                    float64
-	PValue                 float64
-	Estimable              bool
-	InestimableReason      string
-	Significant05          bool
-	PseudoReplicationWarn  string
-	TotalBiologicalUnits   int
-	TotalRawMeasurements   int
+	TestKind              string
+	TestLabel             string
+	Blinded               bool
+	DisplayMap            map[string]string // real group -> masked label (empty unless Blinded)
+	Groups                []GroupSummaryStat
+	StatisticName         string  // "t" | "U" | "W" | "F"
+	Statistic             float64
+	DF1                   float64
+	DF2                   float64
+	PValue                float64
+	Estimable             bool
+	InestimableReason     string
+	Significant05         bool
+	PseudoReplicationWarn string
+	PairingWarn           string
+	UnmatchedPairIDs      []string
+	TotalBiologicalUnits  int
+	TotalRawMeasurements  int
 }
 
 // ComputeDeltaDeltaCt computes unit-aggregated ΔΔCt fold changes and runs Delta-Ct Welch t-test / ANOVA.
@@ -203,7 +205,10 @@ func ComputeDeltaDeltaCtWithOptions(rows []DeltaCtInput, opts DeltaDeltaCtOption
 			seenUnit[uk] = true
 			unitOrder = append(unitOrder, uk)
 		}
-		if pid := strings.TrimSpace(r.PairID); pid != "" && unitPairID[uk] == "" {
+		if pid := strings.TrimSpace(r.PairID); pid != "" {
+			if prev, exists := unitPairID[uk]; exists && prev != pid {
+				return DeltaDeltaCtResult{}, fmt.Errorf("ddct: sample %s (%s) has conflicting PairID values (%q vs %q)", uk.sample, uk.group, prev, pid)
+			}
 			unitPairID[uk] = pid
 		}
 		if r.IsReference || (refGene != "" && strings.EqualFold(gene, refGene)) {
@@ -236,7 +241,7 @@ func ComputeDeltaDeltaCtWithOptions(rows []DeltaCtInput, opts DeltaDeltaCtOption
 		return DeltaDeltaCtResult{}, fmt.Errorf("ddct: target gene not found")
 	}
 	if ctrlGroup == "" {
-		ctrlGroup = groupOrder[0]
+		return DeltaDeltaCtResult{}, fmt.Errorf("ddct: control_group is required (specify explicitly; will not fall back to the first group)")
 	}
 
 	blindMap := buildBlindMap(groupOrder, blinded)
@@ -391,9 +396,11 @@ func CompareGroups(measurements []GroupMeasurement, opts GroupCompareOptions) (G
 	unitOrder := []unitKey{}
 	seenUnit := map[unitKey]bool{}
 	unitVals := map[unitKey][]float64{}
+	unitPairID := map[unitKey]string{}
 	rawGroupVals := map[string][]float64{}
 	rawGroupSamples := map[string][]string{}
-	pairLookup := map[string]map[string][]float64{} // group -> pairID -> vals
+	rawGroupPairIDs := map[string][]string{}
+	pairLookup := map[string]map[string][]float64{} // group -> pairID -> biological-unit means
 
 	for i, m := range measurements {
 		grp := strings.TrimSpace(m.Group)
@@ -413,17 +420,19 @@ func CompareGroups(measurements []GroupMeasurement, opts GroupCompareOptions) (G
 		}
 		rawGroupVals[grp] = append(rawGroupVals[grp], m.Value)
 		rawGroupSamples[grp] = append(rawGroupSamples[grp], smp)
+		pid := strings.TrimSpace(m.PairID)
+		rawGroupPairIDs[grp] = append(rawGroupPairIDs[grp], pid)
 		uk := unitKey{group: grp, sample: smp}
 		if !seenUnit[uk] {
 			seenUnit[uk] = true
 			unitOrder = append(unitOrder, uk)
 		}
 		unitVals[uk] = append(unitVals[uk], m.Value)
-		if pid := strings.TrimSpace(m.PairID); pid != "" {
-			if pairLookup[grp] == nil {
-				pairLookup[grp] = map[string][]float64{}
+		if pid != "" {
+			if prev, exists := unitPairID[uk]; exists && prev != pid {
+				return GroupCompareResult{}, fmt.Errorf("compare: sample %s (%s) has conflicting PairID values (%q vs %q)", smp, grp, prev, pid)
 			}
-			pairLookup[grp][pid] = append(pairLookup[grp][pid], m.Value)
+			unitPairID[uk] = pid
 		}
 	}
 	if len(groupOrder) < 2 {
@@ -437,11 +446,28 @@ func CompareGroups(measurements []GroupMeasurement, opts GroupCompareOptions) (G
 		for _, grp := range groupOrder {
 			groupUnitMeans[grp] = append([]float64{}, rawGroupVals[grp]...)
 			groupUnitSamples[grp] = append([]string{}, rawGroupSamples[grp]...)
+			for i, v := range rawGroupVals[grp] {
+				if pid := rawGroupPairIDs[grp][i]; pid != "" {
+					if pairLookup[grp] == nil {
+						pairLookup[grp] = map[string][]float64{}
+					}
+					pairLookup[grp][pid] = append(pairLookup[grp][pid], v)
+				}
+			}
 		}
 	} else {
+		// Aggregate technical replicates into biological-unit means BEFORE pairing
+		// so unequal replicate counts never weight paired differences (anti-pseudoreplication).
 		for _, uk := range unitOrder {
-			groupUnitMeans[uk.group] = append(groupUnitMeans[uk.group], meanSlice(unitVals[uk]))
+			uMean := meanSlice(unitVals[uk])
+			groupUnitMeans[uk.group] = append(groupUnitMeans[uk.group], uMean)
 			groupUnitSamples[uk.group] = append(groupUnitSamples[uk.group], uk.sample)
+			if pid := unitPairID[uk]; pid != "" {
+				if pairLookup[uk.group] == nil {
+					pairLookup[uk.group] = map[string][]float64{}
+				}
+				pairLookup[uk.group][pid] = append(pairLookup[uk.group][pid], uMean)
+			}
 		}
 	}
 
@@ -524,9 +550,13 @@ func CompareGroups(measurements []GroupMeasurement, opts GroupCompareOptions) (G
 		if len(summaries) != 2 {
 			return GroupCompareResult{}, fmt.Errorf("paired_t requires exactly 2 groups, got %d", len(summaries))
 		}
-		aVals, bVals, pErr := pairedValues(groupOrder[0], groupOrder[1], pairLookup)
+		aVals, bVals, unmatched, pErr := pairedValues(groupOrder[0], groupOrder[1], pairLookup)
 		if pErr != nil {
 			return GroupCompareResult{}, pErr
+		}
+		res.UnmatchedPairIDs = unmatched
+		if len(unmatched) > 0 {
+			res.PairingWarn = fmt.Sprintf("检测到 %d 个未配对样本 (%s)，仅基于 %d 对完整配对单位执行检验。", len(unmatched), strings.Join(unmatched, ", "), len(aVals))
 		}
 		tStat, df, p, estimable, reason, err := pairedTTest(aVals, bVals)
 		if err != nil {
@@ -538,6 +568,26 @@ func CompareGroups(measurements []GroupMeasurement, opts GroupCompareOptions) (G
 		res.InestimableReason = reason
 		res.Statistic = tStat
 		res.DF1 = df
+		res.PValue = p
+	case "wilcoxon_signed_rank":
+		if len(summaries) != 2 {
+			return GroupCompareResult{}, fmt.Errorf("wilcoxon_signed_rank requires exactly 2 groups, got %d", len(summaries))
+		}
+		aVals, bVals, unmatched, pErr := pairedValues(groupOrder[0], groupOrder[1], pairLookup)
+		if pErr != nil {
+			return GroupCompareResult{}, pErr
+		}
+		res.UnmatchedPairIDs = unmatched
+		if len(unmatched) > 0 {
+			res.PairingWarn = fmt.Sprintf("检测到 %d 个未配对样本 (%s)，仅基于 %d 对完整配对单位执行检验。", len(unmatched), strings.Join(unmatched, ", "), len(aVals))
+		}
+		wStat, p, estimable, reason := wilcoxonSignedRankTest(aVals, bVals)
+		res.TestLabel = "Wilcoxon signed-rank"
+		res.StatisticName = "W"
+		res.Estimable = estimable
+		res.InestimableReason = reason
+		res.Statistic = wStat
+		res.DF1 = float64(len(aVals))
 		res.PValue = p
 	case "mann_whitney":
 		if len(summaries) != 2 {
@@ -586,26 +636,108 @@ func buildBlindMap(groups []string, blinded bool) map[string]string {
 	return out
 }
 
-func pairedValues(g1, g2 string, lookup map[string]map[string][]float64) ([]float64, []float64, error) {
-	if len(lookup[g1]) > 0 && len(lookup[g2]) > 0 {
-		keys := make([]string, 0, len(lookup[g1]))
-		for k := range lookup[g1] {
-			if len(lookup[g2][k]) > 0 {
-				keys = append(keys, k)
-			}
+func pairedValues(g1, g2 string, lookup map[string]map[string][]float64) ([]float64, []float64, []string, error) {
+	seen := map[string]bool{}
+	matched := []string{}
+	unmatched := []string{}
+	for k := range lookup[g1] {
+		if seen[k] {
+			continue
 		}
-		sort.Strings(keys)
-		if len(keys) >= 2 {
-			a := make([]float64, 0, len(keys))
-			b := make([]float64, 0, len(keys))
-			for _, k := range keys {
-				a = append(a, meanSlice(lookup[g1][k]))
-				b = append(b, meanSlice(lookup[g2][k]))
-			}
-			return a, b, nil
+		seen[k] = true
+		if len(lookup[g2][k]) > 0 {
+			matched = append(matched, k)
+		} else {
+			unmatched = append(unmatched, k)
 		}
 	}
-	return nil, nil, fmt.Errorf("paired_t requires at least 2 explicitly matched PairID pairs between %q and %q", g1, g2)
+	for k := range lookup[g2] {
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		unmatched = append(unmatched, k)
+	}
+	sort.Strings(matched)
+	sort.Strings(unmatched)
+	if len(matched) >= 2 {
+		a := make([]float64, 0, len(matched))
+		b := make([]float64, 0, len(matched))
+		for _, k := range matched {
+			a = append(a, meanSlice(lookup[g1][k]))
+			b = append(b, meanSlice(lookup[g2][k]))
+		}
+		return a, b, unmatched, nil
+	}
+	return nil, nil, unmatched, fmt.Errorf("paired test requires at least 2 explicitly matched PairID pairs between %q and %q (found %d matched, %d unmatched)", g1, g2, len(matched), len(unmatched))
+}
+
+// wilcoxonSignedRankTest performs a two-sided Wilcoxon signed-rank test on paired differences
+// using average ranks for ties, dropping zero differences, with continuity-corrected normal approximation.
+func wilcoxonSignedRankTest(a, b []float64) (wStat, p float64, estimable bool, reason string) {
+	if len(a) != len(b) || len(a) < 2 {
+		return math.NaN(), math.NaN(), false, fmt.Sprintf("Wilcoxon signed-rank requires equal paired lengths >= 2 (got %d vs %d)", len(a), len(b))
+	}
+	type diffObs struct {
+		abs  float64
+		sign int
+	}
+	obs := make([]diffObs, 0, len(a))
+	for i := range a {
+		d := a[i] - b[i]
+		if d == 0 {
+			continue
+		}
+		sgn := 1
+		if d < 0 {
+			sgn = -1
+			d = -d
+		}
+		obs = append(obs, diffObs{abs: d, sign: sgn})
+	}
+	n := len(obs)
+	if n == 0 {
+		return math.NaN(), math.NaN(), false, "All paired differences are zero; Wilcoxon signed-rank is inestimable"
+	}
+	sort.Slice(obs, func(i, j int) bool { return obs[i].abs < obs[j].abs })
+	wPos, wNeg := 0.0, 0.0
+	tieCorr := 0.0
+	i := 0
+	for i < n {
+		j := i + 1
+		for j < n && obs[j].abs == obs[i].abs {
+			j++
+		}
+		t := float64(j - i)
+		avgRank := (float64(i+1) + float64(j)) / 2.0
+		for k := i; k < j; k++ {
+			if obs[k].sign > 0 {
+				wPos += avgRank
+			} else {
+				wNeg += avgRank
+			}
+		}
+		if t > 1 {
+			tieCorr += t*t*t - t
+		}
+		i = j
+	}
+	wStat = math.Min(wPos, wNeg)
+	nf := float64(n)
+	meanW := nf * (nf + 1) / 4.0
+	varW := nf*(nf+1)*(2*nf+1)/24.0 - tieCorr/48.0
+	if varW <= 0 {
+		return wStat, math.NaN(), false, "Zero variance in signed-rank distribution"
+	}
+	z := (math.Abs(wPos-meanW) - 0.5) / math.Sqrt(varW)
+	if z < 0 {
+		z = 0
+	}
+	p = math.Erfc(z / math.Sqrt2)
+	if p > 1 {
+		p = 1
+	}
+	return wStat, p, true, ""
 }
 
 func meanSlice(xs []float64) float64 {

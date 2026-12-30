@@ -17,6 +17,7 @@ type CentrifugeModel struct {
 	RPM         float64 `json:"rpm"`
 	RCF         float64 `json:"rcf"`
 	MaxRotorRPM float64 `json:"maxRotorRPM,omitempty"`
+	MaxRotorRCF float64 `json:"maxRotorRCF,omitempty"`
 	DurationMin float64 `json:"durationMin,omitempty"`
 	TempC       float64 `json:"tempC,omitempty"`
 }
@@ -43,8 +44,26 @@ func BlankCentrifugeModel() CentrifugeModel {
 func (m CentrifugeModel) ToBlockMap(blockID string) map[string]any {
 	id := firstNonEmpty(strings.TrimSpace(blockID), strings.TrimSpace(m.ID), "calc-centrifuge")
 	ev := scimath.ComputeCentrifuge(scimath.CentrifugeInput{
-		Mode: m.Mode, RadiusMM: m.RadiusMM, RPM: m.RPM, RCF: m.RCF, MaxRotorRPM: m.MaxRotorRPM, DurationMin: m.DurationMin,
+		Mode: m.Mode, RadiusMM: m.RadiusMM, RPM: m.RPM, RCF: m.RCF,
+		MaxRotorRPM: m.MaxRotorRPM, MaxRotorRCF: m.MaxRotorRCF,
+		DurationMin: m.DurationMin, TempC: m.TempC,
 	})
+	rpmOut, rcfOut := m.RPM, m.RCF
+	if ev.Valid {
+		rpmOut, rcfOut = ev.RPM, ev.RCF
+	}
+	inMap := map[string]any{
+		"calc_preset":   "centrifuge",
+		"conv_mode":     firstNonEmpty(m.Mode, "rcf_to_rpm"),
+		"rotor_name":    m.RotorName,
+		"r_mm":          m.RadiusMM,
+		"rpm":           rpmOut,
+		"rcf":           rcfOut,
+		"max_rotor_rpm": m.MaxRotorRPM,
+		"max_rotor_rcf": m.MaxRotorRCF,
+		"duration_min":  m.DurationMin,
+		"temp_c":        m.TempC,
+	}
 	return map[string]any{
 		"kind":        "calculator",
 		"id":          id,
@@ -53,17 +72,7 @@ func (m CentrifugeModel) ToBlockMap(blockID string) map[string]any {
 		"mode":        "formula",
 		"formula":     "0.00001118 * (r_mm / 10) * rpm * rpm",
 		"result_unit": "1",
-		"inputs": map[string]any{
-			"calc_preset":   "centrifuge",
-			"conv_mode":     firstNonEmpty(m.Mode, "rcf_to_rpm"),
-			"rotor_name":    m.RotorName,
-			"r_mm":          m.RadiusMM,
-			"rpm":           ev.RPM,
-			"rcf":           ev.RCF,
-			"max_rotor_rpm": m.MaxRotorRPM,
-			"duration_min":  m.DurationMin,
-			"temp_c":        m.TempC,
-		},
+		"inputs":      inMap,
 	}
 }
 
@@ -76,6 +85,7 @@ func ParseCentrifugeFromCalculator(data map[string]any) (CentrifugeModel, bool) 
 	rpm, _ := numericValue(inMap["rpm"])
 	rcf, _ := numericValue(inMap["rcf"])
 	maxRPM, _ := numericValue(inMap["max_rotor_rpm"])
+	maxRCF, _ := numericValue(inMap["max_rotor_rcf"])
 	durMin, _ := numericValue(inMap["duration_min"])
 	tempC, _ := numericValue(inMap["temp_c"])
 	return CentrifugeModel{
@@ -87,6 +97,7 @@ func ParseCentrifugeFromCalculator(data map[string]any) (CentrifugeModel, bool) 
 		RPM:         rpm,
 		RCF:         rcf,
 		MaxRotorRPM: maxRPM,
+		MaxRotorRCF: maxRCF,
 		DurationMin: durMin,
 		TempC:       tempC,
 	}, true
@@ -94,15 +105,19 @@ func ParseCentrifugeFromCalculator(data map[string]any) (CentrifugeModel, bool) 
 
 // MolarityModel represents SC-16 persisted via calculator@1 (`mode: "formula"`, `inputs.calc_preset: "molarity"`).
 type MolarityModel struct {
-	ID         string  `json:"id"`
-	Title      string  `json:"title"`
-	Mode       string  `json:"mode"` // "mass_from_molarity" | "molarity_from_mass" | "percent_wv" | "mgml_to_mm"
-	SoluteName string  `json:"soluteName"`
-	MWGPerMol  float64 `json:"mwGPerMol"`
-	MolarityMM float64 `json:"molarityMM"`
-	VolumeML   float64 `json:"volumeML"`
-	MassMG     float64 `json:"massMG,omitempty"`
-	PercentWV  float64 `json:"percentWV,omitempty"`
+	ID            string  `json:"id"`
+	Title         string  `json:"title"`
+	Mode          string  `json:"mode"` // "mass_from_molarity" | "molarity_from_mass" | "percent_wv" | "mgml_to_mm"
+	SoluteName    string  `json:"soluteName"`
+	MWGPerMol     float64 `json:"mwGPerMol"`
+	MolarityMM    float64 `json:"molarityMM"`
+	VolumeML      float64 `json:"volumeML"`
+	MassMG        float64 `json:"massMG,omitempty"`
+	PercentWV     float64 `json:"percentWV,omitempty"`
+	ConcMGPerML   float64 `json:"concMGPerML,omitempty"`
+	PurityPct     float64 `json:"purityPct,omitempty"`
+	SaltFactor    float64 `json:"saltFactor,omitempty"`
+	DensityGPerML float64 `json:"densityGPerML,omitempty"`
 }
 
 func IsMolarityCalculator(data map[string]any) bool {
@@ -126,8 +141,37 @@ func BlankMolarityModel() MolarityModel {
 func (m MolarityModel) ToBlockMap(blockID string) map[string]any {
 	id := firstNonEmpty(strings.TrimSpace(blockID), strings.TrimSpace(m.ID), "calc-molarity")
 	ev := scimath.ComputeMolarity(scimath.MolarityInput{
-		Mode: m.Mode, SoluteName: m.SoluteName, MWGPerMol: m.MWGPerMol, MolarityMM: m.MolarityMM, VolumeML: m.VolumeML, MassMG: m.MassMG, PercentWV: m.PercentWV,
+		Mode: m.Mode, SoluteName: m.SoluteName, MWGPerMol: m.MWGPerMol,
+		MolarityMM: m.MolarityMM, VolumeML: m.VolumeML, MassMG: m.MassMG,
+		PercentWV: m.PercentWV, ConcMGPerML: m.ConcMGPerML,
+		PurityPct: m.PurityPct, SaltFactor: m.SaltFactor, DensityGPerML: m.DensityGPerML,
 	})
+	concMMOut, massMGOut, pctOut, concMGMLOut := m.MolarityMM, m.MassMG, m.PercentWV, m.ConcMGPerML
+	if ev.Valid {
+		concMMOut, massMGOut, pctOut, concMGMLOut = ev.MolarityMM, ev.MassMG, ev.PercentWV, ev.ConcMGPerML
+	}
+	inMap := map[string]any{
+		"calc_preset": "molarity",
+		"conv_mode":   firstNonEmpty(m.Mode, "mass_from_molarity"),
+		"solute_name": m.SoluteName,
+		"mw":          m.MWGPerMol,
+		"conc_mm":     concMMOut,
+		"vol_ml":      m.VolumeML,
+		"mass_mg":     massMGOut,
+		"percent_wv":  pctOut,
+	}
+	if concMGMLOut != 0 {
+		inMap["conc_mg_ml"] = concMGMLOut
+	}
+	if m.PurityPct != 0 {
+		inMap["purity_pct"] = m.PurityPct
+	}
+	if m.SaltFactor != 0 {
+		inMap["salt_factor"] = m.SaltFactor
+	}
+	if m.DensityGPerML != 0 {
+		inMap["density_g_ml"] = m.DensityGPerML
+	}
 	return map[string]any{
 		"kind":        "calculator",
 		"id":          id,
@@ -136,16 +180,7 @@ func (m MolarityModel) ToBlockMap(blockID string) map[string]any {
 		"mode":        "formula",
 		"formula":     "conc_mm * vol_ml * mw * 0.001",
 		"result_unit": "mg",
-		"inputs": map[string]any{
-			"calc_preset": "molarity",
-			"conv_mode":   firstNonEmpty(m.Mode, "mass_from_molarity"),
-			"solute_name": m.SoluteName,
-			"mw":          m.MWGPerMol,
-			"conc_mm":     ev.MolarityMM,
-			"vol_ml":      m.VolumeML,
-			"mass_mg":     ev.MassMG,
-			"percent_wv":  ev.PercentWV,
-		},
+		"inputs":      inMap,
 	}
 }
 
@@ -159,16 +194,24 @@ func ParseMolarityFromCalculator(data map[string]any) (MolarityModel, bool) {
 	vol, _ := numericValue(inMap["vol_ml"])
 	mg, _ := numericValue(inMap["mass_mg"])
 	pct, _ := numericValue(inMap["percent_wv"])
+	concMGML, _ := numericValue(inMap["conc_mg_ml"])
+	purity, _ := numericValue(inMap["purity_pct"])
+	salt, _ := numericValue(inMap["salt_factor"])
+	density, _ := numericValue(inMap["density_g_ml"])
 	return MolarityModel{
-		ID:         textValue(data, "id"),
-		Title:      firstNonEmpty(textValue(data, "title"), "摩尔与质量体积配液计算"),
-		Mode:       firstNonEmpty(textValue(inMap, "conv_mode"), "mass_from_molarity"),
-		SoluteName: textValue(inMap, "solute_name"),
-		MWGPerMol:  mw,
-		MolarityMM: mm,
-		VolumeML:   vol,
-		MassMG:     mg,
-		PercentWV:  pct,
+		ID:            textValue(data, "id"),
+		Title:         firstNonEmpty(textValue(data, "title"), "摩尔与质量体积配液计算"),
+		Mode:          firstNonEmpty(textValue(inMap, "conv_mode"), "mass_from_molarity"),
+		SoluteName:    textValue(inMap, "solute_name"),
+		MWGPerMol:     mw,
+		MolarityMM:    mm,
+		VolumeML:      vol,
+		MassMG:        mg,
+		PercentWV:     pct,
+		ConcMGPerML:   concMGML,
+		PurityPct:     purity,
+		SaltFactor:    salt,
+		DensityGPerML: density,
 	}, true
 }
 

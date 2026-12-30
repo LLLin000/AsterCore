@@ -188,3 +188,46 @@ func TestSerialDilutionOptionalSolventCarryover(t *testing.T) {
 		t.Fatalf("expected drift + tolerance warnings, got %+v", drift.Warnings)
 	}
 }
+
+func TestSerialDilutionRealStockConcSolventCarryover(t *testing.T) {
+	// 10 mM (10000 uM) 100% DMSO stock diluted 1:1000 to 10 uM top conc, then 3-fold serial dilution.
+	// Real S1 DMSO must be 0.1%, NOT 100% / 3 = 33.3%!
+	res := ComputeSerialDilution(SerialDilutionInput{
+		TopConc: 10, ConcUnit: "uM", DilutionFactor: 3, Steps: 4,
+		TargetStepVolumeUL: 100, DeadVolumeUL: 20, Replicates: 1, IncludeZero: true,
+		StockConc: 10000, StockSolvent: "DMSO", StockSolventPct: 100, DiluentSolventPct: 0, MaxSolventPct: 0.05,
+	})
+	if !res.Valid {
+		t.Fatalf("expected valid, got %+v", res)
+	}
+	if !res.SolventDriftWarn {
+		t.Fatalf("expected SolventDriftWarn=true")
+	}
+	if !sdApprox(res.Steps[0].FinalSolventPct, 0.1) {
+		t.Fatalf("S1 FinalSolventPct=%.6f want 0.1", res.Steps[0].FinalSolventPct)
+	}
+	if !sdApprox(res.Steps[1].FinalSolventPct, 0.1/3.0) {
+		t.Fatalf("S2 FinalSolventPct=%.6f want %.6f", res.Steps[1].FinalSolventPct, 0.1/3.0)
+	}
+	if !sdApprox(res.Steps[4].FinalSolventPct, 0.0) {
+		t.Fatalf("blank FinalSolventPct=%.6f want 0.0", res.Steps[4].FinalSolventPct)
+	}
+	if len(res.Warnings) < 2 {
+		t.Fatalf("expected drift + tolerance warnings, got %+v", res.Warnings)
+	}
+	// Reject StockConc < TopConc, negative StockConc, and non-finite solvent params.
+	badCases := []SerialDilutionInput{
+		{TopConc: 10, DilutionFactor: 2, Steps: 2, TargetStepVolumeUL: 50, Replicates: 1, StockConc: 5, StockSolventPct: 100},
+		{TopConc: 10, DilutionFactor: 2, Steps: 2, TargetStepVolumeUL: 50, Replicates: 1, StockConc: -1},
+		{TopConc: 10, DilutionFactor: 2, Steps: 2, TargetStepVolumeUL: 50, Replicates: 1, StockConc: math.NaN()},
+		{TopConc: 10, DilutionFactor: 2, Steps: 2, TargetStepVolumeUL: 50, Replicates: 1, StockSolventPct: math.Inf(1)},
+		{TopConc: 10, DilutionFactor: 2, Steps: 2, TargetStepVolumeUL: 50, Replicates: 1, DiluentSolventPct: math.NaN()},
+		{TopConc: 10, DilutionFactor: 2, Steps: 2, TargetStepVolumeUL: 50, Replicates: 1, MaxSolventPct: math.Inf(1)},
+	}
+	for i, bc := range badCases {
+		r := ComputeSerialDilution(bc)
+		if r.Valid || r.ErrorMsg == "" {
+			t.Fatalf("badCase %d expected invalid, got %+v", i, r)
+		}
+	}
+}

@@ -30,10 +30,24 @@ type CentrifugeResult struct {
 	DurationMin float64 `json:"durationMin,omitempty"`
 }
 
+func w6Finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+
 // ComputeCentrifuge converts deterministically via RCF = 1.118e-5 * r_cm * RPM^2.
 func ComputeCentrifuge(in CentrifugeInput) CentrifugeResult {
-	if math.IsNaN(in.RadiusMM) || math.IsInf(in.RadiusMM, 0) || in.RadiusMM <= 0 {
+	if !w6Finite(in.RadiusMM) || in.RadiusMM <= 0 {
 		return CentrifugeResult{Valid: false, Error: "转子半径 r (mm) 必须大于 0"}
+	}
+	if !w6Finite(in.MaxRotorRPM) || in.MaxRotorRPM < 0 {
+		return CentrifugeResult{Valid: false, Error: "转子最大转速 RPM 不能为负或非数值"}
+	}
+	if !w6Finite(in.MaxRotorRCF) || in.MaxRotorRCF < 0 {
+		return CentrifugeResult{Valid: false, Error: "转子最大离心力 RCF (×g) 不能为负或非数值"}
+	}
+	if !w6Finite(in.DurationMin) || in.DurationMin < 0 {
+		return CentrifugeResult{Valid: false, Error: "离心时间不能为负或非数值"}
+	}
+	if !w6Finite(in.TempC) {
+		return CentrifugeResult{Valid: false, Error: "离心温度必须为有效有限数值"}
 	}
 	rCM := in.RadiusMM / 10.0
 	const k = 1.118e-5
@@ -49,13 +63,13 @@ func ComputeCentrifuge(in CentrifugeInput) CentrifugeResult {
 	}
 	switch mode {
 	case "rpm_to_rcf":
-		if math.IsNaN(in.RPM) || math.IsInf(in.RPM, 0) || in.RPM < 0 {
+		if !w6Finite(in.RPM) || in.RPM < 0 {
 			return CentrifugeResult{Valid: false, Error: "转速 RPM 不能为负或非数值"}
 		}
 		res.RPM = in.RPM
 		res.RCF = k * rCM * in.RPM * in.RPM
 	case "rcf_to_rpm":
-		if math.IsNaN(in.RCF) || math.IsInf(in.RCF, 0) || in.RCF < 0 {
+		if !w6Finite(in.RCF) || in.RCF < 0 {
 			return CentrifugeResult{Valid: false, Error: "相对离心力 RCF (×g) 不能为负或非数值"}
 		}
 		res.RCF = in.RCF
@@ -63,11 +77,17 @@ func ComputeCentrifuge(in CentrifugeInput) CentrifugeResult {
 	default:
 		return CentrifugeResult{Valid: false, Error: fmt.Sprintf("不支持的离心换算模式 %q", in.Mode)}
 	}
-	if in.MaxRotorRPM > 0 && res.RPM > in.MaxRotorRPM {
-		res.SafetyWarn = fmt.Sprintf("安全警示：目标转速 %.0f RPM 超出转子上限 %.0f RPM！", res.RPM, in.MaxRotorRPM)
-	} else if in.MaxRotorRCF > 0 && res.RCF > in.MaxRotorRCF {
-		res.SafetyWarn = fmt.Sprintf("安全警示：目标离心力 %.0f ×g 超出转子上限 %.0f ×g！", res.RCF, in.MaxRotorRCF)
+	if !w6Finite(res.RPM) || !w6Finite(res.RCF) {
+		return CentrifugeResult{Valid: false, Error: "离心换算结果溢出，请检查输入范围"}
 	}
+	var warns []string
+	if in.MaxRotorRPM > 0 && res.RPM > in.MaxRotorRPM {
+		warns = append(warns, fmt.Sprintf("安全警示：目标转速 %.0f RPM 超出转子上限 %.0f RPM！", res.RPM, in.MaxRotorRPM))
+	}
+	if in.MaxRotorRCF > 0 && res.RCF > in.MaxRotorRCF {
+		warns = append(warns, fmt.Sprintf("安全警示：目标离心力 %.0f ×g 超出转子上限 %.0f ×g！", res.RCF, in.MaxRotorRCF))
+	}
+	res.SafetyWarn = strings.Join(warns, "；")
 	return res
 }
 
@@ -101,13 +121,21 @@ type MolarityResult struct {
 
 // ComputeMolarity computes mass <-> molarity <-> % w/v using exact stoichiometry and unit conservation.
 func ComputeMolarity(in MolarityInput) MolarityResult {
-	if in.PurityPct < 0 || in.PurityPct > 100 || math.IsNaN(in.PurityPct) || math.IsInf(in.PurityPct, 0) {
+	for _, f := range []float64{
+		in.MWGPerMol, in.MolarityMM, in.VolumeML, in.MassMG,
+		in.PercentWV, in.ConcMGPerML, in.PurityPct, in.SaltFactor, in.DensityGPerML,
+	} {
+		if !w6Finite(f) {
+			return MolarityResult{Valid: false, Error: "输入参数必须为有效有限数值"}
+		}
+	}
+	if in.PurityPct < 0 || in.PurityPct > 100 {
 		return MolarityResult{Valid: false, Error: "纯度百分比必须在 (0, 100] 范围内"}
 	}
-	if in.SaltFactor < 0 || math.IsNaN(in.SaltFactor) || math.IsInf(in.SaltFactor, 0) {
+	if in.SaltFactor < 0 {
 		return MolarityResult{Valid: false, Error: "盐型系数不能为负或非数值"}
 	}
-	if in.DensityGPerML < 0 || math.IsNaN(in.DensityGPerML) || math.IsInf(in.DensityGPerML, 0) {
+	if in.DensityGPerML < 0 {
 		return MolarityResult{Valid: false, Error: "密度 (g/mL) 不能为负或非数值"}
 	}
 	purity := 1.0

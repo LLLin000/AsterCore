@@ -20,6 +20,7 @@ type SerialDilutionInput struct {
 	Replicates         int
 	Mode               string // "" | "minimal_waste" | "equal_volume_discard"
 	TargetWells        []string
+	StockConc          float64 `json:"stockConc,omitempty"` // Optional real stock concentration (same unit as TopConc); when > 0 overrides TopConc*DilutionFactor for solvent carryover.
 	StockSolvent       string  `json:"stockSolvent,omitempty"`
 	StockSolventPct    float64 `json:"stockSolventPct,omitempty"`
 	DiluentSolventPct  float64 `json:"diluentSolventPct,omitempty"`
@@ -75,7 +76,9 @@ func ComputeSerialDilution(in SerialDilutionInput) SerialDilutionResult {
 		name string
 		v    float64
 	}{{"TopConc", in.TopConc}, {"DilutionFactor", in.DilutionFactor},
-		{"TargetStepVolumeUL", in.TargetStepVolumeUL}, {"DeadVolumeUL", in.DeadVolumeUL}} {
+		{"TargetStepVolumeUL", in.TargetStepVolumeUL}, {"DeadVolumeUL", in.DeadVolumeUL},
+		{"StockConc", in.StockConc}, {"StockSolventPct", in.StockSolventPct},
+		{"DiluentSolventPct", in.DiluentSolventPct}, {"MaxSolventPct", in.MaxSolventPct}} {
 		if !sdFinite(f.v) {
 			return fail(fmt.Sprintf("%s must be finite, got %v", f.name, f.v))
 		}
@@ -83,6 +86,10 @@ func ComputeSerialDilution(in SerialDilutionInput) SerialDilutionResult {
 	switch {
 	case in.TopConc <= 0:
 		return fail(fmt.Sprintf("TopConc must be > 0, got %v", in.TopConc))
+	case in.StockConc < 0:
+		return fail(fmt.Sprintf("StockConc must be >= 0, got %v", in.StockConc))
+	case in.StockConc > 0 && in.StockConc < in.TopConc:
+		return fail(fmt.Sprintf("StockConc (%v) must be >= TopConc (%v)", in.StockConc, in.TopConc))
 	case in.DilutionFactor <= 1:
 		return fail(fmt.Sprintf("DilutionFactor must be > 1, got %v", in.DilutionFactor))
 	case in.Steps < 2:
@@ -169,8 +176,12 @@ func ComputeSerialDilution(in SerialDilutionInput) SerialDilutionResult {
 		res.TotalDiluentUL += retained
 	}
 	if in.StockSolventPct > 0 {
+		stockConc := in.TopConc * in.DilutionFactor
+		if in.StockConc > 0 {
+			stockConc = in.StockConc
+		}
 		sc := ComputeSolventCarryover(
-			in.TopConc*in.DilutionFactor,
+			stockConc,
 			in.TopConc,
 			in.DilutionFactor,
 			in.Steps,

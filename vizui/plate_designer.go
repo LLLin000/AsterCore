@@ -37,12 +37,121 @@ type PlateDesignerState struct {
 	Rev             *ui.Signal[uint64]
 	OnChange        func(wells []asterdoc.PlateWellState)
 
+	// Arbiter coordinates inner plate drag sovereignty with outer text selection (XC-2026-005).
+	Arbiter *GestureArbiter
+
 	// Direct-manipulation box-drag tracking
-	dragActive bool
-	dragR0     int
-	dragC0     int
-	dragR1     int
-	dragC1     int
+	dragActive   bool
+	dragR0       int
+	dragC0       int
+	dragR1       int
+	dragC1       int
+	dragStartSel map[string]bool
+	dragAdditive bool
+	lastGridRect ui.Rect
+}
+
+const (
+	platePadL float32 = 28
+	platePadT float32 = 22
+	platePadR float32 = 8
+	platePadB float32 = 8
+)
+
+// PlateWellCounts strictly separates sample/seeded wells, optical blank wells,
+// and edge PBS moat wells (FS-2026-005F G-005F-1).
+type PlateWellCounts struct {
+	Seeded   int
+	Blank    int
+	EdgePBS  int
+	Pinned   int
+	Occupied int
+}
+
+// LocalizedWellRole converts internal well role enums to clean Chinese scientific labels (FS-2026-005F G-005F-5).
+func LocalizedWellRole(role string) string {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "blank":
+		return "空白对照"
+	case "edge_pbs":
+		return "外圈 PBS"
+	case "vehicle":
+		return "溶剂对照"
+	case "positive_control":
+		return "阳性对照"
+	case "negative_control":
+		return "阴性对照"
+	case "standard":
+		return "标准品"
+	case "ntc":
+		return "无模板对照"
+	case "treatment", "sample":
+		return "实验样本"
+	case "":
+		return "未指定"
+	default:
+		return "实验样本"
+	}
+}
+
+func localizedPlateGroupLabel(groupID, fallback string) string {
+	if strings.TrimSpace(fallback) != "" {
+		return fallback
+	}
+	switch strings.ToLower(strings.TrimSpace(groupID)) {
+	case "blank":
+		return "空白对照"
+	case "edge_pbs":
+		return "外圈 PBS"
+	case "vehicle":
+		return "溶剂对照"
+	default:
+		return groupID
+	}
+}
+
+func cloneBoolMap(src map[string]bool) map[string]bool {
+	if len(src) == 0 {
+		return map[string]bool{}
+	}
+	out := make(map[string]bool, len(src))
+	for k, v := range src {
+		if v {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+// EnsureArbiter returns the plate's GestureArbiter, creating one lazily when unset.
+func (st *PlateDesignerState) EnsureArbiter() *GestureArbiter {
+	if st == nil {
+		return nil
+	}
+	if st.Arbiter == nil {
+		st.Arbiter = NewGestureArbiter()
+	}
+	return st.Arbiter
+}
+
+// IsDragActive reports whether a box-drag selection gesture is currently active.
+func (st *PlateDesignerState) IsDragActive() bool {
+	return st != nil && st.dragActive
+}
+
+// CancelDrag atomically aborts any active drag and restores the pre-drag selection (XC-2026-005).
+func (st *PlateDesignerState) CancelDrag() bool {
+	if st == nil || !st.dragActive {
+		return false
+	}
+	st.dragActive = false
+	if st.dragStartSel != nil {
+		st.Selected = cloneBoolMap(st.dragStartSel)
+	}
+	st.dragStartSel = nil
+	st.dragAdditive = false
+	bumpRev(st.Rev)
+	return true
 }
 
 func NewPlateDesignerState(id, title string, format int, groups []ExperimentalGroupSpec) *PlateDesignerState {
@@ -50,15 +159,20 @@ func NewPlateDesignerState(id, title string, format int, groups []ExperimentalGr
 		format = 96
 	}
 	rows, cols := 8, 12
-	if format == 24 {
-		rows, cols = 4, 6
-	} else if format == 48 {
-		rows, cols = 6, 8
-	} else if format == 12 {
+	switch format {
+	case 6:
+		rows, cols = 2, 3
+	case 12:
 		rows, cols = 3, 4
+	case 24:
+		rows, cols = 4, 6
+	case 48:
+		rows, cols = 6, 8
+	case 384:
+		rows, cols = 16, 24
 	}
 	if strings.TrimSpace(title) == "" {
-		title = fmt.Sprintf("%d-well plate", format)
+		title = fmt.Sprintf("%d 孔板", format)
 	}
 	return &PlateDesignerState{
 		ID:        id,
@@ -73,6 +187,7 @@ func NewPlateDesignerState(id, title string, format int, groups []ExperimentalGr
 		Selected:  map[string]bool{},
 		Anomalies: map[string]bool{},
 		Rev:       ui.NewSignal(uint64(1)),
+		Arbiter:   NewGestureArbiter(),
 	}
 }
 
@@ -116,26 +231,39 @@ func (st *PlateDesignerState) SortedWells() []asterdoc.PlateWellState {
 	return out
 }
 
-// WellCounts computes live seeded, blank, pinned, and total occupied counts.
-func (st *PlateDesignerState) WellCounts() (seeded, blank, pinned, total int) {
+// WellDetailedCounts strictly separates sample/seeded wells, optical blank wells,
+// and edge PBS moat wells (FS-2026-005F G-005F-1).
+func (st *PlateDesignerState) WellDetailedCounts() PlateWellCounts {
 	if st == nil {
-		return 0, 0, 0, 0
+		return PlateWellCounts{}
 	}
+	var c PlateWellCounts
 	for _, w := range st.Wells {
 		if w.Pinned {
-			pinned++
+			c.Pinned++
 		}
 		role := strings.ToLower(strings.TrimSpace(w.Role))
 		if role == "" && w.GroupID == "" {
 			continue
 		}
-		if role == "blank" || role == "edge_pbs" {
-			blank++
-		} else {
-			seeded++
+		switch role {
+		case "blank":
+			c.Blank++
+		case "edge_pbs":
+			c.EdgePBS++
+		default:
+			c.Seeded++
 		}
 	}
-	return seeded, blank, pinned, seeded + blank
+	c.Occupied = c.Seeded + c.Blank + c.EdgePBS
+	return c
+}
+
+// WellCounts computes live seeded, optical blank, pinned, and total occupied counts.
+// edge_pbs moat wells are NEVER counted in blank or seeded (FS-2026-005F G-005F-1).
+func (st *PlateDesignerState) WellCounts() (seeded, blank, pinned, total int) {
+	c := st.WellDetailedCounts()
+	return c.Seeded, c.Blank, c.Pinned, c.Occupied
 }
 
 func (st *PlateDesignerState) SelectedSorted() []string {
@@ -425,6 +553,190 @@ func RenderPlateDesigner(tok tokens.Tokens, st *PlateDesignerState, mobile bool)
 	})
 }
 
+func clampPlateIndex(idx, maxCount int) int {
+	if maxCount <= 0 {
+		return 0
+	}
+	if idx < 0 {
+		return 0
+	}
+	if idx >= maxCount {
+		return maxCount - 1
+	}
+	return idx
+}
+
+func (st *PlateDesignerState) handleForwardedPointer(ev ui.PointerEvent, gridRect ui.Rect) {
+	if st == nil || gridRect.W <= 0 || gridRect.H <= 0 || st.Rows <= 0 || st.Cols <= 0 {
+		if ev.Kind == ui.PointerCancel {
+			st.CancelDrag()
+		} else if ev.Kind == ui.PointerRelease && st.dragActive {
+			st.dragActive = false
+			st.dragStartSel = nil
+			st.dragAdditive = false
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	innerW := gridRect.W - platePadL - platePadR
+	innerH := gridRect.H - platePadT - platePadB
+	if innerW <= 0 || innerH <= 0 {
+		if ev.Kind == ui.PointerCancel {
+			st.CancelDrag()
+		} else if ev.Kind == ui.PointerRelease && st.dragActive {
+			st.dragActive = false
+			st.dragStartSel = nil
+			st.dragAdditive = false
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	cellW := innerW / float32(st.Cols)
+	cellH := innerH / float32(st.Rows)
+	relX := ev.X - (gridRect.X + platePadL)
+	relY := ev.Y - (gridRect.Y + platePadT)
+	col := clampPlateIndex(int(relX/cellW), st.Cols)
+	row := clampPlateIndex(int(relY/cellH), st.Rows)
+
+	switch ev.Kind {
+	case ui.PointerMove:
+		if st.dragActive {
+			st.dragR1, st.dragC1 = row, col
+			st.HoveredWell = fmt.Sprintf("%c%d", 'A'+row, col+1)
+			st.selectBox(st.dragR0, st.dragC0, st.dragR1, st.dragC1, st.dragAdditive)
+			bumpRev(st.Rev)
+		}
+	case ui.PointerRelease:
+		if st.dragActive {
+			st.dragActive = false
+			st.dragStartSel = nil
+			st.dragAdditive = false
+			bumpRev(st.Rev)
+		}
+	case ui.PointerCancel:
+		st.CancelDrag()
+	}
+}
+
+// HandlePointerEvent processes plate pointer events through GestureArbiter, guaranteeing
+// PointerCancel rollback and out-of-bounds release cleanup so dragActive can never stick (G-005F-4).
+func (st *PlateDesignerState) HandlePointerEvent(ev ui.PointerEvent, gridRect ui.Rect) {
+	if st == nil {
+		return
+	}
+	if gridRect.W > 0 && gridRect.H > 0 {
+		st.lastGridRect = gridRect
+	}
+	arb := st.EnsureArbiter()
+
+	switch ev.Kind {
+	case ui.PointerCancel:
+		if arb != nil && arb.ActiveBlockID() == st.ID {
+			arb.CancelAll("pointer_cancel")
+		}
+		st.CancelDrag()
+		return
+	case ui.PointerRelease:
+		hadDrag := st.dragActive
+		st.dragActive = false
+		st.dragStartSel = nil
+		st.dragAdditive = false
+		if arb != nil && arb.ActiveBlockID() == st.ID {
+			arb.Release(st.ID)
+		}
+		if hadDrag {
+			bumpRev(st.Rev)
+		}
+		return
+	}
+
+	if gridRect.W <= 0 || gridRect.H <= 0 || st.Rows <= 0 || st.Cols <= 0 {
+		return
+	}
+	innerW := gridRect.W - platePadL - platePadR
+	innerH := gridRect.H - platePadT - platePadB
+	if innerW <= 0 || innerH <= 0 {
+		return
+	}
+	cellW := innerW / float32(st.Cols)
+	cellH := innerH / float32(st.Rows)
+	relX := ev.X - (gridRect.X + platePadL)
+	relY := ev.Y - (gridRect.Y + platePadT)
+	col := int(relX / cellW)
+	row := int(relY / cellH)
+	additive := (ev.Mods & (ui.Ctrl | ui.Super)) != 0
+	innerBounds := ui.Rect{X: gridRect.X + platePadL, Y: gridRect.Y + platePadT, W: innerW, H: innerH}
+
+	switch ev.Kind {
+	case ui.PointerPress:
+		if ev.Button != 0 {
+			if arb != nil && arb.ActiveBlockID() == st.ID {
+				arb.CancelAll("secondary_button")
+			}
+			st.CancelDrag()
+			return
+		}
+		if arb != nil && arb.IsInnerMuted() {
+			return
+		}
+		// Header click: row header (left gutter) or column header (top gutter)
+		if relX < 0 && row >= 0 && row < st.Rows {
+			st.SelectRow(row, additive)
+			return
+		}
+		if relY < 0 && col >= 0 && col < st.Cols {
+			st.SelectCol(col, additive)
+			return
+		}
+		if row >= 0 && row < st.Rows && col >= 0 && col < st.Cols {
+			if arb != nil && !arb.TryAcquireInner(
+				st.ID,
+				InnerGestureMarquee,
+				ev.X,
+				ev.Y,
+				innerBounds,
+				func() { st.CancelDrag() },
+				func(fwd ui.PointerEvent) { st.handleForwardedPointer(fwd, gridRect) },
+			) {
+				return
+			}
+			st.dragStartSel = cloneBoolMap(st.Selected)
+			st.dragAdditive = additive
+			st.dragActive = true
+			st.dragR0, st.dragC0 = row, col
+			st.dragR1, st.dragC1 = row, col
+			coord := fmt.Sprintf("%c%d", 'A'+row, col+1)
+			st.HoveredWell = coord
+			st.SelectWell(coord, additive)
+		}
+	case ui.PointerMove:
+		if arb != nil && arb.IsInnerMuted() {
+			return
+		}
+		prev := st.HoveredWell
+		if st.dragActive {
+			if arb != nil && arb.ActiveBlockID() == st.ID {
+				arb.UpdateMove(ev)
+			}
+			cr := clampPlateIndex(row, st.Rows)
+			cc := clampPlateIndex(col, st.Cols)
+			st.dragR1, st.dragC1 = cr, cc
+			st.HoveredWell = fmt.Sprintf("%c%d", 'A'+cr, cc+1)
+			st.selectBox(st.dragR0, st.dragC0, st.dragR1, st.dragC1, st.dragAdditive)
+			bumpRev(st.Rev)
+			return
+		}
+		next := ""
+		if row >= 0 && row < st.Rows && col >= 0 && col < st.Cols {
+			next = fmt.Sprintf("%c%d", 'A'+row, col+1)
+		}
+		st.HoveredWell = next
+		if prev != next {
+			bumpRev(st.Rev)
+		}
+	}
+}
+
 func renderPlateInner(tok tokens.Tokens, st *PlateDesignerState, mobile bool) {
 	if st == nil {
 		return
@@ -439,10 +751,11 @@ func renderPlateInner(tok tokens.Tokens, st *PlateDesignerState, mobile bool) {
 			groupMap[g.ID] = gCopy
 		}
 
-		seeded, blank, pinned, occupied := st.WellCounts()
+		counts := st.WellDetailedCounts()
+		pinned := counts.Pinned
 		title := strings.TrimSpace(st.Title)
 		if title == "" {
-			title = fmt.Sprintf("%d-well plate", st.Format)
+			title = fmt.Sprintf("%d 孔板", st.Format)
 		}
 
 		// Clean Scientific Editorial header (zero developer IDs or jargon)
@@ -452,11 +765,11 @@ func renderPlateInner(tok tokens.Tokens, st *PlateDesignerState, mobile bool) {
 				s.FontWeight(s.Bold),
 				s.TextColor(tok.Text),
 			)
-			if st.EdgeBlank && !mobile {
+			if st.EdgeBlank && counts.EdgePBS == 0 && !mobile {
 				ui.Text("外圈未分配").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 			}
 			ui.Spacer()
-			ui.Text(fmt.Sprintf("%d 含细胞 · %d 空白 · %d/%d 已用", seeded, blank, occupied, st.Rows*st.Cols)).Style(
+			ui.Text(fmt.Sprintf("含样本 %d · 空白对照 %d · 外圈 PBS %d · %d/%d 已用", counts.Seeded, counts.Blank, counts.EdgePBS, counts.Occupied, st.Rows*st.Cols)).Style(
 				s.FontSize(float32(tok.TextMeta)),
 				s.FontFeatures("tnum"),
 				s.TextColor(tok.TextMuted),
@@ -627,61 +940,7 @@ func renderPlateInner(tok tokens.Tokens, st *PlateDesignerState, mobile bool) {
 		})
 
 		canvas.OnPointer(func(ev ui.PointerEvent) {
-			if gridRect.W <= 0 {
-				return
-			}
-			innerW := gridRect.W - padL - padR
-			innerH := gridRect.H - padT - padB
-			cellW := innerW / float32(st.Cols)
-			cellH := innerH / float32(st.Rows)
-			relX := ev.X - (gridRect.X + padL)
-			relY := ev.Y - (gridRect.Y + padT)
-			col := int(relX / cellW)
-			row := int(relY / cellH)
-			additive := (ev.Mods & (ui.Ctrl | ui.Super)) != 0
-
-			switch ev.Kind {
-			case ui.PointerPress:
-				if ev.Button != 0 {
-					return
-				}
-				// Header click: row header (left gutter) or column header (top gutter)
-				if relX < 0 && row >= 0 && row < st.Rows {
-					st.SelectRow(row, additive)
-					return
-				}
-				if relY < 0 && col >= 0 && col < st.Cols {
-					st.SelectCol(col, additive)
-					return
-				}
-				if row >= 0 && row < st.Rows && col >= 0 && col < st.Cols {
-					st.dragActive = true
-					st.dragR0, st.dragC0 = row, col
-					st.dragR1, st.dragC1 = row, col
-					coord := fmt.Sprintf("%c%d", 'A'+row, col+1)
-					st.HoveredWell = coord
-					st.SelectWell(coord, additive)
-				}
-			case ui.PointerMove:
-				prev := st.HoveredWell
-				next := ""
-				if row >= 0 && row < st.Rows && col >= 0 && col < st.Cols {
-					next = fmt.Sprintf("%c%d", 'A'+row, col+1)
-				}
-				st.HoveredWell = next
-				if st.dragActive && next != "" {
-					st.dragR1, st.dragC1 = row, col
-					st.selectBox(st.dragR0, st.dragC0, st.dragR1, st.dragC1, additive)
-					bumpRev(st.Rev)
-				} else if prev != next {
-					bumpRev(st.Rev)
-				}
-			case ui.PointerRelease:
-				if st.dragActive {
-					st.dragActive = false
-					bumpRev(st.Rev)
-				}
-			}
+			st.HandlePointerEvent(ev, gridRect)
 		})
 
 		// Contextual selection bar: appears ONLY when wells are selected
@@ -706,20 +965,26 @@ func renderPlateInner(tok tokens.Tokens, st *PlateDesignerState, mobile bool) {
 				)
 				if !st.ReadOnly {
 					hasBlankGroup := false
+					hasEdgePBSGroup := false
 					for _, grp := range st.Groups {
 						g := grp
 						if strings.EqualFold(g.Role, "blank") || strings.EqualFold(g.ID, "blank") {
 							hasBlankGroup = true
 						}
-						lbl := g.Name
-						if lbl == "" {
-							lbl = g.ID
+						if strings.EqualFold(g.Role, "edge_pbs") || strings.EqualFold(g.ID, "edge_pbs") {
+							hasEdgePBSGroup = true
 						}
+						lbl := localizedPlateGroupLabel(g.ID, g.Name)
 						wave1Pill(tok, lbl, false, func() { st.AssignSelectedToGroup(g) })
 					}
 					if !hasBlankGroup {
-						wave1Pill(tok, "Blank", false, func() {
-							st.AssignSelectedToGroup(ExperimentalGroupSpec{ID: "blank", Name: "Blank", Role: "blank"})
+						wave1Pill(tok, "空白对照", false, func() {
+							st.AssignSelectedToGroup(ExperimentalGroupSpec{ID: "blank", Name: "空白对照", Role: "blank"})
+						})
+					}
+					if !hasEdgePBSGroup {
+						wave1Pill(tok, "外圈 PBS", false, func() {
+							st.AssignSelectedToGroup(ExperimentalGroupSpec{ID: "edge_pbs", Name: "外圈 PBS", Role: "edge_pbs"})
 						})
 					}
 					wave1Pill(tok, "锁定/解锁", false, st.TogglePinSelected)
@@ -746,15 +1011,15 @@ func renderPlateInner(tok tokens.Tokens, st *PlateDesignerState, mobile bool) {
 		if st.HoveredWell != "" {
 			ws, ok := st.Wells[st.HoveredWell]
 			if ok && (ws.GroupID != "" || ws.Role != "") {
-				gName := ws.GroupID
-				if g, gok := groupMap[ws.GroupID]; gok && g.Name != "" {
+				gName := localizedPlateGroupLabel(ws.GroupID, "")
+				if g, gok := groupMap[ws.GroupID]; gok && strings.TrimSpace(g.Name) != "" {
 					gName = g.Name
 				}
 				lockTag := ""
 				if ws.Pinned {
 					lockTag = " · 已锁定"
 				}
-				insp = fmt.Sprintf("当前孔位 %s · %s (%s)%s", st.HoveredWell, gName, ws.Role, lockTag)
+				insp = fmt.Sprintf("当前孔位 %s · %s（%s）%s", st.HoveredWell, gName, LocalizedWellRole(ws.Role), lockTag)
 			} else {
 				insp = fmt.Sprintf("当前孔位 %s · 空孔", st.HoveredWell)
 			}

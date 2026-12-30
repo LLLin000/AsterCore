@@ -382,7 +382,7 @@ func RenderRandomizationContent(tok tokens.Tokens, st *RandomizationState, mobil
 						}
 						return
 					}
-					if err := asterdoc.UnblindRandomization(&st.Model, actor, reason, time.Now().UTC().Format(time.RFC3339)); err != nil {
+					if err := asterdoc.UnblindRandomization(&st.Model, actor, reason, time.Now().In(time.Local).Format(time.RFC3339)); err != nil {
 						st.UnblindErr.Set(err.Error())
 						return
 					}
@@ -425,11 +425,17 @@ func RenderRandomizationContent(tok tokens.Tokens, st *RandomizationState, mobil
 					if idx > 0 {
 						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.BorderSubtle))
 					}
+					armLabel := r.Arm
+					if st.Model.Blinded {
+						armLabel = "已设盲"
+					} else if strings.TrimSpace(armLabel) == "" {
+						armLabel = "—"
+					}
 					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing4), float32(tok.Spacing4))).Children(func() {
 						wave1StatusBadge(tok, r.BlindCode, "accent")
 						ui.Text(r.UnitID).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 						wave1StatusBadge(tok, r.BlockID, "neutral")
-						wave1StatusBadge(tok, r.Arm, "neutral")
+						wave1StatusBadge(tok, armLabel, "neutral")
 					})
 				}
 			})

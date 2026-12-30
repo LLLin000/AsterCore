@@ -104,7 +104,7 @@ func RenderGroupCompareContent(tok tokens.Tokens, st *GroupCompareState, mobile 
 			st.OnUnblind()
 			return
 		}
-		if err := asterdoc.UnblindGroupCompare(&st.Model, actor, reason, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		if err := asterdoc.UnblindGroupCompare(&st.Model, actor, reason, time.Now().In(time.Local).Format(time.RFC3339)); err != nil {
 			st.UnblindErr.Set(err.Error())
 			return
 		}
@@ -156,6 +156,7 @@ func RenderGroupCompareContent(tok tokens.Tokens, st *GroupCompareState, mobile 
 					{"welch_t", "Welch t"},
 					{"mann_whitney", "Mann-Whitney U"},
 					{"paired_t", "Paired t"},
+					{"wilcoxon_signed_rank", "Wilcoxon 配对"},
 					{"one_way_anova", "One-way ANOVA"},
 				} {
 					tOpt := tk
@@ -214,6 +215,9 @@ func RenderGroupCompareContent(tok tokens.Tokens, st *GroupCompareState, mobile 
 
 		if eval.PseudoReplicationWarn != "" {
 			wave1StatusBadge(tok, eval.PseudoReplicationWarn, "warning")
+		}
+		if eval.PairingWarn != "" {
+			wave1StatusBadge(tok, eval.PairingWarn, "warning")
 		}
 		if eval.Error != "" {
 			wave1StatusBadge(tok, eval.Error, "danger")

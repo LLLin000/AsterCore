@@ -458,6 +458,44 @@ func EvalCalculatorWithActuals(doc *Document, data map[string]any, actuals *Calc
 		return res
 
 	case "group_mastermix":
+		if IsWave4MasterMixCalculator(data) {
+			if mm, ok := ParseMasterMixFromCalculator(doc, data); ok {
+				plan, _ := EvalMasterMixBlock(doc, mm)
+				if plan.BlockingErr != "" {
+					res.Err = fmt.Errorf("%s", plan.BlockingErr)
+					return res
+				}
+				for _, row := range plan.Rows {
+					note := strings.TrimSpace(row.Note)
+					if row.ExcludeFromMasterMix && !strings.Contains(note, "不入预混") {
+						if note != "" {
+							note += " · "
+						}
+						note += "单孔直加（不入预混管）"
+					} else if row.Mode == scimath.MasterMixModeBalanceWater && !strings.Contains(note, "补") {
+						if note != "" {
+							note += " · "
+						}
+						note += "补水至总体积"
+					}
+					if row.LowVolumeWarn && !strings.Contains(note, "<2") {
+						if note != "" {
+							note += " · "
+						}
+						note += "微体积警报(小于2uL)"
+					}
+					res.Rows = append(res.Rows, CalcRow{
+						Label:  row.Name,
+						Amount: round4(row.TotalUL),
+						Unit:   "uL",
+						Note:   note,
+					})
+				}
+				res.Summary = fmt.Sprintf("共 %d 反应 · 单反应 %s uL · 含 %s%% 余量 · 预混管总计 %s uL",
+					plan.ReactionCount, formatNumber(round4(plan.ReactionVolUL)), formatNumber(round4(plan.OveragePct)), formatNumber(round4(plan.MasterMixTotalUL)))
+				return res
+			}
+		}
 		vpuVal, vpuUnit, err := quantityParts(data["volume_per_unit"])
 		if err != nil || vpuVal <= 0 {
 			res.Err = fmt.Errorf("group_mastermix needs positive volume_per_unit")
@@ -633,6 +671,12 @@ func EvalCalculatorWithActuals(doc *Document, data map[string]any, actuals *Calc
 				DeadVolumeUL:       deadVolUL,
 				Replicates:         reps,
 				Mode:               sdMode,
+				TargetWells:        calcStringSlice(inMapSD["target_wells"]),
+				StockConc:          numOrDefault(inMapSD["stock_conc"], 0),
+				StockSolvent:       textValue(inMapSD, "stock_solvent"),
+				StockSolventPct:    numOrDefault(inMapSD["stock_solvent_pct"], 0),
+				DiluentSolventPct:  numOrDefault(inMapSD["diluent_solvent_pct"], 0),
+				MaxSolventPct:      numOrDefault(inMapSD["max_solvent_pct"], 0),
 			})
 			if !sdRes.Valid {
 				res.Err = fmt.Errorf("%s", sdRes.ErrorMsg)
@@ -642,6 +686,9 @@ func EvalCalculatorWithActuals(doc *Document, data map[string]any, actuals *Calc
 				note := fmt.Sprintf("转移 %s uL + 稀释液 %s uL", formatNumber(round4(st.TransferInUL)), formatNumber(round4(st.DiluentUL)))
 				if st.MicroPipetteWarn {
 					note += " · 微体积警报(小于2uL)"
+				}
+				if st.FinalSolventPct > 0 {
+					note += fmt.Sprintf(" · 溶剂 %s%%", formatNumber(round4(st.FinalSolventPct)))
 				}
 				res.Rows = append(res.Rows, CalcRow{
 					Label:  fmt.Sprintf("%s %s %s", st.Label, formatNumber(round4(st.Concentration)), st.Unit),
@@ -1171,7 +1218,7 @@ func BuildDocPlateOperationContext(doc *Document) PlateOperationContext {
 		)
 		opID := firstNonEmpty(textValue(m.Data, "operation_id"), textValue(inMap, "operation_id"))
 		mode := strings.ToLower(strings.TrimSpace(textValue(m.Data, "mode")))
-		isCalcOp := m.Kind == "calculator" && (mode == "seeding" || mode == "ratio_dilution" || mode == "group_mastermix" || mode == "dilution_ladder" || mode == "cell_seeding")
+		isCalcOp := m.Kind == "calculator" && (mode == "seeding" || mode == "ratio_dilution" || mode == "group_mastermix" || mode == "serial_dilution" || mode == "dilution_ladder" || mode == "cell_seeding")
 		if plateID == "" && opID == "" && !isCalcOp {
 			continue
 		}

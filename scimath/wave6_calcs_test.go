@@ -56,3 +56,53 @@ func TestComputeMolarity_Stoichiometry(t *testing.T) {
 		t.Fatalf("expected 0 LiquidVolumeUL when density omitted, got %v", res.LiquidVolumeUL)
 	}
 }
+
+func TestComputeCentrifuge_BothLimitsAndNonFinite(t *testing.T) {
+	// r = 100 mm = 10 cm, RPM = 16000 -> RCF = 1.118e-5 * 10 * 2.56e8 = 28620.8 x g
+	both := ComputeCentrifuge(CentrifugeInput{
+		Mode: "rpm_to_rcf", RadiusMM: 100, RPM: 16000,
+		MaxRotorRPM: 14000, MaxRotorRCF: 20000, TempC: -20,
+	})
+	if !both.Valid {
+		t.Fatalf("expected valid (with warning), got %+v", both)
+	}
+	if !strings.Contains(both.SafetyWarn, "RPM") || !strings.Contains(both.SafetyWarn, "×g") {
+		t.Fatalf("expected BOTH RPM and RCF violations reported, got %q", both.SafetyWarn)
+	}
+	// Negative TempC is allowed; NaN/Inf on any field rejected.
+	badInputs := []CentrifugeInput{
+		{Mode: "rpm_to_rcf", RadiusMM: math.NaN(), RPM: 1000},
+		{Mode: "rpm_to_rcf", RadiusMM: 100, RPM: math.Inf(1)},
+		{Mode: "rcf_to_rpm", RadiusMM: 100, RCF: math.NaN()},
+		{Mode: "rpm_to_rcf", RadiusMM: 100, RPM: 1000, MaxRotorRPM: math.NaN()},
+		{Mode: "rpm_to_rcf", RadiusMM: 100, RPM: 1000, MaxRotorRCF: math.Inf(1)},
+		{Mode: "rpm_to_rcf", RadiusMM: 100, RPM: 1000, DurationMin: -1},
+		{Mode: "rpm_to_rcf", RadiusMM: 100, RPM: 1000, TempC: math.NaN()},
+		{Mode: "rpm_to_rcf", RadiusMM: 100, RPM: 1000, MaxRotorRPM: -100},
+		{Mode: "rpm_to_rcf", RadiusMM: 100, RPM: 1000, MaxRotorRCF: -100},
+	}
+	for i, bi := range badInputs {
+		if r := ComputeCentrifuge(bi); r.Valid {
+			t.Fatalf("badInput %d expected invalid, got %+v", i, r)
+		}
+	}
+}
+
+func TestComputeMolarity_AllInputsNonFiniteRejected(t *testing.T) {
+	badInputs := []MolarityInput{
+		{Mode: "mass_from_molarity", MWGPerMol: math.NaN(), MolarityMM: 10, VolumeML: 50},
+		{Mode: "mass_from_molarity", MWGPerMol: 100, MolarityMM: math.Inf(1), VolumeML: 50},
+		{Mode: "mass_from_molarity", MWGPerMol: 100, MolarityMM: 10, VolumeML: math.NaN()},
+		{Mode: "molarity_from_mass", MWGPerMol: 100, MassMG: math.Inf(-1), VolumeML: 50},
+		{Mode: "percent_wv", MWGPerMol: 100, PercentWV: math.NaN(), VolumeML: 50},
+		{Mode: "mgml_to_mm", MWGPerMol: 100, ConcMGPerML: math.Inf(1)},
+		{Mode: "mass_from_molarity", MWGPerMol: 100, MolarityMM: 10, VolumeML: 50, PurityPct: math.NaN()},
+		{Mode: "mass_from_molarity", MWGPerMol: 100, MolarityMM: 10, VolumeML: 50, SaltFactor: math.Inf(1)},
+		{Mode: "mass_from_molarity", MWGPerMol: 100, MolarityMM: 10, VolumeML: 50, DensityGPerML: math.NaN()},
+	}
+	for i, bi := range badInputs {
+		if r := ComputeMolarity(bi); r.Valid {
+			t.Fatalf("badInput %d expected invalid, got %+v", i, r)
+		}
+	}
+}

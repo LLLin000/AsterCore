@@ -574,6 +574,76 @@ func (st *CellSeedingBlockState) applyExplicitWells(raw string) {
 
 // Evaluate runs the authoritative Core computation for the current state,
 // resolving TargetWellCount strictly from explicit container binding or manual count.
+func localizeCellSeedingErrorZH(msg string) string {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	switch {
+	case strings.Contains(lower, "stock too dilute"):
+		var need, total float64
+		if _, err := fmt.Sscanf(msg, "stock too dilute: need %f uL stock but total suspension is only %f uL", &need, &total); err == nil {
+			return fmt.Sprintf("母液浓度过稀：需取原悬液 %s µL，超过总混悬液 %s µL；请浓缩原液或下调每孔目标细胞数", formatFloatCleanZero(need), formatFloatCleanZero(total))
+		}
+		return "母液浓度过稀：所需原悬液体积超过总混悬液体积；请浓缩原液或下调每孔目标细胞数"
+	case strings.Contains(lower, "insufficient stock volume"):
+		var need, avail float64
+		if _, err := fmt.Sscanf(msg, "insufficient stock volume: need %f uL stock but only %f uL available", &need, &avail); err == nil {
+			return fmt.Sprintf("可用原液体积不足：需取原悬液 %s µL，但仅可用 %s µL；请补充原液或下调目标孔数", formatFloatCleanZero(need), formatFloatCleanZero(avail))
+		}
+		return "可用原液体积不足：请补充原液或下调目标孔数"
+	case strings.Contains(lower, "target cells per well"):
+		return "每孔目标细胞数必须大于 0"
+	case strings.Contains(lower, "volume per well"):
+		return "单孔接种体积必须大于 0"
+	case strings.Contains(lower, "target well count"):
+		return "目标孔数必须大于 0"
+	case strings.Contains(lower, "overage percent"):
+		return "配制余量百分比不能为负"
+	case strings.Contains(lower, "min pipette threshold"):
+		return "最小移液提醒阈值必须为有效有限数值"
+	case strings.Contains(lower, "available stock volume"):
+		return "可用原液体积不能为负"
+	case strings.Contains(lower, "actual stock cells/ml"):
+		return "实测活细胞浓度必须大于 0"
+	default:
+		return msg
+	}
+}
+
+func localizeCellSeedingWarningZH(msg string) string {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	switch {
+	case strings.Contains(lower, "stock suspension volume") && strings.Contains(lower, "below"):
+		var vol, thr float64
+		if _, err := fmt.Sscanf(msg, "stock suspension volume %f uL is below %f uL pipette threshold", &vol, &thr); err == nil {
+			return fmt.Sprintf("原细胞悬液取用量 %s µL 低于 %s µL 移液提醒阈值，建议先做中间稀释或提高配制余量", formatFloatCleanZero(vol), formatFloatCleanZero(thr))
+		}
+		return "原细胞悬液取用量低于最小移液提醒阈值，建议先做中间稀释或提高配制余量"
+	case strings.Contains(lower, "no live square counts"):
+		return "尚未录入血球计数大格活细胞数"
+	case strings.Contains(lower, "dead counts length"):
+		return "死细胞计数格数必须与活细胞计数格数一致"
+	case strings.Contains(lower, "dilution factor"):
+		return "稀释倍数必须大于 0"
+	case strings.Contains(lower, "chamber volume"):
+		return "计数腔体积必须大于 0"
+	case strings.Contains(lower, "viability warning threshold"):
+		return "活率预警阈值必须为有效有限数值"
+	case strings.Contains(lower, "negative square count"):
+		return "活细胞计数不能为负数"
+	case strings.Contains(lower, "negative dead count"):
+		return "死细胞计数不能为负数"
+	case strings.Contains(lower, "no cells observed"):
+		return "未观察到细胞，无法判定活率"
+	case strings.Contains(lower, "viability") && strings.Contains(lower, "below"):
+		var pct, thr float64
+		if _, err := fmt.Sscanf(msg, "viability %f%% below %f%% threshold", &pct, &thr); err == nil {
+			return fmt.Sprintf("活率 %.1f%% 低于设定警戒阈值 %.1f%%", pct, thr)
+		}
+		return "活率低于设定警戒阈值"
+	default:
+		return msg
+	}
+}
+
 func (st *CellSeedingBlockState) Evaluate() (scimath.CellCountResult, scimath.CellSeedingResult, int, string) {
 	if st == nil {
 		return scimath.CellCountResult{}, scimath.CellSeedingResult{}, 0, ""
@@ -642,6 +712,23 @@ func (st *CellSeedingBlockState) Evaluate() (scimath.CellCountResult, scimath.Ce
 		seedIn.ActualStockCellsPerML = &v
 	}
 	seedRes := scimath.ComputeCellSeeding(seedIn)
+	if len(countRes.Warnings) > 0 {
+		loc := make([]string, len(countRes.Warnings))
+		for i, w := range countRes.Warnings {
+			loc[i] = localizeCellSeedingWarningZH(w)
+		}
+		countRes.Warnings = loc
+	}
+	if seedRes.ErrorMsg != "" {
+		seedRes.ErrorMsg = localizeCellSeedingErrorZH(seedRes.ErrorMsg)
+	}
+	if len(seedRes.Warnings) > 0 {
+		loc := make([]string, len(seedRes.Warnings))
+		for i, w := range seedRes.Warnings {
+			loc[i] = localizeCellSeedingWarningZH(w)
+		}
+		seedRes.Warnings = loc
+	}
 	return countRes, seedRes, targetCount, targetErr
 }
 

@@ -1,6 +1,7 @@
 package vizui
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
@@ -91,7 +92,10 @@ func TestRandomizationInlineUnblindAndAudit(t *testing.T) {
 	}
 	tt := ui.NewTesterWith(func() { RenderRandomizationBlock(tok, st, false) }, 1180, 900, ui.TesterOptions{})
 	tt.Frame()
-	assertHas(t, tt, "盲码脱敏投影中", "解盲", "[BLINDED]")
+	assertHas(t, tt, "盲码脱敏投影中", "解盲", "已设盲")
+	if joined := strings.Join(tt.Texts(), "\n"); strings.Contains(joined, "[BLINDED]") || strings.Contains(joined, "Vehicle") || strings.Contains(joined, "DrugX") {
+		t.Fatalf("blinded UI must not leak raw [BLINDED] or treatment arm names:\n%s", joined)
+	}
 	if err := tt.Click("解盲"); err != nil {
 		t.Fatalf("click unblind blank: %v", err)
 	}

@@ -496,6 +496,52 @@ func invert4PL(fit StandardCurveFitResult, y float64) float64 {
 	return fit.EC50 * math.Pow(ratio, 1/fit.HillSlope)
 }
 
+// Predict evaluates the fitted calibration model at concentration x.
+// Returns NaN if the model did not converge or x is outside the model domain.
+func (f StandardCurveFitResult) Predict(x float64) float64 {
+	if !f.Converged || !scFinite(x) {
+		return math.NaN()
+	}
+	switch f.Model {
+	case StandardCurveOLS, StandardCurveWLS1X, StandardCurveWLS1X2:
+		y := f.Slope*x + f.Intercept
+		if !scFinite(y) {
+			return math.NaN()
+		}
+		return y
+	case StandardCurve4PL:
+		if x < 0 || f.EC50 <= 0 || f.HillSlope == 0 {
+			return math.NaN()
+		}
+		y := predict4PL(f.Bottom, f.Top, f.EC50, f.HillSlope, x)
+		if !scFinite(y) {
+			return math.NaN()
+		}
+		return y
+	default:
+		return math.NaN()
+	}
+}
+
+// ResidualsAligned returns y_obs - y_hat for EVERY input point in order, including excluded
+// outliers, so residual audit plots stay aligned with the full standard point list.
+func (f StandardCurveFitResult) ResidualsAligned(points []StandardPoint) []float64 {
+	out := make([]float64, len(points))
+	for i, p := range points {
+		if !f.Converged || !scFinite(p.Concentration) || !scFinite(p.Signal) {
+			out[i] = math.NaN()
+			continue
+		}
+		pred := f.Predict(p.Concentration)
+		if !scFinite(pred) {
+			out[i] = math.NaN()
+			continue
+		}
+		out[i] = p.Signal - pred
+	}
+	return out
+}
+
 // FitStandardCurve fits OLS, weighted OLS (w=1/x or 1/x^2, x>0 only),
 // or 4PL. Degenerate inputs return Converged=false with ErrorMsg.
 func FitStandardCurve(points []StandardPoint, model StandardCurveModel) StandardCurveFitResult {
