@@ -136,6 +136,11 @@ func ComputeSerialDilution(in SerialDilutionInput) SerialDilutionResult {
 			}
 		}
 	}
+	// When an explicit real stock concentration is supplied, compute Step 1 dilution
+	// from C1*V1 = C2*V2 instead of assuming StockConc == TopConc * DilutionFactor.
+	if in.StockConc > 0 {
+		transferIn[0] = total[0] * (in.TopConc / in.StockConc)
+	}
 	res := SerialDilutionResult{Valid: true, Mode: mode}
 	wellIdx := 0
 	assignWells := func() []string {

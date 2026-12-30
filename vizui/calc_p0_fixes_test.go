@@ -37,18 +37,80 @@ func TestSerialDilutionTransferOutArrowAndNoBlankArrow(t *testing.T) {
 	tt.Frame()
 	joined := strings.Join(tt.Texts(), "\n")
 
-	wantS1Arrow := "↓ 移出 " + formatFloatCleanZero(st.Steps[0].TransferOutUL) + " µL 至下一梯度"
-	wantS2Arrow := "↓ 移出 " + formatFloatCleanZero(st.Steps[1].TransferOutUL) + " µL 至下一梯度"
+	wantS1Arrow := "↓ 移出 " + formatPipetteUL(st.Steps[0].TransferOutUL) + " µL 至下一梯度"
+	wantS2Arrow := "↓ 移出 " + formatPipetteUL(st.Steps[1].TransferOutUL) + " µL 至下一梯度"
 	if !strings.Contains(joined, wantS1Arrow) || !strings.Contains(joined, wantS2Arrow) {
 		t.Fatalf("missing TransferOutUL arrows (%q, %q) in UI:\n%s", wantS1Arrow, wantS2Arrow, joined)
 	}
 	// Must NOT show wrong TransferInUL arrow on S1, and must only render 2 arrows (NOT 3 into blank).
-	wrongS1Arrow := formatFloatCleanZero(st.Steps[0].TransferUL) + " µL 至下一梯度"
+	wrongS1Arrow := formatPipetteUL(st.Steps[0].TransferUL) + " µL 至下一梯度"
 	if strings.Contains(joined, wrongS1Arrow) {
 		t.Fatalf("UI rendered wrong TransferInUL arrow %q:\n%s", wrongS1Arrow, joined)
 	}
 	if cnt := strings.Count(joined, "至下一梯度"); cnt != 2 {
 		t.Fatalf("expected exactly 2 transfer arrows (none into blank), got %d:\n%s", cnt, joined)
+	}
+}
+
+func TestSerialDilutionSciRigor_UnitModeStockAndZeroDeadSync(t *testing.T) {
+	tok := tokens.LightTokens()
+	st := NewSerialDilutionBlockState("科学性样板梯度", 100, 2, 6, 200)
+	st.ID = "sd-sci-1"
+	st.DeadVolumeUL = 0
+	st.SyncDraftsFromModel()
+
+	if st.Mode != "equal_volume_discard" {
+		t.Fatalf("expected bench-ready default mode equal_volume_discard, got %q", st.Mode)
+	}
+	if st.ConcUnit != "µM" || st.unitDraft.Peek() != "µM" {
+		t.Fatalf("expected default ConcUnit=µM, got %q / %q", st.ConcUnit, st.unitDraft.Peek())
+	}
+	if st.deadDraft.Peek() != "0" || st.overfillSig.Peek() != 0 {
+		t.Fatalf("expected zero dead sync (0/0), got deadDraft=%q overfill=%v", st.deadDraft.Peek(), st.overfillSig.Peek())
+	}
+	// Equal volume discard: S2..S6 transfer 200 uL uniformly (no 4-decimal numbers).
+	if math.Abs(st.Steps[1].TransferUL-200) > 1e-6 || math.Abs(st.Steps[0].RetainedUL-200) > 1e-6 {
+		t.Fatalf("expected equal 200 uL bench transfers, got S1=%+v S2=%+v", st.Steps[0], st.Steps[1])
+	}
+
+	tt := ui.NewTesterWith(func() { RenderSerialDilutionBlock(tok, st, false) }, 1180, 900, ui.TesterOptions{})
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(joined, "等体积倍比") || !strings.Contains(joined, "省液逆推") {
+		t.Fatalf("missing mode switcher in UI:\n%s", joined)
+	}
+	if !strings.Contains(joined, "母液(200 µM)") {
+		t.Fatalf("expected explicit implied stock label 母液(200 µM) in S1:\n%s", joined)
+	}
+
+	// Unit change via signal propagates to model.
+	st.unitDraft.Set("ng/mL")
+	tt.Frame()
+	if st.ConcUnit != "ng/mL" {
+		t.Fatalf("expected ConcUnit synced to ng/mL, got %q", st.ConcUnit)
+	}
+
+	// StockConc == TopConc -> S1 shows 直接取起始液 400 µL (0 diluent).
+	st.StockConc = 100
+	st.SyncDraftsFromModel()
+	tt.Frame()
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "直接取起始液 400 µL") {
+		t.Fatalf("expected direct stock S1 label when StockConc==TopConc, got:\n%s", strings.Join(tt.Texts(), "\n"))
+	}
+
+	// External dead volume update syncs both deadDraft and overfillSig (20/200 = 10%).
+	st.DeadVolumeUL = 20
+	st.SyncDraftsFromModel()
+	if st.deadDraft.Peek() != "20" || math.Abs(st.overfillSig.Peek()-10) > 1e-6 {
+		t.Fatalf("expected deadDraft=20 overfill=10, got %q / %v", st.deadDraft.Peek(), st.overfillSig.Peek())
+	}
+
+	// formatPipetteUL rounding rules (SCI-001).
+	if got := formatPipetteUL(216.5625); got != "216.6" {
+		t.Fatalf("formatPipetteUL(216.5625) = %q, want 216.6", got)
+	}
+	if got := formatPipetteUL(4.375); got != "4.38" {
+		t.Fatalf("formatPipetteUL(4.375) = %q, want 4.38", got)
 	}
 }
 

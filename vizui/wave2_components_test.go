@@ -232,6 +232,7 @@ func TestDoseResponseLog10AndPrismMetrics(t *testing.T) {
 
 func TestSerialDilutionBlankLabelAndDiscard(t *testing.T) {
 	st := NewSerialDilutionBlockState("空白与弃液", 100, 2, 4, 50)
+	st.ConcUnit = "ng/mL"
 	st.IncludeZero = true
 	st.Replicates = 2
 	st.Recompute()

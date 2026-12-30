@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/LLLin000/AsterCore/scimath"
+	"github.com/LLLin000/AsterUI/components"
 	"github.com/LLLin000/AsterUI/geo"
 	"github.com/LLLin000/AsterUI/geo/interact"
 	"github.com/LLLin000/AsterUI/motion"
@@ -71,12 +72,13 @@ type SerialDilutionBlockState struct {
 	Rev                 *ui.Signal[uint64]
 	OnChange            func()
 
-	topDraft    *ui.Signal[string]
-	factorDraft *ui.Signal[string]
-	stepsDraft  *ui.Signal[string]
-	volDraft    *ui.Signal[string]
-	deadDraft   *ui.Signal[string]
-	unitDraft   *ui.Signal[string]
+	topDraft       *ui.Signal[string]
+	factorDraft    *ui.Signal[string]
+	stepsDraft     *ui.Signal[string]
+	volDraft       *ui.Signal[string]
+	deadDraft      *ui.Signal[string]
+	unitDraft      *ui.Signal[string]
+	stockConcDraft *ui.Signal[string]
 
 	focusedKey     string
 	topParseErr    string
@@ -84,9 +86,45 @@ type SerialDilutionBlockState struct {
 	stepsParseErr  string
 	volParseErr    string
 	deadParseErr   string
+	stockParseErr  string
 
 	interactCtrl *interact.SessionController
 	overfillSig  *ui.Signal[float64]
+}
+
+var serialConcUnits = []string{"µM", "mM", "nM", "mg/mL", "µg/mL", "ng/mL", "U/mL", "X", "%"}
+
+// formatPipetteUL rounds pipette volumes to realistic bench instrument divisions:
+// < 10 uL -> at most 2 decimals; >= 10 uL -> at most 1 decimal (SCI-001).
+func formatPipetteUL(v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return "—"
+	}
+	if math.Abs(v) < 1e-12 {
+		return "0"
+	}
+	prec := 1
+	if math.Abs(v) < 10 {
+		prec = 2
+	}
+	out := strconv.FormatFloat(v, 'f', prec, 64)
+	out = strings.TrimRight(out, "0")
+	return strings.TrimRight(out, ".")
+}
+
+func serialConcUnitOptions(current string) []components.SelectOption[string] {
+	opts := make([]components.SelectOption[string], 0, len(serialConcUnits)+1)
+	seen := false
+	for _, u := range serialConcUnits {
+		opts = append(opts, components.SelectOption[string]{Value: u, Label: u})
+		if u == current {
+			seen = true
+		}
+	}
+	if cur := strings.TrimSpace(current); cur != "" && !seen {
+		opts = append([]components.SelectOption[string]{{Value: cur, Label: cur}}, opts...)
+	}
+	return opts
 }
 
 const serialMicroWarnUL = 2.0
@@ -194,8 +232,8 @@ func NewSerialDilutionBlockState(title string, topConc, factor float64, stepCoun
 		title = "系列稀释"
 	}
 	st := &SerialDilutionBlockState{
-		Title: title, TopConc: topConc, ConcUnit: "ng/mL", DilutionFactor: factor,
-		StepCount: stepCount, StepVolumeUL: stepVolUL, Density: "body",
+		Title: title, TopConc: topConc, ConcUnit: "µM", DilutionFactor: factor,
+		StepCount: stepCount, StepVolumeUL: stepVolUL, Mode: "equal_volume_discard", Density: "body",
 		Expanded: ui.NewSignal(false),
 		Rev:      ui.NewSignal(uint64(1)),
 	}
@@ -229,9 +267,16 @@ func (st *SerialDilutionBlockState) ensureDrafts() {
 	if st.unitDraft == nil {
 		u := st.ConcUnit
 		if u == "" {
-			u = "ng/mL"
+			u = "µM"
 		}
 		st.unitDraft = ui.NewSignal(u)
+	}
+	if st.stockConcDraft == nil {
+		initStock := ""
+		if st.StockConc > 0 {
+			initStock = formatFloatCleanZero(st.StockConc)
+		}
+		st.stockConcDraft = ui.NewSignal(initStock)
 	}
 	ensureInteractCtrl(&st.interactCtrl)
 	if st.overfillSig == nil {
@@ -310,18 +355,94 @@ func (st *SerialDilutionBlockState) SyncFromExternal(topConc, factor float64, st
 			st.deadDraft.Set(formatFloatCleanZero(deadVolUL))
 		}
 	}
+	st.SyncDraftsFromModel()
+}
+
+// SyncDraftsFromModel synchronizes all unfocused input drafts, unit selector, stock draft,
+// and overfill scrub slider strictly from the struct fields (SCI-002 zero silent override).
+func (st *SerialDilutionBlockState) SyncDraftsFromModel() {
+	if st == nil {
+		return
+	}
+	st.ensureDrafts()
+	if !st.isFieldFocused("起始浓度") {
+		st.topDraft.Set(formatFloatCleanZero(st.TopConc))
+	}
+	if !st.isFieldFocused("稀释倍数") {
+		st.factorDraft.Set(formatFloatCleanZero(st.DilutionFactor))
+	}
+	if !st.isFieldFocused("步数") {
+		st.stepsDraft.Set(strconv.Itoa(st.StepCount))
+	}
+	if !st.isFieldFocused("每步 µL") {
+		st.volDraft.Set(formatFloatCleanZero(st.StepVolumeUL))
+	}
+	if !st.isFieldFocused("死体积 µL") {
+		st.deadDraft.Set(formatFloatCleanZero(st.DeadVolumeUL))
+	}
+	if st.ConcUnit != "" && st.unitDraft.Peek() != st.ConcUnit {
+		st.unitDraft.Set(st.ConcUnit)
+	}
+	if !st.isFieldFocused("母液浓度") {
+		stockTxt := ""
+		if st.StockConc > 0 {
+			stockTxt = formatFloatCleanZero(st.StockConc)
+		}
+		st.stockConcDraft.Set(stockTxt)
+	}
 	st.syncOverfillSig()
 	st.Recompute()
 	bumpRev(st.Rev)
 }
 
 func (st *SerialDilutionBlockState) parseValidationError() string {
-	for _, msg := range []string{st.topParseErr, st.factorParseErr, st.stepsParseErr, st.volParseErr, st.deadParseErr} {
+	for _, msg := range []string{st.topParseErr, st.stockParseErr, st.factorParseErr, st.stepsParseErr, st.volParseErr, st.deadParseErr} {
 		if strings.TrimSpace(msg) != "" {
 			return msg
 		}
 	}
 	return ""
+}
+
+func (st *SerialDilutionBlockState) applyStockConc(raw string, commit bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		changed := st.stockParseErr != "" || st.StockConc != 0
+		st.stockParseErr = ""
+		st.StockConc = 0
+		if changed {
+			st.notify()
+		}
+		return
+	}
+	f, ok := parseFiniteFloat(trimmed)
+	if !ok || f < 0 {
+		changed := st.stockParseErr != "母液原浓度必须大于等于 0"
+		st.stockParseErr = "母液原浓度必须大于等于 0"
+		if changed {
+			st.Recompute()
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	if f > 0 && st.TopConc > 0 && f < st.TopConc {
+		changed := st.stockParseErr != "母液原浓度不能低于起始浓度"
+		st.stockParseErr = "母液原浓度不能低于起始浓度"
+		if changed {
+			st.Recompute()
+			bumpRev(st.Rev)
+		}
+		return
+	}
+	if commit {
+		trimDraftOnCommit(st.stockConcDraft)
+	}
+	changed := st.stockParseErr != "" || st.StockConc != f
+	st.stockParseErr = ""
+	st.StockConc = f
+	if changed {
+		st.notify()
+	}
 }
 
 func (st *SerialDilutionBlockState) applyTopConc(raw string, commit bool) {
@@ -533,14 +654,14 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 			})
 
 			if st.ValidationErr != "" {
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Danger.Alpha(0.10)), s.BorderWidth(0)).Children(func() {
-					ui.Text(st.ValidationErr).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Semibold), s.TextColor(tok.DangerText))
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.RecessedWell), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle)).Children(func() {
+					ui.Text(st.ValidationErr).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.Text))
 				})
 			}
 			if st.ValidationErr == "" && st.HasMicroWarn() {
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Warning.Alpha(0.08)), s.BorderWidth(0)).Children(func() {
-					ui.Text("微体积警报 (< 2 µL)").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.WarningText))
-					ui.Text("移液体积过小，误差显著放大，请改用中间稀释。").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.WarningText))
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.RecessedWell), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle)).Children(func() {
+					ui.Text("微体积警报 (< 2 µL)").Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.Text))
+					ui.Text("移液体积过小，误差显著放大，请改用中间稀释或增大每步体积。").Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 				})
 			}
 			if st.ValidationErr == "" && len(st.Warnings) > 0 {
@@ -552,8 +673,8 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 					extra = append(extra, w)
 				}
 				if len(extra) > 0 {
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Warning.Alpha(0.08)), s.BorderWidth(0)).Children(func() {
-						ui.Text(strings.Join(extra, "；")).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.WarningText))
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8)), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.RecessedWell), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle)).Children(func() {
+						ui.Text(strings.Join(extra, "；")).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.Text))
 					})
 				}
 			}
@@ -561,11 +682,22 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 
 		// Inputs sit OUTSIDE wave1Show(st.Rev) so live recomputation never unmounts focused TextInputs.
 		if !st.ReadOnly {
+			// Keep unitDraft aligned with direct model mutations before ui.Watch attaches
+			// so initial mount never triggers a spurious OnChange commit or reverts ConcUnit.
+			if st.ConcUnit != "" && st.unitDraft.Peek() != st.ConcUnit {
+				st.unitDraft.Set(st.ConcUnit)
+			}
+			ui.Watch(st.unitDraft.Get, func(next, _ string) {
+				if next != "" && next != st.ConcUnit {
+					st.ConcUnit = next
+					st.notify()
+				}
+			})
 			pfx := st.keyPrefix(false)
-			field := func(label string, sig *ui.Signal[string], apply func(string, bool)) {
+			field := func(label string, sig *ui.Signal[string], placeholder string, apply func(string, bool)) {
 				key := pfx + ":" + label
 				wave1FieldPair(tok, label, func() {
-					wave1CompactInputWith(key, sig, "", float32(tok.Spacing48)+float32(tok.Spacing24), tok, wave1InputOpts{
+					wave1CompactInputWith(key, sig, placeholder, float32(tok.Spacing48)+float32(tok.Spacing24), tok, wave1InputOpts{
 						OnChange: func(v string) { apply(v, false) },
 						OnCommit: func(v string) { apply(v, true) },
 						OnFocus:  func(focused bool) { st.setFocusedKey(key, focused) },
@@ -573,12 +705,27 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 				})
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				field("起始浓度", st.topDraft, st.applyTopConc)
-				field("稀释倍数", st.factorDraft, st.applyFactor)
-				field("步数", st.stepsDraft, st.applySteps)
-				field("每步 µL", st.volDraft, st.applyStepVol)
-				field("死体积 µL", st.deadDraft, st.applyDeadVol)
+				field("起始浓度", st.topDraft, "", st.applyTopConc)
+				components.SelectQuiet(st.unitDraft, serialConcUnitOptions(st.ConcUnit), "浓度单位").Key(pfx + ":unit")
+				field("稀释倍数", st.factorDraft, "", st.applyFactor)
+				field("步数", st.stepsDraft, "", st.applySteps)
+				field("每步 µL", st.volDraft, "", st.applyStepVol)
+				field("死体积 µL", st.deadDraft, "", st.applyDeadVol)
+				field("母液浓度", st.stockConcDraft, "选填", st.applyStockConc)
 				wave1Show(st.Rev, func() {
+					curMode := st.Mode
+					if curMode == "" {
+						curMode = "equal_volume_discard"
+					}
+					wave1SegmentedSwitcher(tok, pfx+":mode", pfx+":mode-pill", curMode, []wave1SegmentOption{
+						{Key: "equal_volume_discard", Label: "等体积倍比"},
+						{Key: "minimal_waste", Label: "省液逆推"},
+					}, func(next string) {
+						if st.Mode != next {
+							st.Mode = next
+							st.notify()
+						}
+					})
 					if st.DebugMode {
 						// developer density pills
 						for _, d := range []string{"micro", "compact", "body", "operate"} {
@@ -615,15 +762,15 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 				}
 				stockIn := st.Steps[0].TransferUL
 				parts := []string{
-					fmt.Sprintf("总配制 %s µL", formatFloatCleanZero(totalPrep)),
-					fmt.Sprintf("母液 %s µL", formatFloatCleanZero(stockIn)),
-					fmt.Sprintf("稀释液 %s µL", formatFloatCleanZero(totalDil)),
+					fmt.Sprintf("总配制 %s µL", formatPipetteUL(totalPrep)),
+					fmt.Sprintf("母液 %s µL", formatPipetteUL(stockIn)),
+					fmt.Sprintf("稀释液 %s µL", formatPipetteUL(totalDil)),
 				}
 				if st.DeadVolumeUL > 0 {
-					parts = append(parts, fmt.Sprintf("死体积 %s µL/级", formatFloatCleanZero(st.DeadVolumeUL)))
+					parts = append(parts, fmt.Sprintf("死体积 %s µL/级", formatPipetteUL(st.DeadVolumeUL)))
 				}
 				if st.TotalDiscardUL > 0 {
-					parts = append(parts, fmt.Sprintf("弃液 %s µL", formatFloatCleanZero(st.TotalDiscardUL)))
+					parts = append(parts, fmt.Sprintf("弃液 %s µL", formatPipetteUL(st.TotalDiscardUL)))
 				}
 				ui.Text(strings.Join(parts, " · ")).ContentTransition(motion.NumericRoll()).Style(
 					s.FontSize(float32(tok.TextMeta)),
@@ -767,13 +914,25 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 						if !compact {
 							transferCol := tok.TextMuted
 							if stp.MicroPipetteWarn {
-								transferCol = tok.WarningText
+								transferCol = tok.Text
 							}
-							ui.Text(fmt.Sprintf("移入 %s µL", formatFloatCleanZero(stp.TransferUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(transferCol), s.SingleLine(true))
-							ui.Text(fmt.Sprintf("稀释液 %s µL", formatFloatCleanZero(stp.DiluentUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
-							ui.Text(fmt.Sprintf("保留 %s µL", formatFloatCleanZero(stp.RetainedUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+							if idx == 0 && !blank {
+								if st.StockConc > 0 && math.Abs(st.StockConc-st.TopConc) < 1e-12 {
+									ui.Text(fmt.Sprintf("直接取起始液 %s µL", formatPipetteUL(stp.TransferUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(transferCol), s.SingleLine(true))
+								} else {
+									s1StockConc := st.StockConc
+									if s1StockConc <= 0 {
+										s1StockConc = st.TopConc * st.DilutionFactor
+									}
+									ui.Text(fmt.Sprintf("母液(%s %s) %s µL", formatFloatCleanZero(s1StockConc), st.ConcUnit, formatPipetteUL(stp.TransferUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(transferCol), s.SingleLine(true))
+								}
+							} else {
+								ui.Text(fmt.Sprintf("移入 %s µL", formatPipetteUL(stp.TransferUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(transferCol), s.SingleLine(true))
+							}
+							ui.Text(fmt.Sprintf("稀释液 %s µL", formatPipetteUL(stp.DiluentUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+							ui.Text(fmt.Sprintf("保留 %s µL", formatPipetteUL(stp.RetainedUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
 							if stp.DiscardUL > 0 {
-								ui.Text(fmt.Sprintf("弃液 %s µL", formatFloatCleanZero(stp.DiscardUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+								ui.Text(fmt.Sprintf("弃液 %s µL", formatPipetteUL(stp.DiscardUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
 							}
 							if stp.FinalSolventPct > 0 {
 								solvCol := tok.TextMuted
@@ -807,7 +966,7 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 						geo.WithDensityLabel(stp.Label+" 浓度比例"),
 					)
 					if idx < len(st.Steps)-1 && stp.TransferOutUL > 0 {
-						ui.Text(fmt.Sprintf("↓ 移出 %s µL 至下一梯度", formatFloatCleanZero(stp.TransferOutUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
+						ui.Text(fmt.Sprintf("↓ 移出 %s µL 至下一梯度", formatPipetteUL(stp.TransferOutUL))).Style(s.FontSize(float32(tok.TextMeta)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted), s.SingleLine(true))
 					}
 				})
 				if idx < len(st.Steps)-1 {
@@ -861,8 +1020,8 @@ func renderSerialDilutionCompact(tok tokens.Tokens, st *SerialDilutionBlockState
 		func() {
 			wave1Show(st.Rev, func() {
 				if st.ValidationErr != "" {
-					ui.Row().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Danger.Alpha(0.10)), s.BorderWidth(0)).Children(func() {
-						ui.Text(st.ValidationErr).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.DangerText))
+					ui.Row().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.RecessedWell), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle)).Children(func() {
+						ui.Text(st.ValidationErr).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.Text))
 					})
 					return
 				}
@@ -932,21 +1091,30 @@ func renderSerialDilutionCompact(tok tokens.Tokens, st *SerialDilutionBlockState
 				}
 				geo.RatioBar(tok, ratioSegs, geo.WithRatioHeight(float32(tok.Spacing8)*0.75), geo.WithRatioLabel("稀释梯度比例"))
 				if st.HasMicroWarn() {
-					ui.Row().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.Warning.Alpha(0.08)), s.BorderWidth(0)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)), s.Radius(float32(tok.ControlRadius)), s.Background(tok.RecessedWell), s.BorderWidth(1), s.BorderColor(tok.BorderSubtle)).Children(func() {
 						ui.Text("微体积警报 (< 2 µL)：移液体积过小，建议增加中间稀释或增大每步体积").Style(
 							s.FontSize(float32(tok.TextMeta)),
-							s.TextColor(tok.WarningText),
+							s.TextColor(tok.TextMuted),
 						)
 					})
 				}
 			})
 		},
 		func() {
+			if st.ConcUnit != "" && st.unitDraft.Peek() != st.ConcUnit {
+				st.unitDraft.Set(st.ConcUnit)
+			}
+			ui.Watch(st.unitDraft.Get, func(next, _ string) {
+				if next != "" && next != st.ConcUnit {
+					st.ConcUnit = next
+					st.notify()
+				}
+			})
 			pfx := st.keyPrefix(true)
-			field := func(label string, sig *ui.Signal[string], apply func(string, bool)) {
+			field := func(label string, sig *ui.Signal[string], placeholder string, apply func(string, bool)) {
 				key := pfx + ":" + label
 				wave1FieldPair(tok, label, func() {
-					wave1CompactInputWith(key, sig, "", float32(tok.Spacing48)+float32(tok.Spacing24), tok, wave1InputOpts{
+					wave1CompactInputWith(key, sig, placeholder, float32(tok.Spacing48)+float32(tok.Spacing24), tok, wave1InputOpts{
 						OnChange: func(v string) { apply(v, false) },
 						OnCommit: func(v string) { apply(v, true) },
 						OnFocus:  func(focused bool) { st.setFocusedKey(key, focused) },
@@ -954,11 +1122,13 @@ func renderSerialDilutionCompact(tok tokens.Tokens, st *SerialDilutionBlockState
 				})
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-				field("起始浓度", st.topDraft, st.applyTopConc)
-				field("稀释倍数", st.factorDraft, st.applyFactor)
-				field("步数", st.stepsDraft, st.applySteps)
-				field("每步 µL", st.volDraft, st.applyStepVol)
-				field("死体积 µL", st.deadDraft, st.applyDeadVol)
+				field("起始浓度", st.topDraft, "", st.applyTopConc)
+				components.SelectQuiet(st.unitDraft, serialConcUnitOptions(st.ConcUnit), "浓度单位").Key(pfx + ":unit")
+				field("稀释倍数", st.factorDraft, "", st.applyFactor)
+				field("步数", st.stepsDraft, "", st.applySteps)
+				field("每步 µL", st.volDraft, "", st.applyStepVol)
+				field("死体积 µL", st.deadDraft, "", st.applyDeadVol)
+				field("母液浓度", st.stockConcDraft, "选填", st.applyStockConc)
 				wave1Show(st.Rev, func() {
 					wave1PillKey(tok, pfx+":include-zero", "含空白", st.IncludeZero, func() {
 						st.IncludeZero = !st.IncludeZero

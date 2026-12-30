@@ -466,7 +466,9 @@ func TestSciBlock_SerialDilution_RealFormInteractionMatrix(t *testing.T) {
 				t.Fatalf("expected TopConc=500, got %v", st.TopConc)
 			}
 
-			// Tab from 起始浓度 -> 稀释倍数 and type decimal "2.5"
+			// Tab from 起始浓度 -> 浓度单位 (SelectQuiet) -> 稀释倍数 and type decimal "2.5"
+			tt.KeyPress(0, ui.KeyTab)
+			tt.Frame()
 			tt.KeyPress(0, ui.KeyTab)
 			tt.Frame()
 			tt.KeyPress(ui.Ctrl, ui.KeyA)

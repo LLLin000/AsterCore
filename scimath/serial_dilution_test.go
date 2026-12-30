@@ -231,3 +231,36 @@ func TestSerialDilutionRealStockConcSolventCarryover(t *testing.T) {
 		}
 	}
 }
+
+func TestSerialDilutionExplicitStockConcVolumeConservation(t *testing.T) {
+	// Case 1: StockConc == TopConc -> S1 takes full 400 uL directly, 0 uL diluent.
+	eq := ComputeSerialDilution(SerialDilutionInput{
+		TopConc: 100, StockConc: 100, ConcUnit: "µM", DilutionFactor: 2, Steps: 6,
+		TargetStepVolumeUL: 200, DeadVolumeUL: 0, Replicates: 1, Mode: "equal_volume_discard",
+	})
+	if !eq.Valid {
+		t.Fatalf("expected valid eq case, got %+v", eq)
+	}
+	if !sdApprox(eq.Steps[0].TransferInUL, 400) || !sdApprox(eq.Steps[0].DiluentUL, 0) {
+		t.Fatalf("S1 direct stock wrong: in=%v dil=%v", eq.Steps[0].TransferInUL, eq.Steps[0].DiluentUL)
+	}
+	if !sdApprox(eq.InitialStockNeededUL, 400) || !sdApprox(eq.InitialStockDiluentUL, 0) {
+		t.Fatalf("initial stock wrong: need=%v dil=%v", eq.InitialStockNeededUL, eq.InitialStockDiluentUL)
+	}
+	// Case 2: 10 mM (10000 uM) stock -> 100 uM top, 1:2 equal_volume_discard, 200 uL -> S1 total 400 uL = 4 uL stock + 396 uL diluent.
+	hi := ComputeSerialDilution(SerialDilutionInput{
+		TopConc: 100, StockConc: 10000, ConcUnit: "µM", DilutionFactor: 2, Steps: 6,
+		TargetStepVolumeUL: 200, DeadVolumeUL: 0, Replicates: 1, Mode: "equal_volume_discard",
+	})
+	if !hi.Valid {
+		t.Fatalf("expected valid hi case, got %+v", hi)
+	}
+	if !sdApprox(hi.Steps[0].TransferInUL, 4) || !sdApprox(hi.Steps[0].DiluentUL, 396) {
+		t.Fatalf("S1 from 10 mM stock wrong: in=%v dil=%v", hi.Steps[0].TransferInUL, hi.Steps[0].DiluentUL)
+	}
+	for i := 1; i < len(hi.Steps); i++ {
+		if !sdApprox(hi.Steps[i].TransferInUL, 200) || !sdApprox(hi.Steps[i].DiluentUL, 200) || !sdApprox(hi.Steps[i].RetainedUL, 200) {
+			t.Fatalf("S%d equal_volume_discard wrong: %+v", i+1, hi.Steps[i])
+		}
+	}
+}
