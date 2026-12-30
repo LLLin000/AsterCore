@@ -751,7 +751,7 @@ func RenderMasterMixContent(tok tokens.Tokens, st *MasterMixState, mobile bool) 
 					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 						nKey := fmt.Sprintf("mm-name:%s:%s", st.ID, row.ID)
 						wave1FieldPair(tok, "名称", func() {
-							wave1CompactInputWith(nKey, draft.name, "组分名", 112, tok, wave1InputOpts{
+							wave1CompactInputWith(nKey, draft.name, "组分名", 168, tok, wave1InputOpts{
 								OnChange: func(v string) {
 									ci := st.findCompIdx(row.ID)
 									if ci >= 0 && strings.TrimSpace(v) != "" {
@@ -906,13 +906,15 @@ func RenderMasterMixContent(tok tokens.Tokens, st *MasterMixState, mobile bool) 
 
 		// Two-section Master Mix table: 预混总管 + 预混总管合计 + 逐孔单加（不进总管）
 		wave1BenchTable(tok, func() {
-			if !mobile {
+			if st.ReadOnly && !mobile {
 				wave1BenchTableHeader(tok, []wave1BenchCol{
 					{Label: "组分", Grow: 3},
 					{Label: "母液 / 目标", Grow: 2},
 					{Label: "单孔", Width: 96, End: true, Tier: "p2"},
 					{Label: "总管", Width: 112, End: true, Tier: "p1"},
 				})
+			} else {
+				wave1BenchSectionRow(tok, "预混总管组分")
 			}
 			for i, r := range mixRows {
 				renderMMRow(i, r, false, len(mixRows))
@@ -921,18 +923,29 @@ func RenderMasterMixContent(tok tokens.Tokens, st *MasterMixState, mobile bool) 
 				}
 			}
 			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tok.HairlineDivider))
-			wave1BenchTableRow(tok, true, tok.Elevated, func() {
-				ui.Text("预混总管合计").Style(s.Grow(3), s.MinWidth(0), s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-				ui.Row().Style(s.Grow(2), s.MinWidth(0)).Children(func() {
-					wave1P2Text(tok, fmt.Sprintf("每孔分装 %s µL", formatPipetteUL(mmPerWellSum)))
+			if st.ReadOnly && !mobile {
+				wave1BenchTableRow(tok, true, tok.Elevated, func() {
+					ui.Text("预混总管合计").Style(s.Grow(3), s.MinWidth(0), s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
+					ui.Row().Style(s.Grow(2), s.MinWidth(0)).Children(func() {
+						wave1P2Text(tok, fmt.Sprintf("每孔分装 %s µL", formatPipetteUL(mmPerWellSum)))
+					})
+					ui.Row().Style(s.Width(96), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+						wave1P2Text(tok, fmt.Sprintf("%s µL", formatPipetteUL(mmPerWellSum)))
+					})
+					ui.Row().Style(s.Width(112), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+						wave1P1Text(tok, fmt.Sprintf("%s µL", formatPipetteUL(mmTotalSum)))
+					})
 				})
-				ui.Row().Style(s.Width(96), s.NoShrink(true), s.Justify(s.End)).Children(func() {
-					wave1P2Text(tok, fmt.Sprintf("%s µL", formatPipetteUL(mmPerWellSum)))
+			} else {
+				wave1BenchTableRow(tok, true, tok.Elevated, func() {
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
+						ui.Text("预混总管合计").Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text), s.NoShrink(true))
+						wave1P2Text(tok, fmt.Sprintf("每孔分装 %s µL", formatPipetteUL(mmPerWellSum)))
+						ui.Spacer()
+						wave1P1Text(tok, fmt.Sprintf("总管 %s µL", formatPipetteUL(mmTotalSum)))
+					})
 				})
-				ui.Row().Style(s.Width(112), s.NoShrink(true), s.Justify(s.End)).Children(func() {
-					wave1P1Text(tok, fmt.Sprintf("%s µL", formatPipetteUL(mmTotalSum)))
-				})
-			})
+			}
 			if len(pwRows) > 0 {
 				wave1BenchSectionRow(tok, "逐孔单加（不进总管）")
 				for i, r := range pwRows {

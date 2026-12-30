@@ -903,16 +903,27 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 				return
 			}
 			showP3 := st.ShowDerivedDetails
+			concW := float32(88)
+			transferW := float32(196)
+			diluentW := float32(88)
+			retainedW := float32(84)
+			discardW := float32(92)
+			densityW := float32(tok.Spacing48) * 2
+			if showP3 {
+				concW = 84
+				diluentW = 84
+				densityW = float32(tok.Spacing48)
+			}
 			cols := []wave1BenchCol{
 				{Label: "梯度", Grow: 1},
-				{Label: "目标浓度", Width: 96, End: true, Tier: "p2"},
-				{Label: "移入", Width: 152, End: true, Tier: "p1"},
-				{Label: "稀释液", Width: 96, End: true, Tier: "p1"},
+				{Label: "目标浓度", Width: concW, End: true, Tier: "p2"},
+				{Label: "移入", Width: transferW, End: true, Tier: "p1"},
+				{Label: "稀释液", Width: diluentW, End: true, Tier: "p1"},
 			}
 			if showP3 {
 				cols = append(cols,
-					wave1BenchCol{Label: "保留", Width: 88, End: true, Tier: "p3"},
-					wave1BenchCol{Label: "移出/弃液", Width: 112, End: true, Tier: "p3"},
+					wave1BenchCol{Label: "保留", Width: retainedW, End: true, Tier: "p3"},
+					wave1BenchCol{Label: "移出/弃液", Width: discardW, End: true, Tier: "p3"},
 				)
 			}
 			nonBlankCount := 0
@@ -998,26 +1009,26 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 						} else {
 							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 								ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-									ui.Text(stp.Label).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.Width(float32(tok.Spacing48)), s.SingleLine(true), s.NoShrink(true))
+									ui.Text(stp.Label).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(tok.Text), s.Width(72), s.SingleLine(true), s.NoShrink(true))
 									geo.DensityMeter(tok, float32(barFrac),
 										geo.WithDensityStyle(geo.DensityFluid),
-										geo.WithDensityWidth(float32(tok.Spacing48)*2),
+										geo.WithDensityWidth(densityW),
 										geo.WithDensityHeight(float32(tok.Spacing8)),
 										geo.WithDensityColor(meterCol),
 										geo.WithDensityLabel(stp.Label+" 浓度比例"),
 									)
 								})
-								ui.Row().Style(s.Width(96), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+								ui.Row().Style(s.Width(concW), s.NoShrink(true), s.Justify(s.End)).Children(func() {
 									wave1P2Text(tok, concText)
 								})
-								ui.Row().Style(s.Width(152), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+								ui.Row().Style(s.Width(transferW), s.NoShrink(true), s.Justify(s.End)).Children(func() {
 									if compact {
 										wave1P2Text(tok, "—")
 									} else {
 										wave1P1Text(tok, transferText)
 									}
 								})
-								ui.Row().Style(s.Width(96), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+								ui.Row().Style(s.Width(diluentW), s.NoShrink(true), s.Justify(s.End)).Children(func() {
 									if compact {
 										wave1P2Text(tok, "—")
 									} else {
@@ -1025,10 +1036,10 @@ func RenderSerialDilutionBlock(tok tokens.Tokens, st *SerialDilutionBlockState, 
 									}
 								})
 								if showP3 {
-									ui.Row().Style(s.Width(88), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+									ui.Row().Style(s.Width(retainedW), s.NoShrink(true), s.Justify(s.End)).Children(func() {
 										wave1P2Text(tok, fmt.Sprintf("保留 %s µL", formatPipetteUL(stp.RetainedUL)))
 									})
-									ui.Row().Style(s.Width(112), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+									ui.Row().Style(s.Width(discardW), s.NoShrink(true), s.Justify(s.End)).Children(func() {
 										if stp.DiscardUL > 0 {
 											wave1P2Text(tok, fmt.Sprintf("弃液 %s µL", formatPipetteUL(stp.DiscardUL)))
 										} else {
