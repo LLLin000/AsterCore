@@ -377,18 +377,11 @@ func UnblindRandomization(m *RandomizationModel, operator, reason, ts string) er
 	return nil
 }
 
-// ToBlockMap serializes RandomizationModel into a spec-valid data_table@1 map.
+// ToBlockMap serializes RandomizationModel into a minimal canonical data_table@1 map (D-XC13-1).
 // When Blinded is true, real treatment arm labels are NEVER written into the serialized map.
 func (m RandomizationModel) ToBlockMap(blockID string) map[string]any {
 	id := firstNonEmpty(strings.TrimSpace(blockID), strings.TrimSpace(m.ID), "table-randomize")
 	title := firstNonEmpty(strings.TrimSpace(m.Title), "分层区组随机与盲码分配")
-	cols := []map[string]any{
-		{"key": "unit_id", "label": "独立实验单位", "value_kind": "text"},
-		{"key": "stratum", "label": "分层", "value_kind": "text"},
-		{"key": "block_id", "label": "区组", "value_kind": "text"},
-		{"key": "arm", "label": "分组", "value_kind": "text"},
-		{"key": "blind_code", "label": "盲码", "value_kind": "text"},
-	}
 	arms := make([]any, 0, len(m.Arms))
 	for _, a := range m.Arms {
 		arms = append(arms, a)
@@ -443,7 +436,6 @@ func (m RandomizationModel) ToBlockMap(blockID string) map[string]any {
 		"schema":    1,
 		"title":     title,
 		"schema_id": "randomization_blinding",
-		"columns":   cols,
 		"rows":      rows,
 	}
 }

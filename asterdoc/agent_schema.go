@@ -115,6 +115,46 @@ func DefaultColumnsForSchemaID(schemaID string) []any {
 			map[string]any{"key": "dest_ids_text", "label": "目标分装管", "value_kind": "text"},
 			map[string]any{"key": "target_branch", "label": "下游去向", "value_kind": "text"},
 		}
+	case "allocation_matrix":
+		return []any{
+			map[string]any{"key": "sample_id", "label": "样本 ID", "value_kind": "text"},
+			map[string]any{"key": "group", "label": "分组", "value_kind": "text"},
+			map[string]any{"key": "role", "label": "角色", "value_kind": "categorical", "options": []any{"sample", "negative_control", "positive_control", "blank"}},
+		}
+	case "factorial_matrix":
+		return []any{
+			map[string]any{"key": "cell_id", "label": "条件 ID", "value_kind": "text"},
+			map[string]any{"key": "group_label", "label": "条件组合", "value_kind": "text"},
+			map[string]any{"key": "role", "label": "角色", "value_kind": "categorical", "options": []any{"control", "treatment", "positive_control", "blank"}},
+			map[string]any{"key": "independent_n", "label": "独立样本 n", "value_kind": "number", "min": 0},
+			map[string]any{"key": "tech_replicates", "label": "技术复孔", "value_kind": "number", "min": 1},
+			map[string]any{"key": "block_id", "label": "区组", "value_kind": "text"},
+			map[string]any{"key": "random_order", "label": "随机序", "value_kind": "number", "min": 0},
+		}
+	case "randomization_blinding":
+		return []any{
+			map[string]any{"key": "unit_id", "label": "独立实验单位", "value_kind": "text"},
+			map[string]any{"key": "stratum", "label": "分层", "value_kind": "text"},
+			map[string]any{"key": "block_id", "label": "区组", "value_kind": "text"},
+			map[string]any{"key": "arm", "label": "分组", "value_kind": "text"},
+			map[string]any{"key": "blind_code", "label": "盲码", "value_kind": "text"},
+		}
+	case "group_compare":
+		return []any{
+			map[string]any{"key": "group", "label": "组别", "value_kind": "text"},
+			map[string]any{"key": "sample_id", "label": "独立样本 ID", "value_kind": "text"},
+			map[string]any{"key": "pair_id", "label": "配对 ID", "value_kind": "text"},
+			map[string]any{"key": "gene", "label": "基因/指标", "value_kind": "text"},
+			map[string]any{"key": "tech_rep", "label": "技术复孔", "value_kind": "text"},
+			map[string]any{"key": "value", "label": "实测值", "value_kind": "number"},
+		}
+	case "multilayer_stack":
+		return []any{
+			map[string]any{"key": "layer_id", "label": "层 ID", "value_kind": "text"},
+			map[string]any{"key": "name", "label": "层名称", "value_kind": "text"},
+			map[string]any{"key": "material", "label": "材料/组分", "value_kind": "text"},
+			map[string]any{"key": "planned_um", "label": "计划厚度", "value_kind": "number", "unit": "um", "min": 0},
+		}
 	default:
 		return nil
 	}
@@ -253,6 +293,76 @@ func ValidateAliquotDestConsistency(data map[string]any) error {
 		if dc, hasDC := numericValue(rm["dest_count"]); hasDC && int(math.Round(dc)) != len(dests) {
 			rowLabel := firstNonEmpty(textValue(rm, "row_id"), textValue(rm, "source_id"), fmt.Sprintf("rows[%d]", i))
 			return fmt.Errorf("aliquot_transfer %s: dest_count=%v conflicts with len(dest_ids)=%d (omit dest_count; backend derives it from dest_ids)", rowLabel, dc, len(dests))
+		}
+	}
+	return nil
+}
+
+// ValidateFactorialConsistency rejects contradictory factor_<i> mirrors when
+// canonical factor_values are also supplied (AGT-003 / D-XC13-3).
+func ValidateFactorialConsistency(data map[string]any) error {
+	rows := mapSlice(data["rows"])
+	var factorNames []string
+	seen := map[string]bool{}
+	for _, rm := range rows {
+		if textValue(rm, "_meta") != "factorial_axes" {
+			continue
+		}
+		for _, fm := range mapSlice(rm["factors"]) {
+			name := strings.TrimSpace(textValue(fm, "name"))
+			if name != "" && !seen[name] {
+				seen[name] = true
+				factorNames = append(factorNames, name)
+			}
+		}
+	}
+	if len(factorNames) == 0 {
+		return nil
+	}
+	for i, rm := range rows {
+		if textValue(rm, "_meta") == "factorial_axes" {
+			continue
+		}
+		fvMap, ok := rm["factor_values"].(map[string]any)
+		if !ok {
+			continue
+		}
+		cellLabel := firstNonEmpty(textValue(rm, "cell_id"), textValue(rm, "group_label"), fmt.Sprintf("rows[%d]", i))
+		for fi, fname := range factorNames {
+			mirrorKey := fmt.Sprintf("factor_%d", fi+1)
+			mirrorRaw, hasMirror := rm[mirrorKey]
+			if !hasMirror || mirrorRaw == nil {
+				continue
+			}
+			fvRaw, hasFV := fvMap[fname]
+			if !hasFV || fvRaw == nil {
+				continue
+			}
+			mirrorVal := strings.TrimSpace(fmt.Sprint(mirrorRaw))
+			fvVal := strings.TrimSpace(fmt.Sprint(fvRaw))
+			if mirrorVal != fvVal {
+				return fmt.Errorf("factorial_matrix %s: %s=%q conflicts with factor_values[%q]=%q (omit %s; factor_values is canonical)", cellLabel, mirrorKey, mirrorVal, fname, fvVal, mirrorKey)
+			}
+		}
+	}
+	return nil
+}
+
+// ValidateRandomizationConsistency rejects rows that mark arm_sealed: true while
+// also embedding a plaintext treatment arm label (AGT-003 / D-XC13-3).
+func ValidateRandomizationConsistency(data map[string]any) error {
+	for i, rm := range mapSlice(data["rows"]) {
+		if textValue(rm, "_meta") == "randomization_config" {
+			continue
+		}
+		armSealed, _ := rm["arm_sealed"].(bool)
+		if !armSealed {
+			continue
+		}
+		arm := strings.TrimSpace(textValue(rm, "arm"))
+		if arm != "" && arm != "sealed" && arm != "[BLINDED]" {
+			unitLabel := firstNonEmpty(textValue(rm, "unit_id"), textValue(rm, "blind_code"), fmt.Sprintf("rows[%d]", i))
+			return fmt.Errorf("randomization_blinding %s: arm_sealed=true conflicts with plaintext arm=%q (remove arm when sealed)", unitLabel, arm)
 		}
 	}
 	return nil

@@ -161,6 +161,30 @@ func ParseAllocationMatrix(data map[string]any) (AllocationMatrixModel, error) {
 
 	seenCtrl := map[string]bool{}
 	for idx, rm := range mapSlice(data["rows"]) {
+		if textValue(rm, "_meta") == "allocation_assays" {
+			for _, am := range mapSlice(rm["assays"]) {
+				key := strings.TrimSpace(textValue(am, "key"))
+				if key == "" {
+					continue
+				}
+				lbl := firstNonEmpty(textValue(am, "label"), strings.TrimPrefix(key, "assay_"))
+				ctrlEnabled, _ := am["control_enabled"].(bool)
+				ctrlLabel := firstNonEmpty(textValue(am, "control_label"), "Ctrl-"+lbl)
+				if aIdx, ok := assayIdxByKey[key]; !ok {
+					assayIdxByKey[key] = len(m.Assays)
+					m.Assays = append(m.Assays, AllocationAssayTarget{
+						Key:            key,
+						Label:          lbl,
+						ControlEnabled: ctrlEnabled,
+						ControlLabel:   ctrlLabel,
+					})
+				} else if ctrlEnabled && !m.Assays[aIdx].ControlEnabled {
+					m.Assays[aIdx].ControlEnabled = true
+					m.Assays[aIdx].ControlLabel = ctrlLabel
+				}
+			}
+			continue
+		}
 		sid := firstNonEmpty(textValue(rm, "sample_id"), textValue(rm, "id"), fmt.Sprintf("S%02d", idx+1))
 		role := strings.ToLower(strings.TrimSpace(textValue(rm, "role")))
 		if role == "" {
@@ -175,18 +199,26 @@ func ParseAllocationMatrix(data map[string]any) (AllocationMatrixModel, error) {
 				assign[a.Key] = true
 			}
 		}
-		// Fallback for rows referencing assay keys before columns were populated
-		for k, v := range rm {
-			if strings.HasPrefix(k, "assay_") && isAssignedCell(v) {
-				if _, ok := assayIdxByKey[k]; !ok {
-					assayIdxByKey[k] = len(m.Assays)
-					lbl := strings.TrimPrefix(k, "assay_")
-					m.Assays = append(m.Assays, AllocationAssayTarget{
-						Key:          k,
-						Label:        lbl,
-						ControlLabel: "Ctrl-" + lbl,
-					})
-				}
+		// Fallback for rows referencing assay keys before columns/_meta were populated.
+		// Sort keys so assay order is deterministic across runs.
+		var extraAssayKeys []string
+		for k := range rm {
+			if strings.HasPrefix(k, "assay_") {
+				extraAssayKeys = append(extraAssayKeys, k)
+			}
+		}
+		sort.Strings(extraAssayKeys)
+		for _, k := range extraAssayKeys {
+			if _, ok := assayIdxByKey[k]; !ok {
+				assayIdxByKey[k] = len(m.Assays)
+				lbl := strings.TrimPrefix(k, "assay_")
+				m.Assays = append(m.Assays, AllocationAssayTarget{
+					Key:          k,
+					Label:        lbl,
+					ControlLabel: "Ctrl-" + lbl,
+				})
+			}
+			if isAssignedCell(rm[k]) {
 				assign[k] = true
 			}
 		}
@@ -247,15 +279,10 @@ func ParseAllocationMatrix(data map[string]any) (AllocationMatrixModel, error) {
 	return m, nil
 }
 
-// SerializeAllocationMatrix encodes an AllocationMatrixModel into a spec-valid data_table@1 map.
+// SerializeAllocationMatrix encodes an AllocationMatrixModel into a minimal canonical data_table@1 map (D-XC13-1).
 func SerializeAllocationMatrix(id, title string, m AllocationMatrixModel) map[string]any {
 	if strings.TrimSpace(title) == "" {
 		title = firstNonEmpty(m.Title, "样本–检测分配矩阵")
-	}
-	cols := []any{
-		map[string]any{"key": "sample_id", "label": "样本 ID", "value_kind": "text"},
-		map[string]any{"key": "group", "label": "分组", "value_kind": "text"},
-		map[string]any{"key": "role", "label": "角色", "value_kind": "categorical", "options": []any{"sample", "negative_control", "positive_control", "blank"}},
 	}
 	assays := append([]AllocationAssayTarget(nil), m.Assays...)
 	for i := range assays {
@@ -265,15 +292,29 @@ func SerializeAllocationMatrix(id, title string, m AllocationMatrixModel) map[st
 		if strings.TrimSpace(assays[i].Label) == "" {
 			assays[i].Label = strings.TrimPrefix(assays[i].Key, "assay_")
 		}
-		cols = append(cols, map[string]any{
-			"key":        assays[i].Key,
-			"label":      assays[i].Label,
-			"value_kind": "categorical",
-			"options":    []any{"1", "0"},
-		})
 	}
 
-	rows := make([]any, 0, len(m.Samples)+len(m.Controls))
+	rows := make([]any, 0, len(m.Samples)+len(m.Controls)+1)
+	if len(assays) > 0 {
+		metaAssays := make([]any, 0, len(assays))
+		for _, a := range assays {
+			entry := map[string]any{
+				"key":   a.Key,
+				"label": a.Label,
+			}
+			if a.ControlEnabled {
+				entry["control_enabled"] = true
+				if strings.TrimSpace(a.ControlLabel) != "" {
+					entry["control_label"] = a.ControlLabel
+				}
+			}
+			metaAssays = append(metaAssays, entry)
+		}
+		rows = append(rows, map[string]any{
+			"_meta":  "allocation_assays",
+			"assays": metaAssays,
+		})
+	}
 	for _, s := range m.Samples {
 		role := strings.TrimSpace(s.Role)
 		if role == "" {
@@ -351,7 +392,6 @@ func SerializeAllocationMatrix(id, title string, m AllocationMatrixModel) map[st
 		"schema":    1,
 		"title":     title,
 		"schema_id": "allocation_matrix",
-		"columns":   cols,
 		"rows":      rows,
 	}
 	if strings.TrimSpace(m.SourceRef) != "" {

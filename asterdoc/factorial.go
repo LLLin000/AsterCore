@@ -264,7 +264,7 @@ func EvaluateFactorialMatrix(m FactorialMatrixModel) FactorialSummary {
 	return sum
 }
 
-// ToBlockMap serializes FactorialMatrixModel into a valid data_table@1 map.
+// ToBlockMap serializes FactorialMatrixModel into a minimal canonical data_table@1 map (D-XC13-1).
 func (m FactorialMatrixModel) ToBlockMap(blockID string) map[string]any {
 	id := strings.TrimSpace(blockID)
 	if id == "" {
@@ -276,22 +276,6 @@ func (m FactorialMatrixModel) ToBlockMap(blockID string) map[string]any {
 	title := strings.TrimSpace(m.Title)
 	if title == "" {
 		title = "多因素实验设计矩阵"
-	}
-	cols := []map[string]any{
-		{"key": "cell_id", "label": "条件 ID", "value_kind": "text"},
-		{"key": "group_label", "label": "条件组合", "value_kind": "text"},
-		{"key": "role", "label": "角色", "value_kind": "categorical", "options": []any{"control", "treatment", "positive_control", "blank"}},
-		{"key": "independent_n", "label": "独立样本 n", "value_kind": "number", "min": 0},
-		{"key": "tech_replicates", "label": "技术复孔", "value_kind": "number", "min": 1},
-		{"key": "block_id", "label": "区组", "value_kind": "text"},
-		{"key": "random_order", "label": "随机序", "value_kind": "number", "min": 0},
-	}
-	for i, f := range m.Factors {
-		cols = append(cols, map[string]any{
-			"key":        fmt.Sprintf("factor_%d", i+1),
-			"label":      f.Name,
-			"value_kind": "text",
-		})
 	}
 
 	// Factor axis definition encoded cleanly inside rows metadata row + data rows
@@ -316,7 +300,7 @@ func (m FactorialMatrixModel) ToBlockMap(blockID string) map[string]any {
 		for k, v := range c.FactorValues {
 			fvMap[k] = v
 		}
-		row := map[string]any{
+		rows = append(rows, map[string]any{
 			"cell_id":         c.ID,
 			"group_label":     c.GroupLabel,
 			"role":            c.Role,
@@ -325,11 +309,7 @@ func (m FactorialMatrixModel) ToBlockMap(blockID string) map[string]any {
 			"block_id":        c.BlockID,
 			"random_order":    c.RandomOrder,
 			"factor_values":   fvMap,
-		}
-		for i, f := range m.Factors {
-			row[fmt.Sprintf("factor_%d", i+1)] = c.FactorValues[f.Name]
-		}
-		rows = append(rows, row)
+		})
 	}
 	return map[string]any{
 		"kind":      "data_table",
@@ -337,7 +317,6 @@ func (m FactorialMatrixModel) ToBlockMap(blockID string) map[string]any {
 		"schema":    1,
 		"title":     title,
 		"schema_id": "factorial_matrix",
-		"columns":   cols,
 		"rows":      rows,
 	}
 }

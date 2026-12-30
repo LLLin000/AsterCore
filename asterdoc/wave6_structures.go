@@ -83,12 +83,6 @@ func EvaluateMultilayerStack(m MultilayerStackModel) MultilayerStackEval {
 
 func (m MultilayerStackModel) ToBlockMap(blockID string) map[string]any {
 	id := firstNonEmpty(strings.TrimSpace(blockID), strings.TrimSpace(m.ID), "table-stack")
-	cols := []map[string]any{
-		{"key": "layer_id", "label": "层 ID", "value_kind": "text"},
-		{"key": "name", "label": "层名称", "value_kind": "text"},
-		{"key": "material", "label": "材料/组分", "value_kind": "text"},
-		{"key": "planned_um", "label": "计划厚度", "value_kind": "number", "unit": "um", "min": 0},
-	}
 	rows := make([]any, 0, len(m.Layers)+1)
 	rows = append(rows, map[string]any{
 		"_meta":                 "stack_config",
@@ -112,7 +106,6 @@ func (m MultilayerStackModel) ToBlockMap(blockID string) map[string]any {
 		"schema":    1,
 		"title":     firstNonEmpty(m.Title, "多层结构截面规划"),
 		"schema_id": "multilayer_stack",
-		"columns":   cols,
 		"rows":      rows,
 	}
 }

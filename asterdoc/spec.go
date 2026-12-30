@@ -475,8 +475,17 @@ func specValidatorFor(kind string, schema int) func(map[string]any) error {
 						}
 					}
 				}
-				if strings.EqualFold(strings.TrimSpace(textValue(data, "schema_id")), "aliquot_transfer") {
+				switch strings.ToLower(strings.TrimSpace(textValue(data, "schema_id"))) {
+				case "aliquot_transfer":
 					if err := ValidateAliquotDestConsistency(data); err != nil {
+						return err
+					}
+				case "factorial_matrix":
+					if err := ValidateFactorialConsistency(data); err != nil {
+						return err
+					}
+				case "randomization_blinding":
+					if err := ValidateRandomizationConsistency(data); err != nil {
 						return err
 					}
 				}

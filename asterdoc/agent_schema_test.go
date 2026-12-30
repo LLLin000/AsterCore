@@ -384,3 +384,328 @@ components:
 		t.Fatalf("legacy mastermix not recognized")
 	}
 }
+
+func TestMinimalAgentSchema_AllFiveSiblingDataTables(t *testing.T) {
+	// 1) Fresh defensive copies across all 7 built-in data_table schema_ids
+	allSchemaIDs := []string{
+		"reagent_budget",
+		"aliquot_transfer",
+		"allocation_matrix",
+		"factorial_matrix",
+		"randomization_blinding",
+		"group_compare",
+		"multilayer_stack",
+	}
+	for _, sid := range allSchemaIDs {
+		first := DefaultColumnsForSchemaID(sid)
+		if len(first) == 0 {
+			t.Fatalf("expected non-empty default columns for %q", sid)
+		}
+		firstMap := first[0].(map[string]any)
+		origKey := firstMap["key"].(string)
+		firstMap["key"] = "mutated_key"
+		for _, raw := range first {
+			cm := raw.(map[string]any)
+			if opts, ok := cm["options"].([]any); ok && len(opts) > 0 {
+				opts[0] = "MUTATED_OPTION"
+			}
+		}
+		first[0] = map[string]any{"key": "replaced"}
+		second := DefaultColumnsForSchemaID(sid)
+		if second[0].(map[string]any)["key"] != origKey {
+			t.Fatalf("DefaultColumnsForSchemaID(%q) did not return fresh defensive copy", sid)
+		}
+		for _, raw := range second {
+			cm := raw.(map[string]any)
+			if opts, ok := cm["options"].([]any); ok && len(opts) > 0 && opts[0] == "MUTATED_OPTION" {
+				t.Fatalf("DefaultColumnsForSchemaID(%q) leaked mutated options slice", sid)
+			}
+		}
+	}
+
+	// 2) Minimal YAML without columns for all 5 schema_ids + step referencing them so InspectExperiment returns Complete=true
+	src := `---
+asterml: "2.1"
+id: exp-min-5tables
+title: Minimal Five Tables
+stage: planned
+---
+
+` + "```asterlab\n" + `id: step-1
+kind: step
+schema: 1
+title: 执行五类内置表格
+block_refs: [alloc-min, fac-min, rnd-min, gc-min, stack-min]
+` + "```\n\n```asterlab\n" + `id: alloc-min
+kind: data_table
+schema: 1
+schema_id: allocation_matrix
+rows:
+  - {sample_id: S01, group: Control, role: sample, assay_col1: "1", assay_ocn: "0"}
+  - {sample_id: Ctrl-COL1, group: 阴性对照, role: negative_control, control_kind: no_primary, assay_col1: "1"}
+` + "```\n\n```asterlab\n" + `id: fac-min
+kind: data_table
+schema: 1
+schema_id: factorial_matrix
+rows:
+  - {_meta: factorial_axes, seed: 7, randomization_scope: cell_order_only, factors: [{name: Genotype, levels: [WT, KO]}, {name: Drug, levels: [Vehicle, DrugX]}]}
+  - {cell_id: cell-1, group_label: "WT + Vehicle", role: control, independent_n: 3, tech_replicates: 2, random_order: 1, factor_values: {Genotype: WT, Drug: Vehicle}}
+  - {cell_id: cell-2, group_label: "KO + DrugX", role: treatment, independent_n: 0, tech_replicates: 1, random_order: 2, factor_values: {Genotype: KO, Drug: DrugX}}
+` + "```\n\n```asterlab\n" + `id: rnd-min
+kind: data_table
+schema: 1
+schema_id: randomization_blinding
+rows:
+  - {_meta: randomization_config, seed: 101, arms: [Vehicle, DrugX], block_size: 4, blinded: true, seal_sha256: "deadbeef"}
+  - {unit_id: U1, stratum: Male, block_id: Male-B1, blind_code: BND-01, arm_sealed: true}
+  - {unit_id: U2, stratum: Male, block_id: Male-B1, blind_code: BND-02, arm_sealed: true}
+` + "```\n\n```asterlab\n" + `id: gc-min
+kind: data_table
+schema: 1
+schema_id: group_compare
+rows:
+  - {_meta: group_compare_config, compare_mode: group_metric, test_kind: welch_t, control_group: Control, metric_unit: ug/mL, blinded: false}
+  - {group: Control, sample_id: C1, value: 10.0}
+  - {group: DrugX, sample_id: D1, value: 15.0}
+` + "```\n\n```asterlab\n" + `id: stack-min
+kind: data_table
+schema: 1
+schema_id: multilayer_stack
+rows:
+  - {_meta: stack_config, stack_mode: coating, max_functional_sum_um: 0}
+  - {layer_id: l-sub, name: Substrate, material: Silicon, is_substrate: true, planned_um: 500}
+  - {layer_id: l-top, name: Film, material: PEG, is_substrate: false, planned_um: 25}
+` + "```\n"
+
+	doc, err := Parse(src)
+	if err != nil {
+		t.Fatalf("Parse minimal 5 sibling tables failed: %v", err)
+	}
+	for _, id := range []string{"alloc-min", "fac-min", "rnd-min", "gc-min", "stack-min"} {
+		mod := findModuleByID(doc, id)
+		if mod == nil {
+			t.Fatalf("missing module %s", id)
+		}
+		if len(mapSlice(mod.Data["columns"])) == 0 {
+			t.Fatalf("expected default columns auto-populated on %s", id)
+		}
+	}
+	rm := InspectExperiment(src, nil)
+	if !rm.Complete {
+		t.Fatalf("expected InspectExperiment Complete=true for minimal 5 tables without columns, got %+v", rm)
+	}
+
+	// Verify deterministic fallback assay discovery includes unassigned assay_ocn (0) in sorted order
+	allocMin, err := ParseAllocationMatrix(findModuleByID(doc, "alloc-min").Data)
+	if err != nil {
+		t.Fatalf("ParseAllocationMatrix(alloc-min): %v", err)
+	}
+	if len(allocMin.Assays) != 2 || allocMin.Assays[0].Key != "assay_col1" || allocMin.Assays[1].Key != "assay_ocn" {
+		t.Fatalf("expected deterministic assays [assay_col1, assay_ocn], got %+v", allocMin.Assays)
+	}
+	// Verify SCI-002.5: independent_n: 0 is preserved (not silently overwritten to 1)
+	facMin, ok := ParseFactorialMatrix(findModuleByID(doc, "fac-min").Data)
+	if !ok || facMin.Cells[1].IndependentN != 0 {
+		t.Fatalf("expected independent_n=0 preserved, got %+v", facMin.Cells)
+	}
+	// Verify unit alias normalization on group_compare metric_unit
+	gcMin, ok := ParseGroupCompare(findModuleByID(doc, "gc-min").Data)
+	if !ok || gcMin.MetricUnit != "µg/mL" {
+		t.Fatalf("expected metric_unit normalized to µg/mL, got %q", gcMin.MetricUnit)
+	}
+	// Verify SCI-002.5: max_functional_sum_um: 0 is preserved (not silently overwritten to 500)
+	stackMin, ok := ParseMultilayerStack(findModuleByID(doc, "stack-min").Data)
+	if !ok || stackMin.MaxFunctionalSumUM != 0 {
+		t.Fatalf("expected max_functional_sum_um=0 preserved, got %+v", stackMin)
+	}
+
+	// 3) Verify canonical Serialize* / ToBlockMap omit "columns" (and redundant factor_1/factor_2) and round-trip cleanly
+	allocModel := AllocationMatrixModel{
+		Title: "双标 IF",
+		Assays: []AllocationAssayTarget{
+			{Key: "assay_col1", Label: "COL1", ControlEnabled: true, ControlLabel: "Ctrl-COL1"},
+			{Key: "assay_unused", Label: "Anti-OCN"},
+		},
+		Samples: []AllocationSampleRow{
+			{SampleID: "S01", Group: "Ctrl", Role: "sample", Assignments: map[string]bool{"assay_col1": true}},
+		},
+		Controls: []AllocationControlRow{
+			{ControlID: "Ctrl-COL1", Label: "Ctrl-COL1", ControlKind: "no_primary", AssayKey: "assay_col1", Role: "negative_control"},
+		},
+	}
+	allocMap := SerializeAllocationMatrix("alloc-rt", "双标 IF", allocModel)
+	if _, hasCols := allocMap["columns"]; hasCols {
+		t.Fatalf("SerializeAllocationMatrix should omit columns: %+v", allocMap)
+	}
+	allocDoc := roundTripModuleThroughAsterML(t, allocMap)
+	allocRT, err := ParseAllocationMatrix(allocDoc.Modules[0].Data)
+	if err != nil {
+		t.Fatalf("ParseAllocationMatrix round-trip: %v", err)
+	}
+	if len(allocRT.Assays) != 2 || allocRT.Assays[0].Label != "COL1" || allocRT.Assays[1].Label != "Anti-OCN" {
+		t.Fatalf("allocation assay labels/unassigned assay lost on round-trip: %+v", allocRT.Assays)
+	}
+	if audit := AuditAllocationMatrix(allocRT); audit.IndependentSampleCount != 1 || audit.ControlCount != 1 {
+		t.Fatalf("allocation audit mismatch after round-trip: %+v", audit)
+	}
+
+	facMap := DefaultFactorialMatrixModel().ToBlockMap("fac-rt")
+	if _, hasCols := facMap["columns"]; hasCols {
+		t.Fatalf("FactorialMatrixModel.ToBlockMap should omit columns")
+	}
+	for _, rm := range mapSlice(facMap["rows"]) {
+		for _, dup := range []string{"factor_1", "factor_2"} {
+			if _, exists := rm[dup]; exists {
+				t.Fatalf("factorial row should omit redundant mirror %q: %+v", dup, rm)
+			}
+		}
+	}
+	facDoc := roundTripModuleThroughAsterML(t, facMap)
+	if facRT, ok := ParseFactorialMatrix(facDoc.Modules[0].Data); !ok || len(facRT.Cells) != 4 || facRT.Cells[0].FactorValues["Genotype"] != "WT" {
+		t.Fatalf("FactorialMatrix round-trip failed: ok=%v %+v", ok, facRT)
+	}
+
+	rnd := BlankRandomizationModel()
+	if err := PermutedBlockRandomize(&rnd, []string{"U1", "U2", "U3", "U4"}, nil); err != nil {
+		t.Fatalf("PermutedBlockRandomize: %v", err)
+	}
+	rndMap := rnd.ToBlockMap("rnd-rt")
+	if _, hasCols := rndMap["columns"]; hasCols {
+		t.Fatalf("RandomizationModel.ToBlockMap should omit columns")
+	}
+	rndDoc := roundTripModuleThroughAsterML(t, rndMap)
+	if rndRT, ok := ParseRandomization(rndDoc.Modules[0].Data); !ok || !rndRT.Blinded || len(rndRT.Assignments) != 4 {
+		t.Fatalf("Randomization round-trip failed: ok=%v %+v", ok, rndRT)
+	}
+
+	gcDef := DefaultGroupCompareModel()
+	gcMap := gcDef.ToBlockMap("gc-rt")
+	if _, hasCols := gcMap["columns"]; hasCols {
+		t.Fatalf("GroupCompareModel.ToBlockMap should omit columns")
+	}
+	gcDoc := roundTripModuleThroughAsterML(t, gcMap)
+	if gcRT, ok := ParseGroupCompare(gcDoc.Modules[0].Data); !ok || len(gcRT.Rows) != len(gcDef.Rows) {
+		t.Fatalf("GroupCompare round-trip failed: ok=%v len=%d want=%d", ok, len(gcRT.Rows), len(gcDef.Rows))
+	}
+
+	stackMap := BlankMultilayerStackModel().ToBlockMap("stack-rt")
+	if _, hasCols := stackMap["columns"]; hasCols {
+		t.Fatalf("MultilayerStackModel.ToBlockMap should omit columns")
+	}
+	stackDoc := roundTripModuleThroughAsterML(t, stackMap)
+	if stackRT, ok := ParseMultilayerStack(stackDoc.Modules[0].Data); !ok || len(stackRT.Layers) != 1 {
+		t.Fatalf("MultilayerStack round-trip failed: ok=%v %+v", ok, stackRT)
+	}
+
+	// 4) Legacy YAML WITH explicit columns still parses cleanly for all 5 schema_ids
+	legacySrc := `---
+asterml: "2.1"
+id: exp-legacy-5tables
+title: Legacy Five Tables
+stage: planned
+---
+
+` + "```asterlab\n" + `id: alloc-leg
+kind: data_table
+schema: 1
+schema_id: allocation_matrix
+columns:
+  - {key: sample_id, label: 样本 ID, value_kind: text}
+  - {key: group, label: 分组, value_kind: text}
+  - {key: role, label: 角色, value_kind: categorical}
+  - {key: assay_col1, label: COL1, value_kind: categorical}
+rows:
+  - {sample_id: S01, group: Ctrl, role: sample, assay_col1: "1"}
+` + "```\n\n```asterlab\n" + `id: fac-leg
+kind: data_table
+schema: 1
+schema_id: factorial_matrix
+columns:
+  - {key: cell_id, label: 条件 ID, value_kind: text}
+  - {key: factor_1, label: Genotype, value_kind: text}
+rows:
+  - {_meta: factorial_axes, seed: 42, factors: [{name: Genotype, levels: [WT, KO]}]}
+  - {cell_id: c1, group_label: WT, role: control, independent_n: 3, tech_replicates: 1, factor_values: {Genotype: WT}, factor_1: WT}
+` + "```\n\n```asterlab\n" + `id: rnd-leg
+kind: data_table
+schema: 1
+schema_id: randomization_blinding
+columns:
+  - {key: unit_id, label: 独立实验单位, value_kind: text}
+  - {key: arm, label: 分组, value_kind: text}
+rows:
+  - {_meta: randomization_config, seed: 101, arms: [A, B], block_size: 2, blinded: true}
+  - {unit_id: U1, stratum: All, block_id: All-B1, arm: A, blind_code: BND-01}
+` + "```\n\n```asterlab\n" + `id: gc-leg
+kind: data_table
+schema: 1
+schema_id: group_compare
+columns:
+  - {key: group, label: 组别, value_kind: text}
+  - {key: value, label: 实测值, value_kind: number}
+rows:
+  - {_meta: group_compare_config, compare_mode: group_metric, test_kind: welch_t, control_group: A}
+  - {group: A, sample_id: S1, value: 1.0}
+` + "```\n\n```asterlab\n" + `id: stack-leg
+kind: data_table
+schema: 1
+schema_id: multilayer_stack
+columns:
+  - {key: layer_id, label: 层 ID, value_kind: text}
+  - {key: planned_um, label: 计划厚度, value_kind: number, unit: um}
+rows:
+  - {_meta: stack_config, stack_mode: coating, max_functional_sum_um: 500}
+  - {layer_id: l1, name: Base, planned_um: 100}
+` + "```\n"
+	if _, err := Parse(legacySrc); err != nil {
+		t.Fatalf("legacy 5 tables with explicit columns failed to parse: %v", err)
+	}
+
+	// 5) Fail-closed contradiction checks (D-XC13-3)
+	badFac := `---
+title: Bad Fac
+---
+
+` + "```asterlab\n" + `id: fac-bad
+kind: data_table
+schema: 1
+schema_id: factorial_matrix
+rows:
+  - {_meta: factorial_axes, seed: 42, factors: [{name: Genotype, levels: [WT, KO]}]}
+  - {cell_id: c1, factor_values: {Genotype: WT}, factor_1: KO}
+` + "```\n"
+	if _, err := Parse(badFac); err == nil || !strings.Contains(err.Error(), "conflicts with factor_values") {
+		t.Fatalf("expected factorial mirror conflict error, got %v", err)
+	}
+
+	badRnd := `---
+title: Bad Rnd
+---
+
+` + "```asterlab\n" + `id: rnd-bad
+kind: data_table
+schema: 1
+schema_id: randomization_blinding
+rows:
+  - {_meta: randomization_config, seed: 101, arms: [Vehicle, DrugX], block_size: 2, blinded: true}
+  - {unit_id: U1, blind_code: BND-01, arm_sealed: true, arm: DrugX}
+` + "```\n"
+	if _, err := Parse(badRnd); err == nil || !strings.Contains(err.Error(), "arm_sealed=true conflicts") {
+		t.Fatalf("expected randomization arm_sealed conflict error, got %v", err)
+	}
+
+	// 6) Generic data_table without schema_id and without columns must still fail
+	genericNoSchema := `---
+title: Generic No Schema
+---
+
+` + "```asterlab\n" + `id: dt-no-schema
+kind: data_table
+schema: 1
+rows:
+  - {x: 1}
+` + "```\n"
+	if _, err := Parse(genericNoSchema); err == nil || !strings.Contains(err.Error(), "at least one column") {
+		t.Fatalf("expected generic data_table without schema_id/columns to fail, got %v", err)
+	}
+}

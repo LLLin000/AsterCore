@@ -241,18 +241,10 @@ func EvaluateGroupCompare(m GroupCompareModel) GroupCompareEval {
 	}
 }
 
-// ToBlockMap serializes GroupCompareModel into a valid data_table@1 map.
+// ToBlockMap serializes GroupCompareModel into a minimal canonical data_table@1 map (D-XC13-1).
 func (m GroupCompareModel) ToBlockMap(blockID string) map[string]any {
 	id := firstNonEmpty(strings.TrimSpace(blockID), strings.TrimSpace(m.ID), "table-group-compare")
 	title := firstNonEmpty(strings.TrimSpace(m.Title), "独立样本统计比较与 ΔΔCt 定量")
-	cols := []map[string]any{
-		{"key": "group", "label": "组别", "value_kind": "text"},
-		{"key": "sample_id", "label": "独立样本 ID", "value_kind": "text"},
-		{"key": "pair_id", "label": "配对 ID", "value_kind": "text"},
-		{"key": "gene", "label": "基因/指标", "value_kind": "text"},
-		{"key": "tech_rep", "label": "技术复孔", "value_kind": "text"},
-		{"key": "value", "label": "实测值", "value_kind": "number"},
-	}
 	audits := make([]any, 0, len(m.UnblindAudit))
 	for _, au := range m.UnblindAudit {
 		audits = append(audits, map[string]any{
@@ -292,7 +284,6 @@ func (m GroupCompareModel) ToBlockMap(blockID string) map[string]any {
 		"schema":    1,
 		"title":     title,
 		"schema_id": "group_compare",
-		"columns":   cols,
 		"rows":      rows,
 	}
 	if strings.TrimSpace(m.SourceRef) != "" {
@@ -326,7 +317,7 @@ func ParseGroupCompare(data map[string]any) (GroupCompareModel, bool) {
 			out.ControlGroup = textValue(rm, "control_group")
 			out.ReferenceGene = textValue(rm, "reference_gene")
 			out.TargetGene = textValue(rm, "target_gene")
-			out.MetricUnit = textValue(rm, "metric_unit")
+			out.MetricUnit = NormalizeUnitAlias(textValue(rm, "metric_unit"))
 			out.Blinded, _ = rm["blinded"].(bool)
 			for _, am := range mapSlice(rm["unblind_audit"]) {
 				out.UnblindAudit = append(out.UnblindAudit, UnblindAuditRecord{
