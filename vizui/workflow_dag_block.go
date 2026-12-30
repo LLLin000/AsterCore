@@ -34,6 +34,55 @@ func (st *WorkflowDAGState) touch(emit bool) {
 	}
 }
 
+func localizedDAGNodeKind(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "start":
+		return "起点"
+	case "fork":
+		return "分流"
+	case "branch":
+		return "分支"
+	case "join":
+		return "汇合"
+	case "terminal", "end":
+		return "终点"
+	default:
+		return "步骤"
+	}
+}
+
+func localizedDAGNodeStatus(status string) (label string, tone string) {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "done":
+		return "已完成", "success"
+	case "active", "running", "in_progress":
+		return "进行中", "accent"
+	case "skipped":
+		return "已跳过", "neutral"
+	default:
+		return "待执行", "neutral"
+	}
+}
+
+// ToggleNodeDone toggles a DAG node between pending and done.
+// Refuses mutation when st.ReadOnly is true or when the DAG contains a cycle (G-005E-3).
+func (st *WorkflowDAGState) ToggleNodeDone(nodeIdx int) bool {
+	if st == nil || st.ReadOnly || nodeIdx < 0 || nodeIdx >= len(st.Model.Nodes) {
+		return false
+	}
+	eval := asterdoc.EvaluateWorkflowDAG(st.Model)
+	if eval.HasCycle {
+		return false
+	}
+	if st.Model.Nodes[nodeIdx].Status == "done" {
+		st.Model.Nodes[nodeIdx].Status = "pending"
+	} else {
+		st.Model.Nodes[nodeIdx].Status = "done"
+	}
+	st.touch(true)
+	return true
+}
+
 // RenderWorkflowDAGBlock renders SC-18 wrapped in a clean surface panel.
 func RenderWorkflowDAGBlock(tok tokens.Tokens, st *WorkflowDAGState, mobile bool) ui.Element {
 	if st == nil {
@@ -76,15 +125,26 @@ func RenderWorkflowDAGContent(tok tokens.Tokens, st *WorkflowDAGState, mobile bo
 			}
 		})
 
+		nodeByID := map[string]asterdoc.DAGNode{}
+		for _, n := range st.Model.Nodes {
+			nodeByID[n.ID] = n
+		}
+		nodeTitle := func(nid string) string {
+			if n, ok := nodeByID[nid]; ok && strings.TrimSpace(n.Title) != "" {
+				return n.Title
+			}
+			return "未知节点"
+		}
+
 		if !eval.HasCycle && len(eval.TopoOrder) > 0 {
-			ui.Text("拓扑序：" + strings.Join(eval.TopoOrder, " → ")).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+			orderedTitles := make([]string, 0, len(eval.TopoOrder))
+			for _, nid := range eval.TopoOrder {
+				orderedTitles = append(orderedTitles, nodeTitle(nid))
+			}
+			ui.Text("执行顺序：" + strings.Join(orderedTitles, " → ")).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 		}
 
 		if len(st.Model.Nodes) > 0 {
-			nodeByID := map[string]asterdoc.DAGNode{}
-			for _, n := range st.Model.Nodes {
-				nodeByID[n.ID] = n
-			}
 			orderedIDs := eval.TopoOrder
 			if eval.HasCycle || len(orderedIDs) == 0 {
 				orderedIDs = make([]string, 0, len(st.Model.Nodes))
@@ -98,20 +158,24 @@ func RenderWorkflowDAGContent(tok tokens.Tokens, st *WorkflowDAGState, mobile bo
 				if !ok {
 					continue
 				}
+				isActive := n.Status == "active" || n.Status == "running" || n.Status == "in_progress"
 				nodeState := geo.StatusPlanned
+				var prog float32
 				if eval.HasCycle {
 					nodeState = geo.StatusDanger
 				} else if n.Status == "done" {
 					nodeState = geo.StatusDone
-				} else if n.Status == "running" || n.Status == "in_progress" {
+					prog = 1.0
+				} else if isActive {
 					nodeState = geo.StatusActive
+					prog = 0.5
 				}
 				railNodes = append(railNodes, geo.StepRailNode{
 					Label:    n.Title,
 					Meta:     fmt.Sprintf("%.0f min", n.DurationMin),
 					State:    nodeState,
-					Progress: 0.65,
-					Active:   n.Status == "running" || n.Status == "in_progress",
+					Progress: prog,
+					Active:   isActive,
 				})
 			}
 			geo.StepRail(tok, railNodes, geo.WithStepAxis(geo.AxisHorizontal), geo.WithSignalDoneNodes(), geo.WithStepRailLabel("流程拓扑进度"))
@@ -140,32 +204,28 @@ func RenderWorkflowDAGContent(tok tokens.Tokens, st *WorkflowDAGState, mobile bo
 					case "join":
 						kindTone = "success"
 					}
-					wave1StatusBadge(tok, strings.ToUpper(n.NodeKind), kindTone)
+					wave1StatusBadge(tok, localizedDAGNodeKind(n.NodeKind), kindTone)
 					ui.Text(n.Title).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Medium), s.TextColor(tok.Text))
-					if n.BranchID != "" {
+					if n.BranchID != "" && n.BranchID != "main" {
 						wave1StatusBadge(tok, n.BranchID, "neutral")
 					}
 					if len(n.ParentIDs) > 0 {
-						ui.Text("前置 " + strings.Join(n.ParentIDs, "+")).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+						pTitles := make([]string, 0, len(n.ParentIDs))
+						for _, pid := range n.ParentIDs {
+							pTitles = append(pTitles, nodeTitle(pid))
+						}
+						ui.Text("前置：" + strings.Join(pTitles, "、")).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 					}
 					ui.Text(fmt.Sprintf("%.0f min", n.DurationMin)).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
-					stTone := "neutral"
-					if n.Status == "done" {
-						stTone = "success"
-					}
-					wave1StatusBadge(tok, n.Status, stTone)
-					if !st.ReadOnly {
-						btnLbl := fmt.Sprintf("完成节点 %s", n.ID)
+					stLabel, stTone := localizedDAGNodeStatus(n.Status)
+					wave1StatusBadge(tok, stLabel, stTone)
+					if !st.ReadOnly && !eval.HasCycle {
+						btnLbl := fmt.Sprintf("完成「%s」", n.Title)
 						if n.Status == "done" {
-							btnLbl = fmt.Sprintf("已完 %s ✓", n.ID)
+							btnLbl = fmt.Sprintf("已完成「%s」 ✓", n.Title)
 						}
 						wave1PillKey(tok, fmt.Sprintf("dag-toggle:%s:%s", st.ID, n.ID), btnLbl, n.Status == "done", func() {
-							if st.Model.Nodes[nodeIdx].Status == "done" {
-								st.Model.Nodes[nodeIdx].Status = "pending"
-							} else {
-								st.Model.Nodes[nodeIdx].Status = "done"
-							}
-							st.touch(true)
+							st.ToggleNodeDone(nodeIdx)
 						})
 					}
 				})

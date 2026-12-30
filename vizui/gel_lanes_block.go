@@ -15,13 +15,82 @@ import (
 
 // GelLanesState drives SC-05 electrophoresis gel lane planning and log-scale visualization.
 type GelLanesState struct {
-	ID           string
-	Model        asterdoc.GelLanesModel
-	SelectedLane int
-	ReadOnly     bool
-	Rev          *ui.Signal[uint64]
-	OnChange     func()
-	OnSwitchKind func(kind string)
+	ID               string
+	Model            asterdoc.GelLanesModel
+	SelectedLane     int
+	ReadOnly         bool
+	Rev              *ui.Signal[uint64]
+	OnChange         func()
+	OnSwitchKind     func(kind string)
+	Arbiter          *GestureArbiter
+	lastCassetteRect ui.Rect
+}
+
+// localizedGelLaneRole returns researcher-facing Chinese labels for gel lane roles.
+func localizedGelLaneRole(role string) string {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "ladder", "marker":
+		return "分子量标准"
+	case "sample":
+		return "样本"
+	case "negative_control":
+		return "阴性对照"
+	case "positive_control":
+		return "阳性对照"
+	case "blank":
+		return "空白对照"
+	case "ntc":
+		return "无模板对照"
+	case "loading_control":
+		return "内参对照"
+	case "":
+		return "未指定"
+	default:
+		return "样本"
+	}
+}
+
+// HandleCanvasPointer performs lane hit-testing on the gel cassette canvas so clicking
+// any lane selects it and syncs with the right-side lane list. Also cleans up PointerCancel.
+func (st *GelLanesState) HandleCanvasPointer(ev ui.PointerEvent, rect ui.Rect) bool {
+	if st == nil {
+		return false
+	}
+	if rect.W > 0 && rect.H > 0 {
+		st.lastCassetteRect = rect
+	}
+	if ev.Kind == ui.PointerCancel {
+		if st.Arbiter != nil && st.Arbiter.ActiveBlockID() == st.ID {
+			st.Arbiter.CancelAll("pointer_cancel")
+		}
+		return true
+	}
+	if ev.Kind != ui.PointerPress || ev.Button != 0 {
+		return false
+	}
+	leftAxisW := float32(58)
+	plotX := rect.X + leftAxisW
+	plotW := rect.W - leftAxisW - 12
+	if plotW <= 40 || ev.X < plotX || ev.X > plotX+plotW {
+		return false
+	}
+	totalSlots := st.Model.CombSlots
+	if len(st.Model.Lanes) > totalSlots {
+		totalSlots = len(st.Model.Lanes)
+	}
+	if totalSlots < 1 {
+		return false
+	}
+	laneW := plotW / float32(totalSlots)
+	slotNo := int((ev.X-plotX)/laneW) + 1
+	if slotNo < 1 {
+		slotNo = 1
+	} else if slotNo > totalSlots {
+		slotNo = totalSlots
+	}
+	st.SelectedLane = slotNo
+	st.touch(false)
+	return true
 }
 
 func (st *GelLanesState) ensureRev() *ui.Signal[uint64] {
@@ -75,7 +144,7 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 			ui.Text(title).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			kindLbl := "SDS-PAGE"
 			if st.Model.GelKind == "agarose" {
-				kindLbl = "Agarose 凝胶"
+				kindLbl = "琼脂糖凝胶 (Agarose)"
 			}
 			wave1StatusBadge(tok, fmt.Sprintf("%s %.1f%%", kindLbl, st.Model.GelPercent), "info")
 			wave1StatusBadge(tok, fmt.Sprintf("标尺 %s (非物理距离 mm)", st.Model.AxisUnit), "neutral")
@@ -110,15 +179,25 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 				})
 				wave1PillKey(tok, "gel-add-lane:"+st.ID, "+ 新增泳道", false, func() {
 					no := len(st.Model.Lanes) + 1
+					axisUnit := strings.TrimSpace(st.Model.AxisUnit)
+					defaultSize := 55.0
+					if strings.EqualFold(st.Model.GelKind, "agarose") || strings.EqualFold(axisUnit, "bp") {
+						defaultSize = 500.0
+						if axisUnit == "" {
+							axisUnit = "bp"
+						}
+					} else if axisUnit == "" {
+						axisUnit = "kDa"
+					}
 					st.Model.Lanes = append(st.Model.Lanes, asterdoc.GelLaneSlot{
 						LaneNo:       no,
 						SlotKey:      fmt.Sprintf("%d", no),
 						Role:         "sample",
-						GroupID:      "Model",
-						Label:        fmt.Sprintf("Sample L%d", no),
+						GroupID:      "",
+						Label:        fmt.Sprintf("样本 L%d", no),
 						LoadVolUL:    10,
-						ExpectedSize: 55,
-						ExpectedUnit: st.Model.AxisUnit,
+						ExpectedSize: defaultSize,
+						ExpectedUnit: axisUnit,
 					})
 					if no > st.Model.CombSlots {
 						st.Model.CombSlots = no
@@ -165,7 +244,8 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 			} else {
 				cassetteAttrs = append(cassetteAttrs, s.Grow(3), s.MinWidth(360), s.MaxWidth(520))
 			}
-			ui.Box().Style(cassetteAttrs...).Draw(func(p *ui.Painter, r ui.Rect) {
+			cassetteBox := ui.Box().Style(cassetteAttrs...).Draw(func(p *ui.Painter, r ui.Rect) {
+				st.lastCassetteRect = r
 				leftAxisW := float32(58)
 				plotX := r.X + leftAxisW
 				plotW := r.W - leftAxisW - 12
@@ -323,6 +403,12 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 					}
 				}
 			})
+			cassetteBox.OnPointer(func(ev ui.PointerEvent) {
+				r := st.lastCassetteRect
+				// OnPointer delivers element-local coordinates (0..W, 0..H).
+				localRect := ui.Rect{X: 0, Y: 0, W: r.W, H: r.H}
+				st.HandleCanvasPointer(ev, localRect)
+			})
 		}
 
 		renderLaneList := func() {
@@ -365,7 +451,7 @@ func RenderGelLanesContent(tok tokens.Tokens, st *GelLanesState, mobile bool) {
 								name = "未命名泳道"
 							}
 							ui.Text(name).Style(s.FontSize(float32(tok.TextData)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
-							wave1StatusBadge(tok, lane.Role, roleToneForGel(lane.Role))
+							wave1StatusBadge(tok, localizedGelLaneRole(lane.Role), roleToneForGel(lane.Role))
 							ui.Spacer()
 							volTxt := fmt.Sprintf("%.1f / %.0f µL", lane.LoadVolUL, st.Model.MaxWellVolUL)
 							volTone := "neutral"

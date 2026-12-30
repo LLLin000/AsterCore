@@ -106,6 +106,47 @@ func (st *SlideRackBlockState) ToggleRegionMode(regionIdx int) {
 	st.notify()
 }
 
+// localizedHostSpecies maps antibody host species names to researcher-facing Chinese labels
+// while preserving canonical stored strings in YAML (shared by slide_rack and wb_membrane_cut).
+func localizedHostSpecies(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "未设种属"
+	}
+	parts := strings.Split(s, "/")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		tok := strings.TrimSpace(p)
+		switch strings.ToLower(tok) {
+		case "rabbit", "rab":
+			out = append(out, "兔源")
+		case "mouse", "ms":
+			out = append(out, "鼠源")
+		case "goat":
+			out = append(out, "山羊源")
+		case "rat":
+			out = append(out, "大鼠源")
+		case "chicken":
+			out = append(out, "鸡源")
+		case "sheep":
+			out = append(out, "绵羊源")
+		case "donkey":
+			out = append(out, "驴源")
+		case "guinea pig", "guineapig":
+			out = append(out, "豚鼠源")
+		case "human":
+			out = append(out, "人源")
+		case "":
+		default:
+			out = append(out, tok)
+		}
+	}
+	if len(out) == 0 {
+		return "未设种属"
+	}
+	return strings.Join(out, " / ")
+}
+
 func (st *SlideRackBlockState) CyclePanelHost(panelIdx int) {
 	if st == nil || st.ReadOnly || st.Mode != "design" || panelIdx < 0 || panelIdx >= len(st.Model.Panels) {
 		return
@@ -270,10 +311,7 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 					panel := pn
 					pCnt := counts.PrimaryRegionsByPanel[panel.ID]
 					sCnt := counts.SecondaryRegionsByPanel[panel.ID]
-					host := panel.PrimaryHost
-					if host == "" {
-						host = "未设种属"
-					}
+					host := localizedHostSpecies(panel.PrimaryHost)
 					lbl := fmt.Sprintf("%s (%s) · 一抗 %d / 二抗 %d", panel.Label, host, pCnt, sCnt)
 					wave1PillKey(tok, fmt.Sprintf("sc04-panel:%s:%d", st.ID, pIdx), lbl, false, func() {
 						if !st.ReadOnly && st.Mode == "design" {
@@ -491,9 +529,11 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 		for _, d := range diags {
 			bg, fg := tok.WarningBg, tok.WarningText
 			gState := geo.StatusBlocked
+			sevLabel := "提醒"
 			if d.Severity == "error" {
 				bg, fg = tok.DangerBg, tok.DangerText
 				gState = geo.StatusDanger
+				sevLabel = "严重冲突"
 			}
 			ui.Row().Style(
 				s.Width(s.Fill),
@@ -504,7 +544,7 @@ func RenderSlideRackContent(tok tokens.Tokens, st *SlideRackBlockState, mobile b
 				s.Background(bg),
 				s.BorderWidth(0),
 			).Children(func() {
-				geo.StatusGlyph(tok, gState, geo.WithStatusSize(12), geo.WithStatusLabel(d.Severity))
+				geo.StatusGlyph(tok, gState, geo.WithStatusSize(12), geo.WithStatusLabel(sevLabel))
 				ui.Text(d.Message).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(fg), s.Grow(1), s.MinWidth(0))
 			})
 		}

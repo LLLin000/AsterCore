@@ -343,6 +343,311 @@ func PlateHasRecordedData(doc *Document, p *Plate) (bool, string) {
 	return false, ""
 }
 
+// PlateShrinkImpact describes every out-of-bounds well that would be pruned when shrinking
+// a plate to targetRows×targetCols (D-005F-2 / G-005F-6 data-loss guard).
+// Pure outer-ring edge_pbs wells are tracked separately in EdgePBSWells and do not count as user data.
+type PlateShrinkImpact struct {
+	FromRows        int
+	FromCols        int
+	TargetRows      int
+	TargetCols      int
+	IsShrink        bool
+	AffectedWells   []string
+	AssignedWells   []string
+	SampleWells     []string
+	PinnedWells     []string
+	ExcludedWells   []string
+	DataWells       []string
+	EdgePBSWells    []string
+	HasRecordedData bool
+	DataReasons     []string
+	RangeSummary    string
+	Summary         string
+}
+
+// RequiresConfirmation reports whether shrinking would prune any occupied, pinned, excluded,
+// or recorded-data wells (requiring explicit user confirmation before pruning).
+func (im PlateShrinkImpact) RequiresConfirmation() bool {
+	return len(im.AffectedWells) > 0 || len(im.DataWells) > 0
+}
+
+func sortPlateWellsByCoord(ws []string) {
+	sort.Slice(ws, func(i, j int) bool {
+		r1, c1, ok1 := parseWell(ws[i])
+		r2, c2, ok2 := parseWell(ws[j])
+		if ok1 && ok2 {
+			if r1 != r2 {
+				return r1 < r2
+			}
+			return c1 < c2
+		}
+		return ws[i] < ws[j]
+	})
+}
+
+func formatPlateWellRange(wells []string) string {
+	if len(wells) == 0 {
+		return ""
+	}
+	cp := append([]string(nil), wells...)
+	sortPlateWellsByCoord(cp)
+	if len(cp) == 1 {
+		return cp[0]
+	}
+	return cp[0] + "–" + cp[len(cp)-1]
+}
+
+func isPureEdgePBSRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "edge_pbs", "pbs_barrier", "pbs":
+		return true
+	default:
+		return false
+	}
+}
+
+func sortedSetKeys(set map[string]bool) []string {
+	if len(set) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sortPlateWellsByCoord(out)
+	return out
+}
+
+func finalizePlateShrinkImpact(im *PlateShrinkImpact, assignedSet, sampleSet, pinnedSet, excludedSet, dataSet, edgePBSSet map[string]bool) {
+	im.AssignedWells = sortedSetKeys(assignedSet)
+	im.SampleWells = sortedSetKeys(sampleSet)
+	im.PinnedWells = sortedSetKeys(pinnedSet)
+	im.ExcludedWells = sortedSetKeys(excludedSet)
+	im.DataWells = sortedSetKeys(dataSet)
+	im.EdgePBSWells = sortedSetKeys(edgePBSSet)
+
+	affectedSet := map[string]bool{}
+	for _, s := range []map[string]bool{assignedSet, sampleSet, pinnedSet, excludedSet, dataSet} {
+		for w := range s {
+			affectedSet[w] = true
+		}
+	}
+	im.AffectedWells = sortedSetKeys(affectedSet)
+	im.RangeSummary = formatPlateWellRange(im.AffectedWells)
+	if len(im.AffectedWells) == 0 {
+		im.Summary = ""
+		return
+	}
+	var cats []string
+	if len(im.AssignedWells) > 0 {
+		cats = append(cats, "分组")
+	}
+	if len(im.SampleWells) > 0 {
+		cats = append(cats, "样本")
+	}
+	if len(im.PinnedWells) > 0 {
+		cats = append(cats, "锁定")
+	}
+	if len(im.ExcludedWells) > 0 {
+		cats = append(cats, "异常标记")
+	}
+	if len(im.DataWells) > 0 {
+		cats = append(cats, "读数")
+	}
+	catText := "数据"
+	if len(cats) > 0 {
+		catText = strings.Join(cats, "/")
+	}
+	im.Summary = fmt.Sprintf("%s 共 %d 孔已有%s", im.RangeSummary, len(im.AffectedWells), catText)
+}
+
+// ComputePlateShrinkImpact inspects p against targetRows×targetCols and returns the exact
+// out-of-bounds affected wells (assigned, sample, pinned, excluded) separately from pure edge_pbs wells.
+func ComputePlateShrinkImpact(p *Plate, targetRows, targetCols int) PlateShrinkImpact {
+	return ComputePlateShrinkImpactInDoc(nil, p, targetRows, targetCols)
+}
+
+// ComputePlateShrinkImpactInDoc extends ComputePlateShrinkImpact by also scanning doc for
+// linked data_table readings and attachment items referencing out-of-bounds wells via PlateHasRecordedData semantics.
+func ComputePlateShrinkImpactInDoc(doc *Document, p *Plate, targetRows, targetCols int) PlateShrinkImpact {
+	im := PlateShrinkImpact{
+		TargetRows: targetRows,
+		TargetCols: targetCols,
+	}
+	if p == nil || targetRows <= 0 || targetCols <= 0 {
+		return im
+	}
+	fromRows, fromCols := p.Rows, p.Columns
+	if geom, ok := geometryForPlate(p.Format, p.Topology, p.Rows, p.Columns); ok {
+		fromRows, fromCols = geom.Rows, geom.Columns
+	}
+	im.FromRows = fromRows
+	im.FromCols = fromCols
+	im.IsShrink = targetRows < fromRows || targetCols < fromCols || (fromRows*fromCols > targetRows*targetCols)
+
+	isOOB := func(raw string) (string, bool) {
+		uw := normWell(raw)
+		if uw == "" {
+			return "", false
+		}
+		r, c, ok := parseWell(uw)
+		if !ok {
+			return "", false
+		}
+		if r >= 0 && r < targetRows && c >= 0 && c < targetCols {
+			return uw, false
+		}
+		return uw, true
+	}
+
+	assignedSet := map[string]bool{}
+	sampleSet := map[string]bool{}
+	pinnedSet := map[string]bool{}
+	excludedSet := map[string]bool{}
+	dataSet := map[string]bool{}
+	edgePBSSet := map[string]bool{}
+
+	for gid, list := range p.Groups {
+		isEdgeGroup := isPureEdgePBSRole(gid)
+		for _, raw := range list {
+			uw, oob := isOOB(raw)
+			if !oob {
+				continue
+			}
+			role := p.Roles[uw]
+			if isEdgeGroup || isPureEdgePBSRole(role) {
+				edgePBSSet[uw] = true
+				continue
+			}
+			assignedSet[uw] = true
+		}
+	}
+	for raw, rv := range p.Roles {
+		uw, oob := isOOB(raw)
+		if !oob || strings.TrimSpace(rv) == "" {
+			continue
+		}
+		if isPureEdgePBSRole(rv) || (strings.EqualFold(strings.TrimSpace(rv), "blank") && strings.EqualFold(strings.TrimSpace(p.Samples[uw]), "PBS")) {
+			edgePBSSet[uw] = true
+			continue
+		}
+		assignedSet[uw] = true
+	}
+	for raw, sid := range p.Samples {
+		uw, oob := isOOB(raw)
+		if !oob || strings.TrimSpace(sid) == "" {
+			continue
+		}
+		if isPureEdgePBSRole(p.Roles[uw]) && strings.EqualFold(strings.TrimSpace(sid), "PBS") {
+			edgePBSSet[uw] = true
+			continue
+		}
+		sampleSet[uw] = true
+	}
+	for dim, fm := range p.Factors {
+		for raw, val := range fm {
+			uw, oob := isOOB(raw)
+			if !oob || strings.TrimSpace(val) == "" {
+				continue
+			}
+			if (strings.EqualFold(dim, "barrier") || dim == "防蒸发") && strings.EqualFold(strings.TrimSpace(val), "PBS") {
+				edgePBSSet[uw] = true
+				continue
+			}
+			assignedSet[uw] = true
+		}
+	}
+	for lName, lm := range p.Layers {
+		for raw, val := range lm {
+			uw, oob := isOOB(raw)
+			if !oob || strings.TrimSpace(val) == "" {
+				continue
+			}
+			if (strings.EqualFold(lName, "barrier") || lName == "防蒸发") && strings.EqualFold(strings.TrimSpace(val), "PBS") {
+				edgePBSSet[uw] = true
+				continue
+			}
+			assignedSet[uw] = true
+		}
+	}
+	for raw := range p.EffectivePinnedWellSet() {
+		if uw, oob := isOOB(raw); oob {
+			pinnedSet[uw] = true
+		}
+	}
+	for _, raw := range p.ExcludedWells {
+		if uw, oob := isOOB(raw); oob {
+			excludedSet[uw] = true
+		}
+	}
+
+	if hasRec, reason := PlateHasRecordedData(doc, p); hasRec {
+		im.HasRecordedData = true
+		if reason != "" {
+			im.DataReasons = append(im.DataReasons, reason)
+		}
+	}
+	if doc != nil {
+		flat, _ := flattenModules(doc.Modules)
+		plateCount := 0
+		for _, m := range flat {
+			if m.Kind == "plate" {
+				plateCount++
+			}
+		}
+		for _, m := range flat {
+			switch m.Kind {
+			case "data_table":
+				ref := strings.TrimSpace(firstNonEmpty(textValue(m.Data, "container_ref"), textValue(m.Data, "plate_id")))
+				if ref != "" {
+					if ref != p.ID {
+						continue
+					}
+				} else if plateCount != 1 {
+					continue
+				}
+				foundOOB := false
+				for _, rm := range mapSlice(m.Data["rows"]) {
+					rawW := strings.TrimSpace(firstNonEmpty(textValue(rm, "well"), textValue(rm, "well_id")))
+					if uw, oob := isOOB(rawW); oob {
+						dataSet[uw] = true
+						foundOOB = true
+					}
+				}
+				if foundOOB {
+					r := fmt.Sprintf("数据表「%s」在越界孔位已有读数", firstNonEmpty(textValue(m.Data, "title"), m.ID))
+					im.DataReasons = append(im.DataReasons, r)
+				}
+			case "attachment":
+				if textValue(m.Data, "container_ref") == p.ID {
+					foundOOB := false
+					for _, rm := range mapSlice(m.Data["items"]) {
+						rawW := strings.TrimSpace(firstNonEmpty(textValue(rm, "well"), textValue(rm, "well_id"), textValue(rm, "coord")))
+						if uw, oob := isOOB(rawW); oob {
+							dataSet[uw] = true
+							foundOOB = true
+						}
+					}
+					if foundOOB {
+						r := fmt.Sprintf("采图网格「%s」在越界孔位已关联照片", firstNonEmpty(textValue(m.Data, "title"), m.ID))
+						im.DataReasons = append(im.DataReasons, r)
+					}
+				}
+			}
+		}
+	}
+
+	// Remove pure edge_pbs markers that also carry real user data.
+	for w := range edgePBSSet {
+		if assignedSet[w] || sampleSet[w] || pinnedSet[w] || excludedSet[w] || dataSet[w] {
+			delete(edgePBSSet, w)
+		}
+	}
+
+	finalizePlateShrinkImpact(&im, assignedSet, sampleSet, pinnedSet, excludedSet, dataSet, edgePBSSet)
+	return im
+}
+
 // PlateToCoreWellStates converts a Plate into PlateWellState slices
 // preserving each well's group, role, and pinned lock state (including Stratum-2 pinned overrides).
 func PlateToCoreWellStates(p *Plate) []PlateWellState {

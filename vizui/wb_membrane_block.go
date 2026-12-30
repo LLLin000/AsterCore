@@ -17,18 +17,61 @@ import (
 
 // WBMembraneState drives SC-30 Western Blot membrane cutting, Marker calibration, and per-strip ECL imaging.
 type WBMembraneState struct {
-	ID            string
-	Model         asterdoc.WBMembraneModel
-	GelLabel      string
-	SelectedStrip string
-	ReadOnly      bool
-	Rev           *ui.Signal[uint64]
-	OnChange      func()
-	OnAttachECL   func(stripID string)
+	ID              string
+	Model           asterdoc.WBMembraneModel
+	GelLabel        string
+	SampleLaneCount int // linked gel sample lane count (<= 0 defaults to 4)
+	SelectedStrip   string
+	ReadOnly        bool
+	Rev             *ui.Signal[uint64]
+	OnChange        func()
+	OnAttachECL     func(stripID string)
+	Arbiter         *GestureArbiter
 
 	interactCtrl *interact.SessionController
 	cutListRev   *ui.Signal[uint64]
 	cutSigs      map[string]*ui.Signal[float64]
+}
+
+func (st *WBMembraneState) effectiveSampleLaneCount() int {
+	if st == nil || st.SampleLaneCount <= 0 {
+		return 4
+	}
+	if st.SampleLaneCount > 24 {
+		return 24
+	}
+	return st.SampleLaneCount
+}
+
+// DeleteCutLine removes the cut line at idx, recomputes strips, and emits OnChange (guarded by ReadOnly).
+func (st *WBMembraneState) DeleteCutLine(idx int) bool {
+	if st == nil || st.ReadOnly || idx < 0 || idx >= len(st.Model.CutLines) {
+		return false
+	}
+	st.Model.CutLines = append(st.Model.CutLines[:idx], st.Model.CutLines[idx+1:]...)
+	asterdoc.AssignTargetsToStrips(&st.Model)
+	st.cutSigs = map[string]*ui.Signal[float64]{}
+	bumpRev(st.cutListRev)
+	st.touch(true)
+	return true
+}
+
+// CancelDrag cleanly aborts any active cut-line drag (for PointerCancel / Esc / WindowBlur).
+func (st *WBMembraneState) CancelDrag() {
+	if st == nil {
+		return
+	}
+	if st.interactCtrl != nil {
+		st.interactCtrl.CancelActive()
+	}
+	if st.Arbiter != nil && st.Arbiter.ActiveBlockID() == st.ID {
+		st.Arbiter.CancelAll("pointer_cancel")
+	}
+	for idx, cut := range st.Model.CutLines {
+		sig := st.ensureCutSig(idx, cut)
+		sig.Set(cut.CutKDa)
+	}
+	bumpRev(st.ensureRev())
 }
 
 func (st *WBMembraneState) ensureRev() *ui.Signal[uint64] {
@@ -241,8 +284,8 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 				unitTs := p.ShapeText("kDa", s.FontSize(float32(tok.TextMeta)), 0)
 				p.Text(unitTs, memX-6-float32(unitTs.Width), r.Y+5, tok.TextMuted)
 
-				// Columns inside PVDF sheet: M + 4 sample lanes
-				const sampleLaneCount = 4
+				// Columns inside PVDF sheet: M + dynamic sample lanes from linked gel
+				sampleLaneCount := st.effectiveSampleLaneCount()
 				markerW := float32(30)
 				if memW < 150 {
 					markerW = 24
@@ -474,9 +517,15 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 									OnCancel: func(start float64) {
 										sig.Set(start)
 										applyCut(start, false)
+										if st.Arbiter != nil && st.Arbiter.ActiveBlockID() == st.ID {
+											st.Arbiter.Release(st.ID)
+										}
 									},
 								}),
 							)
+							wave1PillKey(tok, fmt.Sprintf("wb-del-cut:%s:%d", st.ID, i), fmt.Sprintf("删刀%d", i+1), false, func() {
+								st.DeleteCutLine(i)
+							})
 						}
 					})
 				})
@@ -520,7 +569,7 @@ func RenderWBMembraneContent(tok tokens.Tokens, st *WBMembraneState, mobile bool
 								wave1StatusBadge(tok, "外推/未校准区间", "neutral")
 							}
 							if sSpec.PrimaryAntibody != "" {
-								wave1StatusBadge(tok, sSpec.PrimaryAntibody+" ("+sSpec.HostSpecies+")", "info")
+								wave1StatusBadge(tok, sSpec.PrimaryAntibody+" ("+localizedHostSpecies(sSpec.HostSpecies)+")", "info")
 							}
 						})
 						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {

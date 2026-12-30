@@ -15,9 +15,26 @@ import (
 type QCGateState struct {
 	ID       string
 	Model    asterdoc.QCGateModel
+	OpLabels map[string]string // optional map from dependent operation ID -> Chinese title
 	ReadOnly bool
 	Rev      *ui.Signal[uint64]
 	OnChange func()
+}
+
+// SetGateOutcome updates a gate rule's outcome safely (guarded by ReadOnly and valid enum values).
+func (st *QCGateState) SetGateOutcome(gateIdx int, outcome string) bool {
+	if st == nil || st.ReadOnly || gateIdx < 0 || gateIdx >= len(st.Model.Gates) {
+		return false
+	}
+	norm := strings.ToLower(strings.TrimSpace(outcome))
+	switch norm {
+	case "pending", "pass", "fail":
+	default:
+		return false
+	}
+	st.Model.Gates[gateIdx].Outcome = norm
+	st.touch(true)
+	return true
 }
 
 func (st *QCGateState) ensureRev() *ui.Signal[uint64] {
@@ -107,9 +124,18 @@ func RenderQCGateContent(tok tokens.Tokens, st *QCGateState, mobile bool) {
 				default:
 					state = geo.StatusPlanned
 				}
-				meta := g.ID
-				if g.AbortOnFail && state == geo.StatusDanger {
-					meta = "ABORT"
+				meta := "待判定"
+				switch strings.ToLower(strings.TrimSpace(g.Outcome)) {
+				case "pass":
+					meta = "已放行"
+				case "fail":
+					if g.AbortOnFail {
+						meta = "ABORT"
+					} else {
+						meta = "未通过"
+					}
+				case "warn", "warning", "blocked":
+					meta = "受阻"
 				}
 				nodes = append(nodes, geo.StepRailNode{
 					Label: g.Label,
@@ -160,23 +186,33 @@ func RenderQCGateContent(tok tokens.Tokens, st *QCGateState, mobile bool) {
 							wave1StatusBadge(tok, "失败终止下游", "warning")
 						}
 						if len(g.DependentOperationIDs) > 0 {
-							wave1StatusBadge(tok, "作用域 "+strings.Join(g.DependentOperationIDs, ", "), "neutral")
+							var depNames []string
+							for _, opID := range g.DependentOperationIDs {
+								if st.OpLabels != nil {
+									if lbl := strings.TrimSpace(st.OpLabels[opID]); lbl != "" {
+										depNames = append(depNames, lbl)
+									}
+								}
+							}
+							if len(depNames) == len(g.DependentOperationIDs) {
+								wave1StatusBadge(tok, "作用域："+strings.Join(depNames, "、"), "neutral")
+							} else {
+								wave1StatusBadge(tok, fmt.Sprintf("已绑定 %d 项下游操作", len(g.DependentOperationIDs)), "neutral")
+							}
 						}
 						if !st.ReadOnly {
-							wave1PillKey(tok, fmt.Sprintf("qc-pass:%s:%s", st.ID, g.ID), "判定通过 "+g.ID, g.Outcome == "pass", func() {
-								st.Model.Gates[gIdx].Outcome = "pass"
-								st.touch(true)
+							wave1PillKey(tok, fmt.Sprintf("qc-pass:%s:%s", st.ID, g.ID), "判定通过", g.Outcome == "pass", func() {
+								st.SetGateOutcome(gIdx, "pass")
 							})
-							wave1PillKey(tok, fmt.Sprintf("qc-fail:%s:%s", st.ID, g.ID), "判定失败 "+g.ID, g.Outcome == "fail", func() {
-								st.Model.Gates[gIdx].Outcome = "fail"
-								st.touch(true)
+							wave1PillKey(tok, fmt.Sprintf("qc-fail:%s:%s", st.ID, g.ID), "判定失败", g.Outcome == "fail", func() {
+								st.SetGateOutcome(gIdx, "fail")
 							})
 						}
 					})
-					ui.Text("IF 条件："+g.Condition).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+					ui.Text("判定条件："+g.Condition).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(float32(tok.Spacing12))).Children(func() {
-						ui.Text("PASS → "+g.PassAction).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.Success))
-						ui.Text("ELSE → "+g.FailAction).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.Danger))
+						ui.Text("通过 → "+g.PassAction).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.Success))
+						ui.Text("未通过 → "+g.FailAction).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.Danger))
 					})
 				})
 			}

@@ -22,10 +22,94 @@ type ThermocyclerState struct {
 	Rev            *ui.Signal[uint64]
 	OnChange       func()
 	OnSwitchPreset func(preset string)
+	Arbiter        *GestureArbiter
 
 	interactCtrl  *interact.SessionController
 	annealSig     *ui.Signal[float64]
 	annealSlotRev *ui.Signal[uint64]
+}
+
+// Thermocycler cycle, temperature, and duration safety bounds (FS-2026-005E).
+const (
+	ThermocyclerMinCycles  = 1
+	ThermocyclerMaxCycles  = 99
+	ThermocyclerMinTempC   = 0.0
+	ThermocyclerMaxTempC   = 105.0
+	ThermocyclerMinDurSec  = 1
+	ThermocyclerMaxDurSec  = 86400
+)
+
+// SetStageCycles updates stage cycles clamped strictly to [1, 99] (guarded by ReadOnly).
+func (st *ThermocyclerState) SetStageCycles(stageIdx, cycles int) bool {
+	if st == nil || st.ReadOnly || stageIdx < 0 || stageIdx >= len(st.Model.Stages) {
+		return false
+	}
+	if cycles < ThermocyclerMinCycles {
+		cycles = ThermocyclerMinCycles
+	} else if cycles > ThermocyclerMaxCycles {
+		cycles = ThermocyclerMaxCycles
+	}
+	if st.Model.Stages[stageIdx].Cycles == cycles {
+		return false
+	}
+	st.Model.Stages[stageIdx].Cycles = cycles
+	st.touch(true)
+	return true
+}
+
+// SetStepTempC updates a step's block temperature clamped strictly to [0, 105] °C (guarded by ReadOnly).
+func (st *ThermocyclerState) SetStepTempC(stageIdx, stepIdx int, tempC float64) bool {
+	if st == nil || st.ReadOnly || stageIdx < 0 || stageIdx >= len(st.Model.Stages) {
+		return false
+	}
+	if stepIdx < 0 || stepIdx >= len(st.Model.Stages[stageIdx].Steps) {
+		return false
+	}
+	if math.IsNaN(tempC) || math.IsInf(tempC, 0) {
+		return false
+	}
+	if tempC < ThermocyclerMinTempC {
+		tempC = ThermocyclerMinTempC
+	} else if tempC > ThermocyclerMaxTempC {
+		tempC = ThermocyclerMaxTempC
+	}
+	st.Model.Stages[stageIdx].Steps[stepIdx].TempC = tempC
+	st.syncAnnealSig()
+	st.touch(true)
+	return true
+}
+
+// SetStepDurationSec updates a step's duration clamped strictly to [1, 86400] s (guarded by ReadOnly).
+func (st *ThermocyclerState) SetStepDurationSec(stageIdx, stepIdx, sec int) bool {
+	if st == nil || st.ReadOnly || stageIdx < 0 || stageIdx >= len(st.Model.Stages) {
+		return false
+	}
+	if stepIdx < 0 || stepIdx >= len(st.Model.Stages[stageIdx].Steps) {
+		return false
+	}
+	if sec < ThermocyclerMinDurSec {
+		sec = ThermocyclerMinDurSec
+	} else if sec > ThermocyclerMaxDurSec {
+		sec = ThermocyclerMaxDurSec
+	}
+	st.Model.Stages[stageIdx].Steps[stepIdx].DurationSec = sec
+	st.touch(true)
+	return true
+}
+
+// CancelDrag cleanly aborts any active annealing-temperature drag (for PointerCancel / Esc).
+func (st *ThermocyclerState) CancelDrag() {
+	if st == nil {
+		return
+	}
+	if st.interactCtrl != nil {
+		st.interactCtrl.CancelActive()
+	}
+	if st.Arbiter != nil && st.Arbiter.ActiveBlockID() == st.ID {
+		st.Arbiter.CancelAll("pointer_cancel")
+	}
+	st.syncAnnealSig()
+	bumpRev(st.ensureRev())
 }
 
 func (st *ThermocyclerState) ensureRev() *ui.Signal[uint64] {
@@ -146,6 +230,24 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 				ui.Text("阻断校验：" + blkIssue.Message).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.DangerText))
 			})
 		}
+		// Surface non-blocking safety warnings (e.g. lid_temp_too_low, missing_plate_read) visibly (G-005E-4).
+		for _, iss := range eval.Issues {
+			if iss.Blocking {
+				continue
+			}
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(float32(tok.Spacing8)),
+				s.Padding(float32(tok.Spacing8), float32(tok.Spacing12)),
+				s.Radius(float32(tok.ControlRadius)),
+				s.Background(tok.Warning.Alpha(0.10)),
+				s.BorderWidth(0),
+			).Children(func() {
+				geo.StatusGlyph(tok, geo.StatusBlocked, geo.WithStatusSize(12), geo.WithStatusLabel("提醒"))
+				ui.Text("提醒：" + iss.Message).Style(s.FontSize(float32(tok.TextMeta)), s.FontWeight(s.Medium), s.TextColor(tok.WarningText), s.Grow(1), s.MinWidth(0))
+			})
+		}
 
 		if len(st.Model.Stages) > 0 {
 			railNodes := make([]geo.StepRailNode, 0, len(st.Model.Stages))
@@ -164,7 +266,7 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 					Label:    sg.Name,
 					Meta:     meta,
 					State:    nodeState,
-					Progress: 0.65,
+					Progress: 0,
 					Active:   sg.Kind == "cycle",
 				})
 			}
@@ -323,7 +425,7 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 				lidY := plotY - 6
 				lidPath := (&ui.Path{}).MoveTo(plotX, lidY).LineTo(plotX+plotW, lidY).Dash(0, 4, 4).Cap(ui.RoundCap)
 				p.StrokePath(lidPath, 1, tok.BorderStrong)
-				lidTs := p.ShapeText(fmt.Sprintf("Lid %.0f°C", st.Model.LidTempC), s.FontSize(float32(tok.TextMeta)), 0)
+				lidTs := p.ShapeText(fmt.Sprintf("热盖 %.0f°C", st.Model.LidTempC), s.FontSize(float32(tok.TextMeta)), 0)
 				p.Text(lidTs, plotX+2, r.Y+5, tok.TextMuted)
 
 				stepW := plotW / float32(len(flatSteps))
@@ -542,9 +644,11 @@ func RenderThermocyclerContent(tok tokens.Tokens, st *ThermocyclerState, mobile 
 							wave1StatusBadge(tok, fmt.Sprintf("×%d", sg.Cycles), tone)
 							ui.Spacer()
 							if !st.ReadOnly && sg.Kind == "cycle" {
+								wave1PillKey(tok, fmt.Sprintf("tc-cyc-dec:%s:%d", st.ID, i), "-5 循环", false, func() {
+									st.SetStageCycles(i, st.Model.Stages[i].Cycles-5)
+								})
 								wave1PillKey(tok, fmt.Sprintf("tc-cyc-inc:%s:%d", st.ID, i), "+5 循环", false, func() {
-									st.Model.Stages[i].Cycles += 5
-									st.touch(true)
+									st.SetStageCycles(i, st.Model.Stages[i].Cycles+5)
 								})
 							}
 						})

@@ -2,6 +2,7 @@ package vizui
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/LLLin000/AsterCore/asterdoc"
 	"github.com/LLLin000/AsterUI/geo"
@@ -31,6 +32,31 @@ func (st *ScheduleCalendarState) touch(emit bool) {
 	if emit && st.OnChange != nil {
 		st.OnChange()
 	}
+}
+
+func localizedScheduleStatus(status string) (label string, tone string) {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "done":
+		return "已完成", "success"
+	case "shifted":
+		return "已顺延", "warning"
+	case "active", "running":
+		return "进行中", "accent"
+	default:
+		return "计划中", "neutral"
+	}
+}
+
+// ShiftEvent shifts eventID by deltaDays safely (guarded by ReadOnly).
+func (st *ScheduleCalendarState) ShiftEvent(eventID string, deltaDays int) bool {
+	if st == nil || st.ReadOnly {
+		return false
+	}
+	if _, err := asterdoc.ShiftEventDay(&st.Model, eventID, deltaDays); err != nil {
+		return false
+	}
+	st.touch(true)
+	return true
 }
 
 // RenderScheduleCalendarBlock renders SC-22 inside a clean surface container.
@@ -98,6 +124,10 @@ func RenderScheduleCalendarContent(tok tokens.Tokens, st *ScheduleCalendarState,
 			geo.StepRail(tok, railNodes, geo.WithStepAxis(geo.AxisHorizontal), geo.WithSignalDoneNodes(), geo.WithStepRailLabel("锚点日程"))
 		}
 
+		eventByID := make(map[string]asterdoc.ScheduleEvent, len(st.Model.Events))
+		for _, ev := range st.Model.Events {
+			eventByID[ev.ID] = ev
+		}
 		ui.Column().Style(
 			s.Width(s.Fill),
 			s.Radius(float32(tok.ControlRadius)),
@@ -120,24 +150,20 @@ func RenderScheduleCalendarContent(tok tokens.Tokens, st *ScheduleCalendarState,
 						ui.Text(ev.TimeOfDay).Style(s.FontSize(float32(tok.TextData)), s.FontFeatures("tnum"), s.TextColor(tok.TextMuted))
 					}
 					if ev.DependsOn != "" {
-						ui.Text("依赖 " + ev.DependsOn).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
+						depName := ev.DependsOn
+						if dep, ok := eventByID[ev.DependsOn]; ok && strings.TrimSpace(dep.Name) != "" {
+							depName = dep.Name
+						}
+						ui.Text("依赖：" + depName).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.TextMuted))
 					}
-					stTone := "neutral"
-					switch ev.Status {
-					case "done":
-						stTone = "success"
-					case "shifted":
-						stTone = "warning"
-					}
-					wave1StatusBadge(tok, ev.Status, stTone)
+					stLabel, stTone := localizedScheduleStatus(ev.Status)
+					wave1StatusBadge(tok, stLabel, stTone)
 					if !st.ReadOnly {
 						wave1PillKey(tok, fmt.Sprintf("cal-shift-plus:%s:%s", st.ID, ev.ID), fmt.Sprintf("%s 顺延+1d", ev.ID), false, func() {
-							_, _ = asterdoc.ShiftEventDay(&st.Model, ev.ID, 1)
-							st.touch(true)
+							st.ShiftEvent(ev.ID, 1)
 						})
 						wave1PillKey(tok, fmt.Sprintf("cal-shift-minus:%s:%s", st.ID, ev.ID), fmt.Sprintf("%s 提前-1d", ev.ID), false, func() {
-							_, _ = asterdoc.ShiftEventDay(&st.Model, ev.ID, -1)
-							st.touch(true)
+							st.ShiftEvent(ev.ID, -1)
 						})
 					}
 				})
