@@ -207,14 +207,14 @@ func TestCentrifugeForm_ModePresetsOverLimitAndDraftGuard(t *testing.T) {
 	}
 	tt := ui.NewTesterWith(func() { RenderCentrifugeBlock(tok, st, false) }, 1180, 900, ui.TesterOptions{})
 	tt.Frame()
-	assertHas(t, tt, "×g→RPM", "RPM→×g", "半径mm", "上限RPM", "上限×g", "时长min", "温度°C", "安全 ✓")
+	assertHas(t, tt, "×g→RPM", "RPM→×g", "半径mm", "上限RPM", "上限×g", "时长min", "温度°C", "安全")
 
 	// Switch to A-4-62 rotor (max 4000 RPM / 3220 ×g) while RCF=12000 -> exceeds ceiling!
 	if err := tt.Click("A-4-62 · 180mm"); err != nil {
 		t.Fatalf("click rotor preset: %v", err)
 	}
 	tt.Frame()
-	assertHas(t, tt, "⛔ 超转子上限")
+	assertHas(t, tt, "超转子上限")
 	if changed == 0 {
 		t.Fatal("expected OnChange callback after rotor preset")
 	}
@@ -248,6 +248,7 @@ func TestReagentBudgetForm_AddRemoveWarningsNoPantryURIAndCriticalToggle(t *test
 			Items: []asterdoc.ReagentBudgetItem{
 				{ID: "i1", Name: "缓冲液 PBS", PantryURI: "pantry://pbs-1x", RequiredQty: 50, AvailableStock: 20, Unit: "mL", Critical: false},
 				{ID: "i2", Name: "关键一抗", PantryURI: "pantry://ab-col1", RequiredQty: 10, AvailableStock: 2, Unit: "µL", Critical: true},
+				{ID: "i3", Name: "胰蛋白酶-EDTA", PantryURI: "pantry://item/reag-tryp", RequiredQty: 20, AvailableStock: 8, Unit: "mL", Critical: true},
 			},
 		},
 		Rev:      ui.NewSignal(uint64(1)),
@@ -256,19 +257,21 @@ func TestReagentBudgetForm_AddRemoveWarningsNoPantryURIAndCriticalToggle(t *test
 	tt := ui.NewTesterWith(func() { RenderReagentBudgetBlock(tok, st, false) }, 1180, 900, ui.TesterOptions{})
 	tt.Frame()
 	joined := strings.Join(tt.Texts(), "\n")
-	if strings.Contains(joined, "pantry://") || strings.Contains(strings.ToLower(joined), "pantry") {
-		t.Fatalf("ReagentBudget UI leaked raw pantry URI:\n%s", joined)
+	for _, banned := range []string{"pantry://", "pantry", "库存://", "://", "pbs-1x", "ab-col1", "reag-tryp"} {
+		if strings.Contains(strings.ToLower(joined), banned) {
+			t.Fatalf("ReagentBudget UI leaked raw URI fragment %q:\n%s", banned, joined)
+		}
 	}
-	// Both ev.Warnings (non-critical PBS) and ev.Blocks (critical antibody) must appear in clean Chinese
-	assertHas(t, tt, "缓冲液 PBS", "关键一抗", "库存余量仅", "缺 30.0 mL", "缺 8.0 µL", "+ 添加物料")
+	// Both ev.Warnings (non-critical PBS) and ev.Blocks (critical antibody/trypsin) must appear in clean Chinese
+	assertHas(t, tt, "缓冲液 PBS", "关键一抗", "胰蛋白酶-EDTA", "库存余量仅", "缺 30.0 mL", "缺 8.0 µL", "+ 添加物料")
 
 	// Add a new row
 	if err := tt.Click("+ 添加物料"); err != nil {
 		t.Fatalf("click add reagent: %v", err)
 	}
 	tt.Frame()
-	if len(st.Model.Items) != 3 || changed == 0 {
-		t.Fatalf("expected 3 items after add, got %d changed=%d", len(st.Model.Items), changed)
+	if len(st.Model.Items) != 4 || changed == 0 {
+		t.Fatalf("expected 4 items after add, got %d changed=%d", len(st.Model.Items), changed)
 	}
 
 	// Toggle critical on PBS (first row "设关键")

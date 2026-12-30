@@ -270,7 +270,6 @@ func RenderAnimalCageContent(tok tokens.Tokens, st *AnimalCageState, mobile bool
 		})
 		for _, iss := range issues {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
-				geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("伦理上限警示"))
 				wave1StatusBadge(tok, iss, "danger")
 			})
 		}
@@ -334,8 +333,6 @@ func RenderRandomizationContent(tok tokens.Tokens, st *RandomizationState, mobil
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
 			if st.Model.Blinded {
 				geo.StatusGlyph(tok, geo.StatusLocked, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("盲码锁定"))
-			} else {
-				geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("已审计解盲"))
 			}
 			ui.Text(firstNonEmptyViz(st.Model.Title, "分层区组随机与盲码分配")).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			wave1StatusBadge(tok, fmt.Sprintf("区组大小 %d · %d 例独立单位", st.Model.BlockSize, len(st.Model.Assignments)), "accent")
@@ -673,14 +670,6 @@ func RenderCentrifugeContent(tok tokens.Tokens, st *CentrifugeState, mobile bool
 
 		// Header
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-			switch {
-			case !res.Valid:
-				geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("离心参数异常"))
-			case overLimit:
-				geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("超转子上限"))
-			default:
-				geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("转速安全"))
-			}
 			ui.Text(firstNonEmptyViz(st.Model.Title, "离心转速与离心力换算")).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			if res.Valid {
 				wave1StatusBadge(tok, fmt.Sprintf("r=%.0f mm → %.0f RPM ≈ %.0f ×g", res.RadiusMM, res.RPM, res.RCF), "accent")
@@ -688,9 +677,9 @@ func RenderCentrifugeContent(tok tokens.Tokens, st *CentrifugeState, mobile bool
 				wave1StatusBadge(tok, res.Error, "danger")
 			}
 			if overLimit {
-				wave1StatusBadge(tok, "⛔ 超转子上限", "danger")
+				wave1StatusBadge(tok, "超转子上限", "danger")
 			} else if res.Valid {
-				wave1StatusBadge(tok, "安全 ✓", "success")
+				wave1StatusBadge(tok, "安全", "success")
 			}
 		})
 
@@ -1104,11 +1093,6 @@ func RenderMolarityContent(tok tokens.Tokens, st *MolarityState, mobile bool) {
 
 		// Header
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-			if res.Valid {
-				geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("配液换算就绪"))
-			} else {
-				geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("配液参数异常"))
-			}
 			ui.Text(firstNonEmptyViz(st.Model.Title, "摩尔与质量体积配液")).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			if res.Valid {
 				sol := firstNonEmptyViz(st.Model.SoluteName, "溶质")
@@ -1334,30 +1318,40 @@ func newBudgetRowDraft(it asterdoc.ReagentBudgetItem) *budgetRowDraft {
 }
 
 func sanitizeBudgetMessage(msg string, items []asterdoc.ReagentBudgetItem) string {
-	out := strings.ReplaceAll(msg, "pantry 余量", "库存余量")
-	out = strings.ReplaceAll(out, "pantry", "库存")
+	out := msg
+	// Strip explicit item URIs BEFORE any word substitution so "pantry://" never mutates into "库存://".
 	for _, it := range items {
-		if strings.TrimSpace(it.PantryURI) != "" {
-			out = strings.ReplaceAll(out, " ("+it.PantryURI+")", "")
-			out = strings.ReplaceAll(out, "("+it.PantryURI+")", "")
-			out = strings.ReplaceAll(out, it.PantryURI, "")
+		uri := strings.TrimSpace(it.PantryURI)
+		if uri != "" {
+			out = strings.ReplaceAll(out, " ("+uri+")", "")
+			out = strings.ReplaceAll(out, "("+uri+")", "")
+			out = strings.ReplaceAll(out, uri, "")
 		}
 	}
-	for {
-		idx := strings.Index(out, "pantry://")
-		if idx < 0 {
-			break
-		}
-		end := idx + len("pantry://")
-		for end < len(out) {
-			if out[end] == ' ' || out[end] == ')' || out[end] == ',' || strings.HasPrefix(out[end:], "，") {
+	for _, scheme := range []string{"pantry://", "库存://"} {
+		for {
+			idx := strings.Index(out, scheme)
+			if idx < 0 {
 				break
 			}
-			end++
+			end := idx + len(scheme)
+			for end < len(out) {
+				if out[end] == ' ' || out[end] == ')' || out[end] == ',' || strings.HasPrefix(out[end:], "，") {
+					break
+				}
+				end++
+			}
+			out = strings.TrimRight(out[:idx], " (") + strings.TrimLeft(out[end:], ")")
 		}
-		out = strings.TrimSpace(out[:idx]) + out[end:]
 	}
-	return strings.TrimSpace(strings.ReplaceAll(out, "()", ""))
+	out = strings.ReplaceAll(out, "pantry 余量", "库存余量")
+	out = strings.ReplaceAll(out, "pantry", "库存")
+	out = strings.ReplaceAll(out, " ()", "")
+	out = strings.ReplaceAll(out, "()", "")
+	for strings.Contains(out, "  ") {
+		out = strings.ReplaceAll(out, "  ", " ")
+	}
+	return strings.TrimSpace(out)
 }
 
 type ReagentBudgetState struct {
@@ -1515,16 +1509,6 @@ func RenderReagentBudgetContent(tok tokens.Tokens, st *ReagentBudgetState, mobil
 	wave1Show(rev, func() {
 		ev := asterdoc.EvaluateReagentBudget(st.Model)
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-			switch {
-			case len(ev.Blocks) > 0:
-				geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("关键库存缺口"))
-			case ev.ShortageCount > 0:
-				geo.StatusGlyph(tok, geo.StatusBlocked, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("库存缺口"))
-			case ev.TotalItems == 0:
-				geo.StatusGlyph(tok, geo.StatusPlanned, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("待添加物料"))
-			default:
-				geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("库存充足"))
-			}
 			ui.Text(firstNonEmptyViz(st.Model.Title, "试剂与耗材预算校验")).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			if ev.ShortageCount > 0 {
 				tone := "warning"
@@ -1533,7 +1517,7 @@ func RenderReagentBudgetContent(tok tokens.Tokens, st *ReagentBudgetState, mobil
 				}
 				wave1StatusBadge(tok, fmt.Sprintf("库存缺口 %d 项", ev.ShortageCount), tone)
 			} else {
-				wave1StatusBadge(tok, fmt.Sprintf("%d 项库存充足 ✓", ev.TotalItems), "success")
+				wave1StatusBadge(tok, fmt.Sprintf("%d 项库存充足", ev.TotalItems), "success")
 			}
 			ui.Spacer()
 			if !st.ReadOnly {
@@ -1559,15 +1543,31 @@ func RenderReagentBudgetContent(tok tokens.Tokens, st *ReagentBudgetState, mobil
 			}
 		})
 		for _, b := range ev.Blocks {
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
-				geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("关键短缺阻断"))
-				wave1StatusBadge(tok, sanitizeBudgetMessage(b, st.Model.Items), "danger")
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Wrap(true),
+				s.Align(s.Center),
+				s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
+				s.Radius(float32(tok.ControlRadius)),
+				s.Background(tok.RecessedWell),
+				s.BorderWidth(1),
+				s.BorderColor(tok.BorderSubtle),
+			).Children(func() {
+				ui.Text(sanitizeBudgetMessage(b, st.Model.Items)).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.Text))
 			})
 		}
 		for _, w := range ev.Warnings {
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
-				geo.StatusGlyph(tok, geo.StatusBlocked, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("库存预警"))
-				wave1StatusBadge(tok, sanitizeBudgetMessage(w, st.Model.Items), "warning")
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Wrap(true),
+				s.Align(s.Center),
+				s.Padding(float32(tok.Spacing4), float32(tok.Spacing8)),
+				s.Radius(float32(tok.ControlRadius)),
+				s.Background(tok.RecessedWell),
+				s.BorderWidth(1),
+				s.BorderColor(tok.BorderSubtle),
+			).Children(func() {
+				ui.Text(sanitizeBudgetMessage(w, st.Model.Items)).Style(s.FontSize(float32(tok.TextMeta)), s.TextColor(tok.Text))
 			})
 		}
 
@@ -1591,28 +1591,20 @@ func RenderReagentBudgetContent(tok tokens.Tokens, st *ReagentBudgetState, mobil
 				diffTone := "success"
 				diffLabel := fmt.Sprintf("余 %.1f %s", diff, it.Unit)
 				if short {
-					meterCol = tok.Danger
+					meterCol = tok.Text.Alpha(0.55)
 					diffTone = "danger"
 					if !it.Critical {
+						meterCol = tok.TextMuted
 						diffTone = "warning"
 					}
 					diffLabel = fmt.Sprintf("缺 %.1f %s", -diff, it.Unit)
 				} else if it.RequiredQty > 0 && fillFrac < 1.2 {
-					meterCol = tok.Warning
+					meterCol = tok.TextMuted
 					diffTone = "warning"
 				}
 				ui.Column().Style(s.Width(s.Fill), s.Gap(float32(tok.Spacing4)), s.Padding(float32(tok.Spacing4), float32(tok.Spacing4))).Children(func() {
 					// Summary line with geometric deficit meter (never exposes raw pantry:// URI)
 					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-						if short {
-							stGlyph := geo.StatusBlocked
-							if it.Critical {
-								stGlyph = geo.StatusDanger
-							}
-							geo.StatusGlyph(tok, stGlyph, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("库存不足"))
-						} else {
-							geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("库存充足"))
-						}
 						ui.Text(firstNonEmptyViz(it.Name, "未命名物料")).Style(s.FontSize(float32(tok.TextBody)), s.FontWeight(s.Medium), s.TextColor(tok.Text))
 						geo.DensityMeter(
 							tok,
@@ -1624,8 +1616,8 @@ func RenderReagentBudgetContent(tok tokens.Tokens, st *ReagentBudgetState, mobil
 						)
 						wave1StatusBadge(tok, fmt.Sprintf("需 %.1f / 库存 %.1f %s", it.RequiredQty, it.AvailableStock, it.Unit), "neutral")
 						wave1StatusBadge(tok, diffLabel, diffTone)
-						if it.Critical {
-							wave1StatusBadge(tok, "关键", "danger")
+						if it.Critical && st.ReadOnly {
+							wave1StatusBadge(tok, "关键", "neutral")
 						}
 						ui.Spacer()
 						if !st.ReadOnly {
@@ -1737,11 +1729,6 @@ func RenderMultilayerStackContent(tok tokens.Tokens, st *MultilayerStackState, m
 		ev := asterdoc.EvaluateMultilayerStack(st.Model)
 		pal := tokens.CategoricalPalette(tok.Dark)
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-			if ev.ExceedsConstraint {
-				geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("厚度超限"))
-			} else {
-				geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("层厚符合约束"))
-			}
 			ui.Text(firstNonEmptyViz(st.Model.Title, "多层结构截面")).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			tone := "success"
 			if ev.ExceedsConstraint {
@@ -1750,8 +1737,7 @@ func RenderMultilayerStackContent(tok tokens.Tokens, st *MultilayerStackState, m
 			wave1StatusBadge(tok, fmt.Sprintf("功能层 %.0f / 上限 %.0f µm", ev.FunctionalThicknessUM, st.Model.MaxFunctionalSumUM), tone)
 		})
 		if ev.WarningMessage != "" {
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
-				geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("厚度警示"))
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center)).Children(func() {
 				wave1StatusBadge(tok, ev.WarningMessage, "danger")
 			})
 		}
@@ -1826,14 +1812,6 @@ func RenderQuantCanvasContent(tok tokens.Tokens, st *QuantCanvasState, mobile bo
 	wave1Show(st.Rev, func() {
 		ev := asterdoc.EvaluateQuantCanvas(st.Model)
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-			switch {
-			case ev.BlockingIssue != "":
-				geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("比例尺或边界阻断"))
-			case st.Model.PixelCalibrated:
-				geo.StatusGlyph(tok, geo.StatusDone, geo.WithSignalDone(), geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("已校定比例尺"))
-			default:
-				geo.StatusGlyph(tok, geo.StatusBlocked, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("未校定比例尺"))
-			}
 			ui.Text(firstNonEmptyViz(st.Model.Title, "定量二维物理标尺画布")).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			wave1StatusBadge(tok, fmt.Sprintf("1:1 %s · %.0f×%.0f", st.Model.Unit, st.Model.CanvasWidthMM, st.Model.CanvasHeightMM), "accent")
 			if st.Model.PixelCalibrated {
@@ -1843,8 +1821,7 @@ func RenderQuantCanvasContent(tok tokens.Tokens, st *QuantCanvasState, mobile bo
 			}
 		})
 		if ev.BlockingIssue != "" {
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing4))).Children(func() {
-				geo.StatusGlyph(tok, geo.StatusDanger, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("阻断问题"))
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center)).Children(func() {
 				wave1StatusBadge(tok, ev.BlockingIssue, "danger")
 			})
 		}
@@ -1872,7 +1849,6 @@ func RenderSchematicFigureBlock(tok tokens.Tokens, st *SchematicFigureState, mob
 	}
 	return wave6Card(tok, func() {
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(tok.Spacing8))).Children(func() {
-			geo.StatusGlyph(tok, geo.StatusDraft, geo.WithStatusSize(float32(tok.Spacing12)), geo.WithStatusLabel("非定量概念示意"))
 			ui.Text(firstNonEmptyViz(st.Model.Title, "自由概念示意图")).Style(s.FontSize(float32(tok.TextSection)), s.FontWeight(s.Semibold), s.TextColor(tok.Text))
 			wave1StatusBadge(tok, asterdoc.SchematicNonQuantitativeBanner, "neutral")
 		})
